@@ -244,12 +244,12 @@ steps:
   # the piers on pilings, out into the surf, boats moored along them, every prow lamp burning
   - {op: pier, points: [[98, 33], [118, 26], [140, 22]], width: 5, id: pier0}
   - {op: path, out: moor0, points: [[118, 26], [140, 22]], line: true}
-  - {op: along, kind: boat, src: moor0, spacing: 11, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l0}
-  - {op: along, kind: boat, src: moor0, spacing: 12, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 4, id: boats_r0}
+  - {op: along, kind: boat, src: moor0, spacing: 18, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l0}
+  - {op: along, kind: boat, src: moor0, spacing: 18, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 9, id: boats_r0}
   - {op: pier, points: [[106, 70], [128, 64], [150, 62]], width: 5, id: pier1}
   - {op: path, out: moor1, points: [[128, 64], [150, 62]], line: true}
-  - {op: along, kind: boat, src: moor1, spacing: 11, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l1}
-  - {op: along, kind: boat, src: moor1, spacing: 12, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 4, id: boats_r1}
+  - {op: along, kind: boat, src: moor1, spacing: 18, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l1}
+  - {op: along, kind: boat, src: moor1, spacing: 18, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 9, id: boats_r1}
   # boats drawn up on the beach, and two out on the water, lamps lit
   - {op: prop, kind: boat, at: [108, 50], size: 14, rotate: 190, shadow: 0.5, id: boat0}
   - {op: prop, kind: boat, at: [112, 92], size: 13, rotate: 170, shadow: 0.5, id: boat1}
