@@ -14,6 +14,12 @@ palette:
   foam: "#eef2ec"
   murk: "#3e4644"        # the dimming multiply: neutral, never blue
   dune_ink: "#0e1211"
+  # the black wood and the camp's cloth (owner: everything of the camp is built of a black wood)
+  blackwood: "#121312"
+  blackwood_light: "#262826"
+  tent: "#4a4f4d"
+  dark_flame: "#170b22"
+  dark_flame_rim: "#4c3d5e"
 
 materials:
   ash_sand:  {type: dirt, colors: ["#7f8884", "#949d98", "#a8b0ab"], scale: 8, octaves: 5, grain: 0.07, speckle: 0.09, speckle_color: "#535b58"}
@@ -72,3 +78,37 @@ macros:
       - {op: fill, mask: "${name}_near_m", color: mist_glow, blend: screen, opacity: "${strength}", id: "${name}_glow"}
       - {op: combine, out: "${name}_mist_near", of: ["${mist}", "${name}_near_m"], mode: mul}
       - {op: fill, mask: "${name}_mist_near", color: mist_glow, blend: screen, opacity: 0.5, id: "${name}_mist_lift"}
+
+  pier:
+    doc: "A pier of the black wood on pilings, along `points` (feet), `width` feet wide: dark planks laid across it in loose bundles, a drop shadow on the water, and pilings every 4 ft down both edges, `post_offset` feet out from the centre line. Makes geometry `${name}` and mask `${name}_m`."
+    params: {name: pier, points: [[0, 0], [10, 0]], width: 5, post_offset: 2.4}
+    steps:
+      - {op: path, out: "${name}", points: "${points}", width: "${width}", cap: flat}
+      - {op: path, out: "${name}_c", points: "${points}", line: true}
+      - {op: rasterize, out: "${name}_m", src: "${name}"}
+      - {op: shadow, mask: "${name}_m", mode: drop, offset: [0.5, 0.6], blur: 0.5, strength: 0.6, color: dune_ink}
+      - {op: fill, mask: "${name}_m", color: "#1e1f1d", id: "${name}_deck"}
+      - {op: along, kind: boards, src: "${name}_c", spacing: 3.4, size: "${width}", rotate: 90, jitter: 0.08, size_jitter: 0.05,
+         shadow: 0.2, colors: {wood: "#2a2a27", wood_light: "#353531", wood_dark: "#1c1c1a"}, id: "${name}_planks"}
+      - {op: along, kind: piling, src: "${name}_c", spacing: 4, offset: "${post_offset}", size: 1.1, shadow: 0.5, id: "${name}_posts_l"}
+      - {op: along, kind: piling, src: "${name}_c", spacing: 4, offset: "-${post_offset}", size: 1.1, shadow: 0.5, start: 2, id: "${name}_posts_r"}
+
+  palisade:
+    doc: "A palisade of sharpened black-wood stakes along `points`: stakes every `spacing` feet, leaning and uneven, with a `gaps` chance of one missing, over a dark trench line."
+    params: {name: palisade, points: [[0, 0], [10, 0]], spacing: 0.8, gaps: 0.06, size: 1.6}
+    steps:
+      - {op: path, out: "${name}_c", points: "${points}", line: true}
+      - {op: stroke, src: "${name}_c", width: 0.5, color: "#1a1b18", opacity: 0.8, roughness: 0.1}
+      - {op: along, kind: stake, src: "${name}_c", spacing: "${spacing}", jitter: 0.25, side_jitter: 0.25, gaps: "${gaps}",
+         size: "${size}", size_jitter: 0.3, follow: false, shadow: 0.4, id: "${name}_stakes"}
+
+  mist_clearing:
+    doc: "The black wood burning thins the mist: subtract from the mist mask `mist` a soft clearing `radius` feet round every prop of the given `kinds` drawn so far (default the dark fires and boats, whose prow lamps burn it), `amount` 0..1 of the way."
+    params: {name: clearing, mist: mist_m, kinds: [dark_fire, boat], radius: 6, soft: 2.5, amount: 0.75}
+    steps:
+      - {op: footprints, out: "${name}_src", kinds: "${kinds}"}
+      - {op: grow, out: "${name}_g", src: "${name}_src", by: "${radius}"}
+      - {op: blur, out: "${name}_g", src: "${name}_g", sigma: "${soft}"}
+      - {op: mix, out: "${name}_f", of: ["${name}_g"], weights: ["${amount}"]}
+      - {op: field_to_mask, out: "${name}_m", src: "${name}_f", lo: 0, hi: 1}
+      - {op: combine, out: "${mist}", of: ["${mist}", "${name}_m"], mode: sub}

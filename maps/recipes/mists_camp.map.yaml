@@ -1,0 +1,291 @@
+# The main military camp of the mists region (owner request 2026-11-15). Canon, from the owner:
+#   "The camp in the image is the main military camp. It is built of a black wood that burns dark, and
+#    dispels the mists to a degree." "The boats are very important, they are made of this same material
+#    and all have a 'lamp' at the front that burns this dark wood to light the way through the mists for
+#    sea travel through the mists."
+# Layout features from the concept art (references/mists_concept.jpg): conical tents, a central compound
+# fenced with a palisade round a great tent, lines of sharpened stakes, piers on pilings into the surf with
+# boats moored along them, fires among the tents, black rocks, the grey beach and rough sea, luminous mist.
+# Left out: people, the palms (kept off the beach map by the owner).
+# Assumed, to confirm with the owner: "burns dark" drawn as a black-violet flame with a faint cold rim; the
+# mist thinned in a ring round every dark fire and prow lamp; 160x120 ft.
+# Built on the beach, sea and mist of mist_coast.map.yaml and styles/mists_region.yaml.
+map:
+  title: The Black-Wood Camp
+  width_ft: 160
+  height_ft: 120
+  feet_per_square: 5
+  px_per_square: 70
+  supersample: 2
+  seed: 2207
+  include: [styles/mists_region.yaml]
+
+steps:
+  - {op: base}
+  - {op: fill, material: grey_sea, id: sea_fill}
+  # ---- the shore: sand west of a wandering waterline, with a small spit at mid-map. Waves cut the
+  # waterline into a row of beach cusps: crescent bays with sharp horns pointing out to sea.
+  - {op: polygon, out: shore_shape, points: [[-5, -5], [92, -5], [97, 18], [107, 38], [103, 56], [114, 76], [121, 98], [128, 125], [-5, 125]]}
+  - {op: roughen_geom, out: land, src: shore_shape, amount: 1.2, scale: 5}
+  - {op: rect, out: frame_r, x: 0, y: 0, w: 160, h: 120}
+  - {op: subtract, out: sea_smooth, a: frame_r, b: [land]}
+  - {op: roughen_geom, out: sea, src: sea_smooth, mode: cusps, amount: 0.5, period: 4.5, jitter: 0.35, id: cusps}
+  - {op: subtract, out: beach, a: frame_r, b: [sea]}
+  - {op: rasterize, out: land_m, src: beach}
+  - {op: rasterize, out: sea_m, src: sea}
+  - {op: fill, mask: land_m, material: ash_sand, id: ground_fill}
+  - {op: band, out: beach_band, src: sea_m, inner: 0, outer: 16, side: outside}
+  - {op: blur, out: beach_band, src: beach_band, sigma: 2.5}
+  - {op: fill, mask: beach_band, material: beach_sand, id: sand_fill}
+  # ---- the waterline, built up in soft layers rather than one hard edge
+  # the shallows: a pale wash fading out from the beach over five feet
+  - {op: band, out: shallows_wash, src: land_m, inner: 0, outer: 5}
+  - {op: blur, out: shallows_wash, src: shallows_wash, sigma: 1.6}
+  - {op: fill, mask: shallows_wash, color: "#8f9890", opacity: 0.55, id: shallows_fill}
+  # wet sand: darkest at the water, fading up the beach
+  - {op: band, out: wet_m, src: sea_m, inner: 0, outer: 4.5, side: outside}     # from the sea, so only the waterline
+  - {op: blur, out: wet_m, src: wet_m, sigma: 1.8}
+  - {op: fill, mask: wet_m, material: wet_ash, opacity: 0.85, id: wet_fill}
+  - {op: band, out: wet_edge, src: sea_m, inner: 0, outer: 1.5, side: outside}
+  - {op: blur, out: wet_edge, src: wet_edge, sigma: 0.6}
+  - {op: fill, mask: wet_edge, color: "#6e706a", opacity: 0.35, id: wet_dark}
+  - {op: cracks, mask: wet_edge, density: 0.05, length: 1.6, step: 0.2, wobble: 25, branch: 0.5, width: 0.035, color: "#4c4e48", opacity: 0.25, id: rills}
+  # ---- the berm: the low ridge of dry sand at the high-tide line, its seaward face cut into a little
+  # scarp. A raised mass, so hatched inside its south and east edges; the scarp gets a broken line.
+  - {op: band, out: berm_m, src: sea_m, inner: 6.5, outer: 11, side: outside}
+  - {op: roughen, out: berm_m, src: berm_m, amount: 0.8, scale: 4}
+  - {op: band, out: scarp_shade, src: berm_m, inner: 0, outer: 0.9}
+  - {op: combine, out: scarp_shade, of: [scarp_shade, wet_m], mode: sub}
+  - {op: blur, out: scarp_shade, src: scarp_shade, sigma: 0.3}
+  - {op: fill, mask: scarp_shade, color: "#8f9799", opacity: 0.3, id: scarp_fill}
+  - {op: shade_lines, mask: berm_m, side: inside, shadow: [-0.6, -0.8], length: 1.1, spacing: 0.28, width: 0.04, color: "#4c4e48", opacity: 0.5}
+  - {op: offset, out: scarp_o, src: sea, by: 6.5}
+  - {op: roughen_geom, out: scarp, src: scarp_o, amount: 0.5, scale: 3}
+  - {op: stroke, src: scarp, width: 0.09, dash: [2.8, 0.7], jitter: 0.6, taper: 0.8, color: "#40423c", opacity: 0.6, clip: land_m}
+  # ---- wind ripples: contour lines of a stretched noise, inked only on their shadowed (south-east
+  # facing) sides, so each reads as a little ridge. Heavier on the berm, gone on the wet sand.
+  - {op: noise, out: ripple_n, scale: 2.4, octaves: 2, stretch: 4, angle: 80, id: dune_noise}   # long ripples, wind off the sea
+  - {op: facing, out: lee_m, src: ripple_n, lo: 0.1, hi: 0.6}
+  - {op: band, out: dry_m, src: sea_m, inner: 3.5, outer: 80, side: outside}
+  - {op: blur, out: dry_m, src: dry_m, sigma: 1.2}
+  - {op: combine, out: rip_clip, of: [lee_m, dry_m], mode: mul}
+  - {op: mix, out: rip_strength, of: [dry_m, berm_m], weights: [0.55, 0.45]}
+  - {op: field_to_mask, out: rip_strength, src: rip_strength, lo: 0, hi: 1}
+  - {op: combine, out: rip_clip, of: [rip_clip, rip_strength], mode: mul}
+  - {op: isolines, out: ripples, src: ripple_n, interval: 0.14}
+  - {op: stroke, src: ripples, width: 0.08, dash: [1.3, 0.5], jitter: 0.5, taper: 0.85, color: "#4a4c46", opacity: 0.55, clip: rip_clip}
+  # ---- grain: clumped stipple (dense in clumps and in the ripples' shadows, sparse on their crests),
+  # thickening toward the water
+  - {op: noise, out: clump_n, scale: 2.2, octaves: 3, id: clump_noise}
+  - {op: field_to_mask, out: clump_m, src: clump_n, lo: -0.15, hi: 0.45}
+  - {op: stipple, mask: land_m, density: 7, falloff: null, size: 0.055, opacity: 0.4, color: "#4c4e48", weight: clump_m, id: sand_grit}
+  - {op: stipple, mask: land_m, density: 9, falloff: null, size: 0.05, opacity: 0.35, color: "#4c4e48", weight: rip_clip, id: ripple_grit}
+  - {op: stipple, mask: sea_m, side: outside, density: 16, falloff: 7, size: 0.06, opacity: 0.5, color: "#40423c", id: shore_stipple}   # densest at the water
+  # ---- the wrack line: a broken dark band of weed and drift at the foot of the berm
+  - {op: band, out: wrack_zone, src: sea_m, inner: 5.4, outer: 6.2, side: outside}
+  - {op: noise, out: wrack_n, scale: 3, octaves: 3, stretch: 5, angle: 100, id: wrack_noise}
+  - {op: field_to_mask, out: wrack_m, src: wrack_n, lo: -0.3, hi: -0.05}
+  - {op: combine, out: wrack_m, of: [wrack_m, wrack_zone], mode: mul}
+  - {op: roughen, out: wrack_m, src: wrack_m, amount: 0.3, scale: 1}
+  - {op: fill, mask: wrack_m, color: "#3a4244", opacity: 0.35, id: wrack_fill}
+  - {op: hatch, mask: wrack_m, spacing: 0.35, length: 0.45, width: 0.04, lines: 1, angle_jitter: 180, color: "#1c2123", opacity: 0.7, id: wrack_weed}
+  - {op: stipple, mask: wrack_m, density: 14, falloff: 0.8, side: outside, size: 0.05, color: "#2f3638", opacity: 0.5, id: wrack_bits}
+  # swash marks: the wobbly lines each spent wave leaves on the wet sand, scalloped like the waterline
+  - {op: offset, out: swash1_o, src: sea, by: 1.1}
+  - {op: roughen_geom, out: swash1, src: swash1_o, amount: 0.3, scale: 2.5}
+  - {op: stroke, src: swash1, width: 0.08, dash: [3.5, 0.8], jitter: 0.6, taper: 0.8, color: "#4c4e48", opacity: 0.55}
+  - {op: offset, out: swash2_o, src: sea, by: 2.4}
+  - {op: roughen_geom, out: swash2, src: swash2_o, amount: 0.6, scale: 3}
+  - {op: stroke, src: swash2, width: 0.07, dash: [2.5, 1.4], jitter: 0.7, taper: 0.8, color: "#4c4e48", opacity: 0.4}
+  - {op: offset, out: swash3_o, src: sea, by: 3.8}
+  - {op: roughen_geom, out: swash3, src: swash3_o, amount: 0.8, scale: 3.5}
+  - {op: stroke, src: swash3, width: 0.06, dash: [1.8, 2.0], jitter: 0.7, taper: 0.8, color: "#4c4e48", opacity: 0.28}
+  # the waterline itself: a medium, wobbling ink line (not the heavy coast stroke)
+  - {op: stroke, src: land_m, width: 0.14, opacity: 0.9}                    # the mask's edge: the waterline only
+  # surf: a dense broken line at the break, then a net of foam lace (the cell borders of Worley noise)
+  # that breaks up and thins seaward. Foam sits on the water, so it casts a soft shadow south-east.
+  - {op: band, out: foam_break, src: land_m, inner: 0, outer: 0.9}
+  - {op: noise, out: foam_n, scale: 2.5, octaves: 3, stretch: 2, angle: 100, id: foam_noise}
+  - {op: field_to_mask, out: foam_gaps, src: foam_n, lo: -0.25, hi: 0.1}
+  - {op: combine, out: foam_break, of: [foam_break, foam_gaps], mode: min}
+  - {op: cells, out: lace_c, scale: 1.1, jitter: 0.9, id: lace_cells}
+  - {op: remap, out: lace_e, src: lace_c, in_range: [0.01, 0.06], out_range: [1, 0]}
+  - {op: field_to_mask, out: lace_net, src: lace_e, lo: 0.3, hi: 0.7}
+  - {op: band, out: lace_zone, src: land_m, inner: 0.5, outer: 4.0}
+  - {op: blur, out: lace_zone, src: lace_zone, sigma: 0.9}
+  - {op: distance, out: sea_d, src: land_m}
+  - {op: noise, out: lace_n, scale: 1.8, octaves: 3, id: lace_noise}
+  - {op: remap, out: sea_fade, src: sea_d, in_range: [0.5, 4.0], out_range: [0.45, -0.25]}
+  - {op: mix, out: lace_keep, of: [lace_n, sea_fade]}
+  - {op: field_to_mask, out: lace_keep, src: lace_keep, lo: 0.0, hi: 0.25}
+  - {op: combine, out: lace_m, of: [lace_net, lace_zone, lace_keep], mode: mul}
+  - {op: combine, out: foam_m, of: [foam_break, lace_m], mode: max}
+  - {op: warp, out: foam_m, src: foam_m, amount: 0.4, scale: 2.5, curl: true, iterations: 3, id: foam_curl}
+  - {op: combine, out: foam_m, of: [foam_m, sea_m], mode: min}                    # foam only on the water
+  - {op: shadow, mask: foam_m, mode: drop, offset: [0.2, 0.25], blur: 0.2, strength: 0.45, color: dune_ink}
+  - {op: fill, mask: foam_m, color: foam, opacity: 0.92, id: foam}
+  - {op: stroke, src: foam_break, width: 0.04, color: "#5a5e56", opacity: 0.5}     # a fine edge on the break
+  - {op: stipple, mask: foam_break, density: 8, falloff: 1.6, side: outside, size: 0.06, color: foam, opacity: 0.6, id: foam_spray}
+  # incoming waves: tapered crest strokes that follow the shore near the beach and straighten offshore
+  # (each offset is closed by a radius growing with distance, so the spit's corners fade out), with a
+  # thin shadow line just under each lip on its shore side
+  - {op: offset, out: w1_a, src: land, by: 5.2}
+  - {op: offset, out: w1_o, src: w1_a, by: -3}
+  - {op: roughen_geom, out: w1, src: w1_o, amount: 0.25, scale: 7}
+  - {op: stroke, src: w1, width: 0.2, dash: [6.0, 1.0], jitter: 0.6, taper: 0.9, color: foam, opacity: 0.85, clip: sea_m}
+  - {op: offset, out: l1, src: w1, by: -0.22}
+  - {op: stroke, src: l1, width: 0.07, dash: [5.0, 2.0], jitter: 0.6, taper: 0.9, color: dune_ink, opacity: 0.45, clip: sea_m}
+  - {op: offset, out: w2_a, src: land, by: 10}
+  - {op: offset, out: w2_o, src: w2_a, by: -6}
+  - {op: roughen_geom, out: w2, src: w2_o, amount: 0.35, scale: 8}
+  - {op: stroke, src: w2, width: 0.17, dash: [5.0, 1.6], jitter: 0.7, taper: 0.9, color: foam, opacity: 0.7}
+  - {op: offset, out: l2, src: w2, by: -0.22}
+  - {op: stroke, src: l2, width: 0.06, dash: [4.0, 2.4], jitter: 0.7, taper: 0.9, color: dune_ink, opacity: 0.38}
+  - {op: offset, out: w3_a, src: land, by: 16}
+  - {op: offset, out: w3_o, src: w3_a, by: -9.5}
+  - {op: roughen_geom, out: w3, src: w3_o, amount: 0.45, scale: 9}
+  - {op: stroke, src: w3, width: 0.14, dash: [4.0, 2.2], jitter: 0.7, taper: 0.9, color: "#d6d8cc", opacity: 0.55}
+  - {op: offset, out: l3, src: w3, by: -0.2}
+  - {op: stroke, src: l3, width: 0.05, dash: [3.0, 3.0], jitter: 0.7, taper: 0.9, color: dune_ink, opacity: 0.3}
+  - {op: offset, out: w4_a, src: land, by: 23}
+  - {op: offset, out: w4_o, src: w4_a, by: -13.5}
+  - {op: roughen_geom, out: w4, src: w4_o, amount: 0.55, scale: 10}
+  - {op: stroke, src: w4, width: 0.11, dash: [3.0, 2.8], jitter: 0.8, taper: 0.9, color: "#c8cabe", opacity: 0.4}
+  - {op: offset, out: w5_a, src: land, by: 31}
+  - {op: offset, out: w5_o, src: w5_a, by: -18}
+  - {op: roughen_geom, out: w5, src: w5_o, amount: 0.65, scale: 11}
+  - {op: stroke, src: w5, width: 0.09, dash: [2.4, 3.4], jitter: 0.8, taper: 0.9, color: "#c8cabe", opacity: 0.3}
+  # open water: short fine swell strokes
+  - {op: band, out: open_sea, src: land_m, inner: 7, outer: 40}
+  - {op: hatch, mask: open_sea, spacing: 1.1, length: 0.8, width: 0.04, lines: 2, angle: 95, angle_jitter: 12,
+     color: dune_ink, opacity: 0.3, id: swell_hatch}
+  # whitecaps across the whole sea: the concept's water is rough, not calm
+  - {op: rough_sea, land: land_m, from: 4.5, angle: 100, amount: 0.17, soft: 0.27, id: rough}
+  # ---- the black stones: rare, and only at the water's edge or in it (owner, 2026-11-15)
+  - {op: band, out: edge_zone, src: sea_m, inner: 0, outer: 2.2, side: outside}      # the last two feet of sand
+  - {op: scatter, kind: boulder, mask: edge_zone, density: 0.4, spacing: 9, size: 2.4, size_jitter: 0.4, shadow: 0.5, id: stones_edge}
+  - {op: band, out: shallows_m, src: land_m, inner: 0.5, outer: 6}
+  - {op: scatter, kind: boulder, mask: shallows_m, density: 0.1, spacing: 8, size: 2.8, size_jitter: 0.5, shadow: 0.3, id: stones_surf}
+  - {op: scatter, kind: pebbles, mask: edge_zone, density: 0.25, spacing: 4, size: 1.4, shadow: 0.4, id: pebbles_edge}
+  # washed up, not dropped: a scour hollow on each beached stone's sea side, a sand tail in its lee
+  - {op: footprints, out: beached, of: [stones_edge]}
+  - {op: combine, out: beached, of: [beached, land_m], mode: min}
+  - {op: shadow, mask: beached, mode: drop, offset: [-0.9, 0.1], blur: 0.35, strength: 0.55, color: "#f7f9f8"}
+  - {op: shadow, mask: beached, mode: drop, offset: [0.3, 0.05], blur: 0.12, strength: 0.4, color: "#2f3638"}
+  - {op: stipple, mask: beached, side: outside, density: 22, falloff: 0.9, size: 0.05, color: "#40423c", opacity: 0.45, id: scour_grit}
+  # ================================================================== the camp
+  # trodden paths: from the compound gate to each pier, and round the tents
+  - {op: path, out: tracks, points: [[70, 58], [86, 50], [100, 36]], width: 5, smooth: 3}
+  - {op: path, out: tracks2, points: [[70, 60], [88, 70], [108, 72]], width: 5, smooth: 3}
+  - {op: path, out: tracks3, points: [[40, 58], [22, 70], [10, 96], [4, 124]], width: 4, smooth: 3}
+  - {op: union, out: tracks_g, of: [tracks, tracks2, tracks3]}
+  - {op: roughen_geom, out: tracks_g, src: tracks_g, amount: 0.8, scale: 5, id: track_rough}
+  - {op: rasterize, out: tracks_m, src: tracks_g}
+  - {op: fill, mask: tracks_m, material: wet_ash, opacity: 0.7, id: track_fill}
+  - {op: stipple, mask: tracks_m, density: 6, falloff: 1.2, size: 0.06, color: "#353b39", opacity: 0.5, id: track_grit}
+  # the central compound: a palisade round the great tent, its gate toward the piers
+  - {op: polygon, out: compound, points: [[71, 58], [71.11, 60.19], [70.65, 62.33], [69.6, 64.36], [67.96, 66.23], [65.82, 67.9], [63.31, 69.33], [60.57, 70.47], [57.73, 71.31], [54.87, 71.83], [52, 72], [49.13, 71.83], [46.27, 71.31], [43.43, 70.47], [40.69, 69.33], [38.18, 67.9], [36.04, 66.23], [34.4, 64.36], [33.35, 62.33], [32.89, 60.19], [33, 58], [33.57, 55.81], [34.51, 53.67], [35.74, 51.64], [37.21, 49.77], [38.94, 48.1], [40.97, 46.67], [43.32, 45.53], [45.99, 44.69], [48.92, 44.17], [52, 44], [55.08, 44.17], [58.01, 44.69], [60.68, 45.53], [63.03, 46.67], [65.06, 48.1], [66.79, 49.77], [68.26, 51.64], [69.49, 53.67], [70.43, 55.81]]}
+  - {op: rasterize, out: compound_m, src: compound}
+  - {op: fill, mask: compound_m, material: wet_ash, opacity: 0.5, id: compound_ground}
+  - {op: palisade, points: [[70.65, 62.33], [69.6, 64.36], [67.96, 66.23], [65.82, 67.9], [63.31, 69.33], [60.57, 70.47], [57.73, 71.31], [54.87, 71.83], [52, 72], [49.13, 71.83], [46.27, 71.31], [43.43, 70.47], [40.69, 69.33], [38.18, 67.9], [36.04, 66.23], [34.4, 64.36], [33.35, 62.33], [32.89, 60.19], [33, 58], [33.57, 55.81], [34.51, 53.67], [35.74, 51.64], [37.21, 49.77], [38.94, 48.1], [40.97, 46.67], [43.32, 45.53], [45.99, 44.69], [48.92, 44.17], [52, 44], [55.08, 44.17], [58.01, 44.69], [60.68, 45.53], [63.03, 46.67], [65.06, 48.1], [66.79, 49.77], [68.26, 51.64], [69.49, 53.67]], spacing: 0.65, gaps: 0.03, size: 2.4, id: pal_compound}
+  - {op: prop, kind: tent, at: [50, 57], size: 20, shadow: 0.55, id: great_tent}
+  - {op: prop, kind: tent, at: [38, 52], size: 8, shadow: 0.5, id: compound_tent0}
+  - {op: prop, kind: tent, at: [40, 65], size: 7.5, shadow: 0.5, id: compound_tent1}
+  - {op: prop, kind: tent, at: [62, 50], size: 7, shadow: 0.5, id: compound_tent2}
+  - {op: prop, kind: tent, at: [64, 66], size: 7.5, shadow: 0.5, id: compound_tent3}
+  - {op: prop, kind: dark_fire, at: [63, 58], size: 3.5, id: compound_fire}
+  - {op: prop, kind: logpile, at: [44, 46.5], size: 4, rotate: 8, id: compound_logs0}
+  - {op: prop, kind: logpile, at: [57, 70.5], size: 4, rotate: -6, id: compound_logs1}
+  # the tents of the camp, crowded round the compound, fires between them
+  - {op: prop, kind: tent, at: [24.56, 18.96], size: 7.76, shadow: 0.5, id: tent0}
+  - {op: prop, kind: tent, at: [33.59, 20.62], size: 8.46, shadow: 0.5, id: tent1}
+  - {op: prop, kind: tent, at: [46.77, 20.71], size: 7.12, shadow: 0.5, id: tent2}
+  - {op: prop, kind: tent, at: [57.32, 19.86], size: 7.95, shadow: 0.5, id: tent3}
+  - {op: prop, kind: tent, at: [65.53, 19.97], size: 8.68, shadow: 0.5, id: tent4}
+  - {op: prop, kind: tent, at: [18.62, 31.75], size: 7.09, shadow: 0.5, id: tent5}
+  - {op: prop, kind: tent, at: [29.9, 29.85], size: 7.85, shadow: 0.5, id: tent6}
+  - {op: prop, kind: tent, at: [60.04, 30], size: 7.73, shadow: 0.5, id: tent7}
+  - {op: prop, kind: tent, at: [70.91, 30.68], size: 7.74, shadow: 0.5, id: tent8}
+  - {op: prop, kind: tent, at: [18.76, 52.95], size: 7.53, shadow: 0.5, id: tent9}
+  - {op: prop, kind: tent, at: [17.26, 65.02], size: 7.52, shadow: 0.5, id: tent10}
+  - {op: prop, kind: tent, at: [39.63, 85.13], size: 8.48, shadow: 0.5, id: tent11}
+  - {op: prop, kind: tent, at: [50.78, 85.69], size: 7.96, shadow: 0.5, id: tent12}
+  - {op: prop, kind: tent, at: [71.89, 85.7], size: 8.04, shadow: 0.5, id: tent13}
+  - {op: prop, kind: tent, at: [82.99, 86.2], size: 7.07, shadow: 0.5, id: tent14}
+  - {op: prop, kind: tent, at: [90.85, 85.24], size: 7.3, shadow: 0.5, id: tent15}
+  - {op: prop, kind: tent, at: [15.44, 96.93], size: 7.58, shadow: 0.5, id: tent16}
+  - {op: prop, kind: tent, at: [24.87, 97.53], size: 7.11, shadow: 0.5, id: tent17}
+  - {op: prop, kind: tent, at: [33.8, 97.85], size: 8.63, shadow: 0.5, id: tent18}
+  - {op: prop, kind: tent, at: [44.9, 97.86], size: 8.56, shadow: 0.5, id: tent19}
+  - {op: prop, kind: tent, at: [67.77, 96.36], size: 7.01, shadow: 0.5, id: tent20}
+  - {op: prop, kind: tent, at: [76.5, 97.33], size: 7.52, shadow: 0.5, id: tent21}
+  - {op: prop, kind: tent, at: [87.76, 96.92], size: 8.09, shadow: 0.5, id: tent22}
+  - {op: prop, kind: tent, at: [96.55, 96.26], size: 8.28, shadow: 0.5, id: tent23}
+  - {op: prop, kind: dark_fire, at: [77.78, 33.06], size: 3.2, id: fire0}
+  - {op: prop, kind: logpile, at: [81.28, 31.06], size: 3, rotate: 6.91, id: fire_logs0}
+  - {op: prop, kind: dark_fire, at: [52.62, 102.72], size: 3.2, id: fire1}
+  - {op: prop, kind: logpile, at: [56.12, 100.72], size: 3, rotate: -15.19, id: fire_logs1}
+  - {op: prop, kind: dark_fire, at: [19.74, 89.26], size: 3.2, id: fire2}
+  - {op: prop, kind: logpile, at: [23.24, 87.26], size: 3, rotate: -27.56, id: fire_logs2}
+  - {op: prop, kind: dark_fire, at: [17.05, 24.73], size: 3.2, id: fire3}
+  - {op: prop, kind: logpile, at: [20.55, 22.73], size: 3, rotate: -12.02, id: fire_logs3}
+  - {op: prop, kind: dark_fire, at: [24.11, 72.38], size: 3.2, id: fire4}
+  - {op: prop, kind: logpile, at: [27.61, 70.38], size: 3, rotate: 8.41, id: fire_logs4}
+  - {op: prop, kind: dark_fire, at: [79.05, 60.03], size: 3.2, id: fire5}
+  - {op: prop, kind: logpile, at: [82.55, 58.03], size: 3, rotate: -8.34, id: fire_logs5}
+  - {op: prop, kind: dark_fire, at: [50.69, 26.65], size: 3.2, id: fire6}
+  - {op: prop, kind: logpile, at: [54.19, 24.65], size: 3, rotate: -17.22, id: fire_logs6}
+  - {op: prop, kind: dark_fire, at: [29.89, 38.55], size: 3.2, id: fire7}
+  - {op: prop, kind: logpile, at: [33.39, 36.55], size: 3, rotate: -17.98, id: fire_logs7}
+  # stake lines: a broken row along the top of the beach, and slanting lines across the southern approach
+  - {op: palisade, points: [[90, 2], [93, 20], [99, 36], [96, 52], [104, 70], [109, 88], [114, 108], [118, 122]], spacing: 1.6, gaps: 0.3, size: 1.6, id: pal_beach}
+  - {op: palisade, points: [[4, 114], [26, 110], [48, 114], [70, 109], [92, 112]], spacing: 1.2, gaps: 0.15, size: 2, id: pal_south}
+  - {op: palisade, points: [[2, 10], [20, 6], [38, 9], [60, 5], [82, 8]], spacing: 1.3, gaps: 0.2, size: 2, id: pal_north}
+  # the piers on pilings, out into the surf, boats moored along them, every prow lamp burning
+  - {op: pier, points: [[98, 33], [118, 26], [140, 22]], width: 5, id: pier0}
+  - {op: path, out: moor0, points: [[118, 26], [140, 22]], line: true}
+  - {op: along, kind: boat, src: moor0, spacing: 11, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l0}
+  - {op: along, kind: boat, src: moor0, spacing: 12, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 4, id: boats_r0}
+  - {op: pier, points: [[106, 70], [128, 64], [150, 62]], width: 5, id: pier1}
+  - {op: path, out: moor1, points: [[128, 64], [150, 62]], line: true}
+  - {op: along, kind: boat, src: moor1, spacing: 11, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l1}
+  - {op: along, kind: boat, src: moor1, spacing: 12, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 4, id: boats_r1}
+  # boats drawn up on the beach, and two out on the water, lamps lit
+  - {op: prop, kind: boat, at: [108, 50], size: 14, rotate: 190, shadow: 0.5, id: boat0}
+  - {op: prop, kind: boat, at: [112, 92], size: 13, rotate: 170, shadow: 0.5, id: boat1}
+  - {op: prop, kind: boat, at: [100, 12], size: 13, rotate: 200, shadow: 0.5, id: boat2}
+  - {op: prop, kind: boat, at: [146, 40], size: 15, rotate: -20, shadow: 0.5, id: boat3}
+  - {op: prop, kind: boat, at: [148, 96], size: 15, rotate: 15, shadow: 0.5, id: boat4}
+  # ---- dim, cold light
+  - {op: fill, color: murk, blend: multiply, opacity: 0.42, atmosphere: true, id: dim}
+  # ---- the mist: broad banks drifting inland off the sea, curled into wisps by a warp, thickest where it
+  # pools round the stones and along the surf; screen-blended so it glows faintly. Marked atmosphere, so
+  # `quality` also judges the map beneath it.
+  - {op: noise, out: mist_a, scale: 12, octaves: 4, stretch: 2.5, angle: 170, id: mist_a}
+  - {op: noise, out: mist_b, scale: 5, kind: billow, octaves: 3, stretch: 3, angle: 165, id: mist_b}
+  - {op: mix, out: mist_f, of: [mist_a, mist_b], weights: [0.8, 0.3]}
+  - {op: footprints, out: stones_m, kinds: [boulder, rubble, tent, boat, logpile]}
+  - {op: band, out: stone_pool, src: stones_m, inner: 0.3, outer: 2.2}          # a ring round each stone, not over it
+  - {op: blur, out: stone_pool, src: stone_pool, sigma: 0.8}
+  - {op: band, out: surf_pool, src: sea_m, inner: 0, outer: 2.0, side: both}
+  - {op: blur, out: surf_pool, src: surf_pool, sigma: 1.0}
+  - {op: mix, out: mist_f, of: [mist_f, stone_pool, surf_pool], weights: [1, 0.45, 0.15]}
+  - {op: field_to_mask, out: mist_m, src: mist_f, lo: -0.3, hi: 0.45}
+  - {op: blur, out: mist_m, src: mist_m, sigma: 0.6}                            # smooth inputs swirl best
+  - {op: warp, out: mist_m, src: mist_m, amount: 4, scale: 9, curl: true, iterations: 5, drift: [-2.5, 0.4], id: mist_curl}
+  - {op: warp, out: mist_m, src: mist_m, amount: 1.2, scale: 4, iterations: 2, id: mist_fold}
+  - {op: combine, out: mist_m, of: [mist_m, stones_m], mode: sub}                # stones stand up out of it
+  # the black wood burning thins the mist round every fire and prow lamp
+  - {op: mist_clearing, mist: mist_m, kinds: [dark_fire, boat], radius: 7, soft: 2.5, amount: 0.8, id: clearing}
+  - {op: invert, out: not_stones, src: stones_m}
+  - {op: fill, mask: not_stones, color: "#c9d2cc", blend: screen, opacity: 0.12, atmosphere: true, id: mist_ground}      # a low haze everywhere
+  - {op: fill, mask: mist_m, color: mist, blend: screen, opacity: 0.78, atmosphere: true, id: mist_banks}
+  - {op: blur, out: mist_glow, src: mist_m, sigma: 3.5}
+  - {op: fill, mask: mist_glow, color: "#d8dcc0", blend: screen, opacity: 0.4, atmosphere: true, id: mist_glow}
+  - {op: warp, out: wisp_f, src: mist_b, amount: 2.5, scale: 4, curl: true, iterations: 5, drift: [-1.5, 0], id: wisp_curl}
+  - {op: field_to_mask, out: wisp_m, src: wisp_f, lo: 0.25, hi: 0.6}
+  - {op: fill, mask: wisp_m, color: "#f2f3e6", blend: screen, opacity: 0.55, atmosphere: true, id: mist_wisps}
+  # one light source through the mist, north-east over the sea: the mist is brightest on that side
+  - {op: lit_mist, mist: mist_m, center: [150, -6], edge: [80, -6], strength: 0.8, atmosphere: true, id: sun}
+  - {op: finish}
+  - {op: vignette, strength: 0.85, start: 0.2, atmosphere: true}

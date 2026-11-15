@@ -471,3 +471,17 @@ The owner asked for a lighter tavern, even walkways and logical connections; tha
 - Only the cabin stands apart, over planks and mud.
 
 Coast: white `beach_sand` and no dunes; the owner says the dunes lie further inland, out of this shot. Rocks are rare and only at the water.
+
+## 2026-11-15 — The mists region's military camp
+
+Canon from the owner: the black wood burns dark and dispels the mists to a degree; the boats are of the same wood, with a prow lamp burning it.
+
+Gap check added:
+- Props `tent`, `stake`, `piling`, `boat`, `dark_fire`, `logpile`.
+- The `along` op.
+- Region macros `pier`, `palisade` and `mist_clearing`.
+- Camp palette keys.
+
+The new map is `maps/recipes/mists_camp.map.yaml` (160×120 ft). Tests: `test_camp_tools.py` (43), plus 3 macro tests in `test_mists_region.py`. The mapgen suite has 732 passing.
+
+Assumed and flagged for the owner: how the dark flame looks, and the radius of the mist clearing.

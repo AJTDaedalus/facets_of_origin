@@ -46,3 +46,21 @@ adds any.
   `dune_dark`, `grey_sea`) and macros (`rough_sea`, `dunes`, `lit_mist`). Every map in the region includes
   it, so they match. Stake lines and piers wait for the camp maps (owner, 2026-11-15: the first map is
   the beach only, with no stakes, palisades, piers or palms).
+
+## Canon for the camp maps (owner, 2026-11-15)
+
+- The camp in the concept is the region's **main military camp**.
+- It is built of a **black wood that burns dark** and **dispels the mists to a degree**.
+- **The boats are very important.** They are made of the same black wood, and each has a **lamp at the front**
+  that burns the black wood to light the way through the mists at sea.
+
+How the maps draw it, with the assumptions that need the owner's confirmation marked "assumed":
+- Everything built is near-black (`blackwood`, `blackwood_light` in the region palette). Tent cloth is a dark grey
+  (`tent`), shaded by light direction.
+- The dark fire is a black-violet flame with a faint cold rim (`dark_flame`, `dark_flame_rim`). *Assumed.*
+- The `mist_clearing` macro thins the mist in a soft ring round every dark fire and boat. *Assumed:* a radius of
+  about 7 ft, thinning by 80%.
+- Tents stand in ragged rows round a palisaded compound and its great tent. Stake lines run along the beach and
+  across the approaches. Piers on pilings run into the surf, with boats moored along them.
+- Toolset: props `tent`, `stake`, `piling`, `boat`, `dark_fire`, `logpile`; the `along` op; macros `pier`,
+  `palisade` and `mist_clearing`.

@@ -12,7 +12,7 @@ from shapely import affinity
 from shapely.geometry import LineString, Point as SPoint, Polygon, box
 
 from ..color import composite_patch, resolve_color
-from ..layers import Image, Mask
+from ..layers import Image, Mask, Geometry
 from ..recipe import RecipeError
 from ..registry import ParamModel, op
 from .common import Point, PosFt, Ref, Unit
@@ -25,12 +25,14 @@ COLORS = {"wood": "#8a6440", "wood_light": "#a77f55", "wood_dark": "#5e412a", "c
           "foliage_dark": "#2f4722", "foliage_top": "#8a977a", "fire": "#f0a040", "rug": "#7b3f3a", "rug_trim": "#c9a45c",
           "felt": "#2f6b4a", "chip": "#c9a45c", "bottle": "#3d5a3a", "spill": "#4a1e22", "sack": "#9a8560",
           "palm": "#3b4a33", "palm_dark": "#1f281b",
+          "blackwood": "#1a1a19", "blackwood_light": "#2e2e2b", "tent": "#2c2e2e",
+          "dark_flame": "#1b0f26", "dark_flame_rim": "#4c3d5e",
           "upland_light": "#e3d3a6", "upland_dark": "#a9925f", "ink_fill": "#1c1814",
           "mtn_light": "#cfc2ae", "mtn_dark": "#7d6a58"}
 
 INK_FINE, INK_MED = 0.1, 0.16
 DETAIL = 0.075            # detail lines (staves, boards, folds, cracks): at least a pixel at VTT scale
-NO_AUTO_SHADE = {"tree", "rug", "banner", "pebbles", "rubble", "mountain", "hill", "clutter", "palm"}   # flat, or shades itself
+NO_AUTO_SHADE = {"tree", "rug", "banner", "pebbles", "rubble", "mountain", "hill", "clutter", "palm", "tent", "dark_fire"}   # flat, or shades itself
 
 
 def _blob(r, lobes, rng, rough=0.18, n=64):
@@ -607,6 +609,101 @@ def p_palm(s, rng):
     return parts
 
 
+# ---- the mists region's military camp (2026-11-15): everything of the black wood
+def p_tent(s, rng):
+    """A conical tent from above: gores from the apex, toned by the light (dark south-east), seams, a pole
+    cap and a door flap."""
+    n = int(rng.integers(8, 11))
+    r = s / 2
+    a0 = rng.uniform(0, 2 * np.pi)
+    parts = []
+    for i in range(n):
+        a1, a2 = a0 + 2 * np.pi * i / n, a0 + 2 * np.pi * (i + 1) / n
+        arc = [(np.cos(a) * r, np.sin(a) * r) for a in np.linspace(a1, a2, 5)]
+        parts.append((Polygon([(0, 0)] + arc), "facet:tent", 0))
+    parts.append((SPoint(0, 0).buffer(r).exterior, None, INK_MED))
+    for i in range(n):
+        a = a0 + 2 * np.pi * i / n
+        parts.append((LineString([(0, 0), (np.cos(a) * r, np.sin(a) * r)]), None, DETAIL))
+    da = rng.uniform(0, 2 * np.pi)                                   # the door: a flap folded back
+    flap = Polygon([(np.cos(da - 0.18) * r * 0.55, np.sin(da - 0.18) * r * 0.55), (np.cos(da) * r, np.sin(da) * r),
+                    (np.cos(da + 0.25) * r * 0.85, np.sin(da + 0.25) * r * 0.85)])
+    parts.append((flap, "blackwood_light", DETAIL))
+    parts.append((SPoint(0, 0).buffer(s * 0.04), "blackwood", DETAIL))
+    return parts
+
+
+def p_stake(s, rng):
+    """A sharpened black-wood stake seen from above, leaning: a narrow wedge pointing the way it leans."""
+    lean = rng.uniform(0, 2 * np.pi)
+    L = s / 2 * rng.uniform(0.75, 1.0)
+    w = s * 0.12
+    c, sn = np.cos(lean), np.sin(lean)
+    base = (-c * L * 0.4, -sn * L * 0.4)
+    tip = (c * L, sn * L)
+    pts = [(base[0] - sn * w, base[1] + c * w), tip, (base[0] + sn * w, base[1] - c * w),
+           (base[0] - c * w * 0.6, base[1] - sn * w * 0.6)]
+    return [(Polygon(pts).buffer(0), "blackwood", DETAIL), (SPoint(*base).buffer(w * 0.9), "blackwood_light", DETAIL)]
+
+
+def p_piling(s, rng):
+    return [(SPoint(0, 0).buffer(s / 2), "blackwood", INK_FINE), (SPoint(0, 0).buffer(s * 0.3).exterior, None, DETAIL)]
+
+
+def p_boat(s, rng):
+    """A boat of the black wood, bow toward +x, with a lamp on the prow that burns the black wood."""
+    L, B = s / 2, s * 0.17
+    t = np.linspace(-1, 1, 21)
+    half = B * np.sqrt(np.clip(1 - np.clip(t, 0, 1) ** 1.6, 0, 1)) * np.where(t < 0, 1 - 0.35 * t ** 4, 1)
+    top = np.stack([t * L, half], 1)
+    hull = Polygon(np.vstack([top, top[::-1] * [1, -1]])).buffer(0)
+    inner = affinity.scale(hull, 0.86, 0.72, origin=(-L * 0.05, 0))
+    parts = [(hull, "blackwood", INK_MED), (inner, "blackwood_light", INK_FINE * 0.7)]
+    for x in np.linspace(-0.55, 0.35, 3) * L:
+        parts.append((box(x - s * 0.02, -B * 0.7, x + s * 0.02, B * 0.7).intersection(inner), "blackwood", DETAIL))
+    parts.append((LineString([(-L * 0.85, 0), (L * 0.7, 0)]), None, DETAIL))     # keel line seen through
+    lx = L * 0.78                                                                 # the prow lamp
+    parts.append((SPoint(lx, 0).buffer(B * 0.42), "metal", DETAIL))
+    parts.append((SPoint(lx, 0).buffer(B * 0.28), "dark_flame", 0))
+    return [(g, ck, iw) for g, ck, iw in parts if not g.is_empty]
+
+
+def p_dark_fire(s, rng):
+    """A fire of the black wood: a ring of stones, crossed logs, and a flame that burns dark."""
+    r = s / 2
+    parts = []
+    k = int(rng.integers(7, 11))
+    for i in range(k):
+        a = 2 * np.pi * i / k + rng.uniform(-0.15, 0.15)
+        parts.append((SPoint(np.cos(a) * r * 0.82, np.sin(a) * r * 0.82).buffer(r * rng.uniform(0.13, 0.18)), "stone", DETAIL))
+    for _ in range(3):
+        a = rng.uniform(0, np.pi)
+        lg = affinity.rotate(box(-r * 0.6, -r * 0.08, r * 0.6, r * 0.08), np.degrees(a), origin=(0, 0))
+        parts.append((lg, "blackwood", DETAIL))
+    n = 14
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    rr = r * 0.45 * (1 + 0.35 * rng.uniform(-1, 1, n))
+    flame = Polygon(np.stack([np.cos(ang) * rr, np.sin(ang) * rr], 1)).buffer(0)
+    parts.append((flame.buffer(r * 0.08), "dark_flame_rim", 0))
+    parts.append((flame, "dark_flame", 0))
+    return parts
+
+
+def p_logpile(s, rng):
+    """A stack of black-wood logs, ends showing rings."""
+    n = int(rng.integers(4, 7))
+    d = s / n
+    parts = []
+    for i in range(n):
+        y = -s / 2 + d * (i + 0.5)
+        L = (s - d) * rng.uniform(0.8, 1.0)
+        x0 = rng.uniform(-s / 2, s / 2 - d * 0.45 - L)
+        parts.append((box(x0, y - d * 0.45, x0 + L, y + d * 0.45), "blackwood", DETAIL))
+        parts.append((SPoint(x0 + L, y).buffer(d * 0.42), "blackwood_light", DETAIL))
+        parts.append((SPoint(x0 + L, y).buffer(d * 0.2).exterior, None, DETAIL * 0.7))
+    return parts
+
+
 MARKERS = {"peak", "city", "town", "village", "ruin_marker"}
 
 PROPS = {"table": (p_table, 4.0), "round_table": (p_round_table, 4.0), "chair": (p_chair, 1.5),
@@ -618,7 +715,9 @@ PROPS = {"table": (p_table, 4.0), "round_table": (p_round_table, 4.0), "chair": 
          "city": (p_city, 1.6), "town": (p_town, 1.1), "village": (p_village, 0.7), "ruin_marker": (p_ruin_marker, 0.9),
          "conifer": (p_conifer, 1.5), "card_table": (p_card_table, 5.0), "dice_table": (p_dice_table, 6.0),
          "wheel": (p_wheel, 4.0), "counter": (p_counter, 10.0), "stool": (p_stool, 1.2), "shelf": (p_shelf, 6.0),
-         "hearth": (p_hearth, 5.0), "clutter": (p_clutter, 3.0), "sack": (p_sack, 2.0), "boards": (p_boards, 8.0), "palm": (p_palm, 10.0)}
+         "hearth": (p_hearth, 5.0), "clutter": (p_clutter, 3.0), "sack": (p_sack, 2.0), "boards": (p_boards, 8.0), "palm": (p_palm, 10.0),
+         "tent": (p_tent, 10.0), "stake": (p_stake, 1.5), "piling": (p_piling, 1.0), "boat": (p_boat, 14.0),
+         "dark_fire": (p_dark_fire, 4.0), "logpile": (p_logpile, 4.0)}
 
 PropKind = Literal[tuple(PROPS)]  # type: ignore[valid-type]
 
@@ -906,3 +1005,58 @@ def footprints(ctx, p):
         g = g.buffer(p.grow)
     from .masks import rasterize_geom
     return Mask(rasterize_geom(ctx.frame, g))
+
+
+class AlongP(ParamModel):
+    into: Ref = "canvas"
+    kind: PropKind
+    src: Ref
+    spacing: PosFt = 2.0
+    start: float = PField(0.0, ge=0)
+    offset: float = 0.0
+    jitter: Unit = 0.0
+    side_jitter: float = PField(0.0, ge=0)
+    gaps: Unit = 0.0
+    size: PosFt | None = None
+    size_jitter: Unit = 0.15
+    follow: bool = True
+    rotate: float = 0.0
+    rotate_jitter: float = PField(0.0, ge=0, le=180)
+    shadow: Unit = 0.35
+    colors: dict[str, Any] = {}
+
+
+@op("along", params=AlongP, inputs={"into": Image, "src": Geometry}, group="6 props")
+def along(ctx, p, into, src):
+    """Props in a row along a line or a shape's outline: one every `spacing` feet from `start`, `offset` feet to the left of the line (negative: right), each moved up to `jitter` × spacing along it and `side_jitter` feet across, with a `gaps` chance of leaving one out. With `follow` (default) each prop turns with the line, plus `rotate` and up to `rotate_jitter` degrees. Palisades, stake lines, fence posts, pier pilings, boats moored along a pier."""
+    from .paint import lines_of
+    rng = ctx.rng
+    base = p.size or PROPS[p.kind][1]
+    i = 0
+    for ln in lines_of(src.geom):
+        if p.offset:
+            ln = ln.offset_curve(p.offset)
+            if ln.is_empty:
+                continue
+            if ln.geom_type == "MultiLineString":
+                ln = max(ln.geoms, key=lambda q: q.length)
+        L = ln.length
+        if L <= 0:
+            continue
+        d = p.start
+        while d <= L + 1e-9:
+            skip = rng.random() < p.gaps
+            dd = float(np.clip(d + rng.uniform(-1, 1) * p.jitter * p.spacing, 0, L))
+            side = rng.uniform(-1, 1) * p.side_jitter
+            s = base * (1 + rng.uniform(-p.size_jitter, p.size_jitter))
+            rj = rng.uniform(-p.rotate_jitter, p.rotate_jitter)
+            d += p.spacing
+            if skip:
+                continue
+            a, b = ln.interpolate(max(dd - 0.05, 0)), ln.interpolate(min(dd + 0.05, L))
+            ang = np.arctan2(b.y - a.y, b.x - a.x)
+            q = ln.interpolate(dd)
+            x, y = q.x - np.sin(ang) * side, q.y + np.cos(ang) * side
+            rot = (np.degrees(ang) if p.follow else 0.0) + p.rotate + rj
+            draw_prop(ctx, into.data, p.kind, (x, y), s, rot, ctx.seed + 31 * i + 1, p.shadow, colors=p.colors)
+            i += 1

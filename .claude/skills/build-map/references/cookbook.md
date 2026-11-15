@@ -212,6 +212,15 @@ its header, so all of them share one look.
   - `rough_sea`: whitecaps across the open sea, plus swell strokes
   - `lit_mist`: one light source through the mist, a radial glow that brightens the mist near it
   - dim with `murk` (neutral, never blue), and keep haze off the stones so they stay near-black
+- **The mists camp** (`maps/recipes/mists_camp.map.yaml`), built on the coast recipe:
+  - set the frame rectangle to the new map size, or everything outside it becomes sea
+  - `palisade` along a polyline, leaving the ring open at a gate
+  - tents in ragged rows (a grid with jitter and the odd gap), clear of the compound and tracks
+  - `pier` along a polyline, with `along` `kind: boat` at offsets of ±6.5 ft to moor boats down both sides
+  - `mist_clearing` after the mist is built, so every dark fire and prow lamp thins it
+  - add tents, boats and logpiles to the footprints that stay out of the haze, so the black wood stays black
+- **Rows of anything** (posts, stakes, pilings, moored boats): the `along` op, with `offset`, `gaps`,
+  `jitter` and `follow`.
 
 ## Fixing common defects
 

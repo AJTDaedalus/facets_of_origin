@@ -75,3 +75,29 @@ class TestReviewPR41:
         import re
         named = set(re.findall(r"`(\w+)`", m["doc"]))
         assert named <= set(m["params"]) | {"atmosphere"}
+
+
+class TestCampMacros:
+    def test_pier_draws_deck_and_pilings(self):
+        store, e = run([{"op": "canvas", "out": "canvas", "color": "#808080"},
+                        {"op": "pier", "points": [[4, 15], [36, 15]], "width": 5, "id": "pr"}], style=STYLE, **H)
+        c = store.get("canvas").data[..., :3].mean(-1)
+        assert c[118:122, 40:280].mean() < 0.3                         # dark deck along the centre
+        kinds = [k for _, k in e.collector.footprint_tags]
+        assert kinds.count("piling") >= 14 and kinds.count("boards") >= 8
+
+    def test_palisade_is_a_dense_stake_line(self):
+        _, e = run([{"op": "canvas", "out": "canvas", "color": "#808080"},
+                    {"op": "palisade", "points": [[4, 15], [36, 15]], "id": "pal"}], style=STYLE, **H)
+        n = sum(1 for _, k in e.collector.footprint_tags if k == "stake")
+        assert 30 <= n <= 41
+
+    def test_mist_clearing_thins_mist_round_dark_fires_only(self):
+        steps = [{"op": "rect", "out": "all", "x": 0, "y": 0, "w": 40, "h": 30},
+                 {"op": "rasterize", "out": "mist_m", "src": "all"},
+                 {"op": "prop", "kind": "dark_fire", "at": [10, 15], "size": 3, "id": "f"},
+                 {"op": "prop", "kind": "crate", "at": [30, 15], "size": 3, "id": "c"},
+                 {"op": "mist_clearing", "mist": "mist_m", "radius": 4, "amount": 0.8, "id": "cl"}]
+        store, _ = run([{"op": "canvas", "out": "canvas", "color": "#808080"}] + steps, style=STYLE, **H)
+        m = store.get("mist_m").data
+        assert m[120, 80] < 0.4 and m[120, 240] > 0.99
