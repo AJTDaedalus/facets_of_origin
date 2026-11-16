@@ -11,7 +11,7 @@ from mapgen.recipe import RecipeError
 from tests.mapgen.helpers import layer, run
 
 H = dict(width_ft=40, height_ft=30, px_per_square=40, supersample=1)     # 8 px/ft
-NEW = ["tent", "stake", "piling", "boat", "dark_fire", "logpile"]
+NEW = ["tent", "stake", "piling", "boat", "dark_fire", "logpile", "torch", "watchtower"]
 
 
 def canvas(steps):
@@ -117,3 +117,16 @@ class TestAlong:
     def test_bad_spacing(self):
         with pytest.raises(RecipeError):
             canvas(LINE + [{"op": "along", "kind": "stake", "src": "ln", "spacing": 0, "id": "a"}])
+
+
+class TestEstablishedCamp:
+    def test_torch_is_a_post_with_a_dark_flame(self):
+        ps = parts("torch", 1.4)
+        assert any(ck == "dark_flame" for _, ck, _ in ps) and any(ck == "blackwood" for _, ck, _ in ps)
+
+    def test_watchtower_has_four_posts_a_ladder_and_a_fire(self):
+        ps = parts("watchtower", 8)
+        posts = [g for g, ck, _ in ps if ck == "blackwood" and g.geom_type == "Polygon" and g.area < 1.0]
+        assert len(posts) >= 4
+        assert sum(1 for g, ck, _ in ps if ck is None) >= 5                  # plank seams and ladder rungs
+        assert any(ck == "dark_flame" for _, ck, _ in ps)

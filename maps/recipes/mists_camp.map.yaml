@@ -6,6 +6,9 @@
 # Layout features from the concept art (references/mists_concept.jpg): conical tents, a central compound
 # fenced with a palisade round a great tent, lines of sharpened stakes, piers on pilings into the surf with
 # boats moored along them, fires among the tents, black rocks, the grey beach and rough sea, luminous mist.
+# Owner revision: the camp is long established, so mostly permanent black-wood buildings (some tents are fine);
+# dark flames from torches and bonfires with the eerie look of the concept; four or five boats in an even line
+# off the piers.
 # Left out: people, the palms (kept off the beach map by the owner).
 # Assumed, to confirm with the owner: "burns dark" drawn as a black-violet flame with a faint cold rim; the
 # mist thinned in a ring round every dark fire and prow lamp; 160x120 ft.
@@ -173,89 +176,142 @@ steps:
   - {op: shadow, mask: beached, mode: drop, offset: [-0.9, 0.1], blur: 0.35, strength: 0.55, color: "#f7f9f8"}
   - {op: shadow, mask: beached, mode: drop, offset: [0.3, 0.05], blur: 0.12, strength: 0.4, color: "#2f3638"}
   - {op: stipple, mask: beached, side: outside, density: 22, falloff: 0.9, size: 0.05, color: "#40423c", opacity: 0.45, id: scour_grit}
-  # ================================================================== the camp
-  # trodden paths: from the compound gate to each pier, and round the tents
-  - {op: path, out: tracks, points: [[70, 58], [86, 50], [100, 36]], width: 5, smooth: 3}
-  - {op: path, out: tracks2, points: [[70, 60], [88, 70], [108, 72]], width: 5, smooth: 3}
-  - {op: path, out: tracks3, points: [[40, 58], [22, 70], [10, 96], [4, 124]], width: 4, smooth: 3}
+  # ================================================================== the camp: long established, mostly
+  # permanent black-wood buildings, a few tents in tidy rows, torches and bonfires burning the black wood dark
+  # trodden tracks: from the compound gate to each pier, and south past the tents
+  - {op: path, out: tracks, points: [[72, 58], [88, 48], [100, 36]], width: 5, smooth: 3}
+  - {op: path, out: tracks2, points: [[72, 60], [90, 68], [108, 72]], width: 5, smooth: 3}
+  - {op: path, out: tracks3, points: [[50, 74], [56, 92], [62, 124]], width: 5, smooth: 3}
   - {op: union, out: tracks_g, of: [tracks, tracks2, tracks3]}
-  - {op: roughen_geom, out: tracks_g, src: tracks_g, amount: 0.8, scale: 5, id: track_rough}
+  - {op: roughen_geom, out: tracks_g, src: tracks_g, amount: 0.6, scale: 5, id: track_rough}
   - {op: rasterize, out: tracks_m, src: tracks_g}
   - {op: fill, mask: tracks_m, material: wet_ash, opacity: 0.7, id: track_fill}
   - {op: stipple, mask: tracks_m, density: 6, falloff: 1.2, size: 0.06, color: "#353b39", opacity: 0.5, id: track_grit}
-  # the central compound: a palisade round the great tent, its gate toward the piers
-  - {op: polygon, out: compound, points: [[71, 58], [71.11, 60.19], [70.65, 62.33], [69.6, 64.36], [67.96, 66.23], [65.82, 67.9], [63.31, 69.33], [60.57, 70.47], [57.73, 71.31], [54.87, 71.83], [52, 72], [49.13, 71.83], [46.27, 71.31], [43.43, 70.47], [40.69, 69.33], [38.18, 67.9], [36.04, 66.23], [34.4, 64.36], [33.35, 62.33], [32.89, 60.19], [33, 58], [33.57, 55.81], [34.51, 53.67], [35.74, 51.64], [37.21, 49.77], [38.94, 48.1], [40.97, 46.67], [43.32, 45.53], [45.99, 44.69], [48.92, 44.17], [52, 44], [55.08, 44.17], [58.01, 44.69], [60.68, 45.53], [63.03, 46.67], [65.06, 48.1], [66.79, 49.77], [68.26, 51.64], [69.49, 53.67], [70.43, 55.81]]}
+  # the compound: a black-wood wall round the command hall, a gate toward the piers, a watchtower at each corner,
+  # sharpened stakes outside the wall
+  - {op: polygon, out: compound, points: [[70.4, 63.74], [59.04, 71.86], [42.96, 71.86], [31.6, 63.74], [31.6, 52.26], [42.96, 44.14], [59.04, 44.14], [70.4, 52.26]]}
   - {op: rasterize, out: compound_m, src: compound}
   - {op: fill, mask: compound_m, material: wet_ash, opacity: 0.5, id: compound_ground}
-  - {op: palisade, points: [[70.65, 62.33], [69.6, 64.36], [67.96, 66.23], [65.82, 67.9], [63.31, 69.33], [60.57, 70.47], [57.73, 71.31], [54.87, 71.83], [52, 72], [49.13, 71.83], [46.27, 71.31], [43.43, 70.47], [40.69, 69.33], [38.18, 67.9], [36.04, 66.23], [34.4, 64.36], [33.35, 62.33], [32.89, 60.19], [33, 58], [33.57, 55.81], [34.51, 53.67], [35.74, 51.64], [37.21, 49.77], [38.94, 48.1], [40.97, 46.67], [43.32, 45.53], [45.99, 44.69], [48.92, 44.17], [52, 44], [55.08, 44.17], [58.01, 44.69], [60.68, 45.53], [63.03, 46.67], [65.06, 48.1], [66.79, 49.77], [68.26, 51.64], [69.49, 53.67]], spacing: 0.65, gaps: 0.03, size: 2.4, id: pal_compound}
-  - {op: prop, kind: tent, at: [50, 57], size: 20, shadow: 0.55, id: great_tent}
-  - {op: prop, kind: tent, at: [38, 52], size: 8, shadow: 0.5, id: compound_tent0}
-  - {op: prop, kind: tent, at: [40, 65], size: 7.5, shadow: 0.5, id: compound_tent1}
-  - {op: prop, kind: tent, at: [62, 50], size: 7, shadow: 0.5, id: compound_tent2}
-  - {op: prop, kind: tent, at: [64, 66], size: 7.5, shadow: 0.5, id: compound_tent3}
-  - {op: prop, kind: dark_fire, at: [63, 58], size: 3.5, id: compound_fire}
-  - {op: prop, kind: logpile, at: [44, 46.5], size: 4, rotate: 8, id: compound_logs0}
-  - {op: prop, kind: logpile, at: [57, 70.5], size: 4, rotate: -6, id: compound_logs1}
-  # the tents of the camp, crowded round the compound, fires between them
-  - {op: prop, kind: tent, at: [24.56, 18.96], size: 7.76, shadow: 0.5, id: tent0}
-  - {op: prop, kind: tent, at: [33.59, 20.62], size: 8.46, shadow: 0.5, id: tent1}
-  - {op: prop, kind: tent, at: [46.77, 20.71], size: 7.12, shadow: 0.5, id: tent2}
-  - {op: prop, kind: tent, at: [57.32, 19.86], size: 7.95, shadow: 0.5, id: tent3}
-  - {op: prop, kind: tent, at: [65.53, 19.97], size: 8.68, shadow: 0.5, id: tent4}
-  - {op: prop, kind: tent, at: [18.62, 31.75], size: 7.09, shadow: 0.5, id: tent5}
-  - {op: prop, kind: tent, at: [29.9, 29.85], size: 7.85, shadow: 0.5, id: tent6}
-  - {op: prop, kind: tent, at: [60.04, 30], size: 7.73, shadow: 0.5, id: tent7}
-  - {op: prop, kind: tent, at: [70.91, 30.68], size: 7.74, shadow: 0.5, id: tent8}
-  - {op: prop, kind: tent, at: [18.76, 52.95], size: 7.53, shadow: 0.5, id: tent9}
-  - {op: prop, kind: tent, at: [17.26, 65.02], size: 7.52, shadow: 0.5, id: tent10}
-  - {op: prop, kind: tent, at: [39.63, 85.13], size: 8.48, shadow: 0.5, id: tent11}
-  - {op: prop, kind: tent, at: [50.78, 85.69], size: 7.96, shadow: 0.5, id: tent12}
-  - {op: prop, kind: tent, at: [71.89, 85.7], size: 8.04, shadow: 0.5, id: tent13}
-  - {op: prop, kind: tent, at: [82.99, 86.2], size: 7.07, shadow: 0.5, id: tent14}
-  - {op: prop, kind: tent, at: [90.85, 85.24], size: 7.3, shadow: 0.5, id: tent15}
-  - {op: prop, kind: tent, at: [15.44, 96.93], size: 7.58, shadow: 0.5, id: tent16}
-  - {op: prop, kind: tent, at: [24.87, 97.53], size: 7.11, shadow: 0.5, id: tent17}
-  - {op: prop, kind: tent, at: [33.8, 97.85], size: 8.63, shadow: 0.5, id: tent18}
-  - {op: prop, kind: tent, at: [44.9, 97.86], size: 8.56, shadow: 0.5, id: tent19}
-  - {op: prop, kind: tent, at: [67.77, 96.36], size: 7.01, shadow: 0.5, id: tent20}
-  - {op: prop, kind: tent, at: [76.5, 97.33], size: 7.52, shadow: 0.5, id: tent21}
-  - {op: prop, kind: tent, at: [87.76, 96.92], size: 8.09, shadow: 0.5, id: tent22}
-  - {op: prop, kind: tent, at: [96.55, 96.26], size: 8.28, shadow: 0.5, id: tent23}
-  - {op: prop, kind: dark_fire, at: [77.78, 33.06], size: 3.2, id: fire0}
-  - {op: prop, kind: logpile, at: [81.28, 31.06], size: 3, rotate: 6.91, id: fire_logs0}
-  - {op: prop, kind: dark_fire, at: [52.62, 102.72], size: 3.2, id: fire1}
-  - {op: prop, kind: logpile, at: [56.12, 100.72], size: 3, rotate: -15.19, id: fire_logs1}
-  - {op: prop, kind: dark_fire, at: [19.74, 89.26], size: 3.2, id: fire2}
-  - {op: prop, kind: logpile, at: [23.24, 87.26], size: 3, rotate: -27.56, id: fire_logs2}
-  - {op: prop, kind: dark_fire, at: [17.05, 24.73], size: 3.2, id: fire3}
-  - {op: prop, kind: logpile, at: [20.55, 22.73], size: 3, rotate: -12.02, id: fire_logs3}
-  - {op: prop, kind: dark_fire, at: [24.11, 72.38], size: 3.2, id: fire4}
-  - {op: prop, kind: logpile, at: [27.61, 70.38], size: 3, rotate: 8.41, id: fire_logs4}
-  - {op: prop, kind: dark_fire, at: [79.05, 60.03], size: 3.2, id: fire5}
-  - {op: prop, kind: logpile, at: [82.55, 58.03], size: 3, rotate: -8.34, id: fire_logs5}
-  - {op: prop, kind: dark_fire, at: [50.69, 26.65], size: 3.2, id: fire6}
-  - {op: prop, kind: logpile, at: [54.19, 24.65], size: 3, rotate: -17.22, id: fire_logs6}
-  - {op: prop, kind: dark_fire, at: [29.89, 38.55], size: 3.2, id: fire7}
-  - {op: prop, kind: logpile, at: [33.39, 36.55], size: 3, rotate: -17.98, id: fire_logs7}
-  # stake lines: a broken row along the top of the beach, and slanting lines across the southern approach
+  - {op: rect, out: gate, x: 68, y: 55, w: 8, h: 6}
+  - {op: wall, src: compound, name: w_compound, thickness: 1.4, style: rough, roughness: 0.1, material: blackwood_wall, exclude: gate}
+  - {op: palisade, points: [[72.22, 67.25], [70.44, 69.26], [68.32, 71.08], [65.91, 72.68], [63.25, 74.02], [60.38, 75.09], [57.34, 75.87], [54.2, 76.34], [51, 76.5], [47.8, 76.34], [44.66, 75.87], [41.62, 75.09], [38.75, 74.02], [36.09, 72.68], [33.68, 71.08], [31.56, 69.26], [29.78, 67.25], [28.36, 65.08], [27.33, 62.79], [26.71, 60.41], [26.5, 58], [26.71, 55.59], [27.33, 53.21], [28.36, 50.92], [29.78, 48.75], [31.56, 46.74], [33.68, 44.92], [36.09, 43.32], [38.75, 41.98], [41.62, 40.91], [44.66, 40.13], [47.8, 39.66], [51, 39.5], [54.2, 39.66], [57.34, 40.13], [60.38, 40.91], [63.25, 41.98], [65.91, 43.32], [68.32, 44.92], [70.44, 46.74], [72.22, 48.75]], spacing: 1.1, gaps: 0.08, size: 1.6, id: pal_compound}
+  - {op: prop, kind: watchtower, at: [59.04, 71.86], size: 7, rotate: 0, shadow: 0.55, id: tower0}
+  - {op: prop, kind: watchtower, at: [31.6, 63.74], size: 7, rotate: 0, shadow: 0.55, id: tower1}
+  - {op: prop, kind: watchtower, at: [42.96, 44.14], size: 7, rotate: 0, shadow: 0.55, id: tower2}
+  - {op: prop, kind: watchtower, at: [70.4, 52.26], size: 7, rotate: 0, shadow: 0.55, id: tower3}
+  # torches at the gate
+  - {op: prop, kind: torch, at: [73.5, 54], size: 1.3, id: gate_torch0}
+  - {op: prop, kind: torch, at: [73.5, 62], size: 1.3, id: gate_torch1}
+  # permanent buildings of the black wood: walls, plank floors, a door each
+  - {op: rect, out: hall, x: 40, y: 52, w: 22, h: 12}
+  - {op: rect, out: barracks0, x: 8, y: 14, w: 28, h: 9}
+  - {op: rect, out: barracks1, x: 42, y: 14, w: 28, h: 9}
+  - {op: rect, out: barracks2, x: 8, y: 30, w: 22, h: 9}
+  - {op: rect, out: mess, x: 6, y: 72, w: 24, h: 14}
+  - {op: rect, out: store, x: 76, y: 80, w: 16, h: 10}
+  - {op: union, out: bldgs, of: [hall, barracks0, barracks1, barracks2, mess, store]}
+  - {op: rasterize, out: bldg_m, src: bldgs}
+  - {op: floor_fill, src: hall, name: hall_f, material: blackwood_floor, shadow: 0.5}
+  - {op: floor_fill, src: barracks0, name: barracks0_f, material: blackwood_floor, shadow: 0.5}
+  - {op: floor_fill, src: barracks1, name: barracks1_f, material: blackwood_floor, shadow: 0.5}
+  - {op: floor_fill, src: barracks2, name: barracks2_f, material: blackwood_floor, shadow: 0.5}
+  - {op: floor_fill, src: mess, name: mess_f, material: blackwood_floor, shadow: 0.5}
+  - {op: floor_fill, src: store, name: store_f, material: blackwood_floor, shadow: 0.5}
+  - {op: wall, src: hall, name: w_hall, thickness: 1, material: blackwood_wall}
+  - {op: wall, src: barracks0, name: w_barracks0, thickness: 1, material: blackwood_wall}
+  - {op: wall, src: barracks1, name: w_barracks1, thickness: 1, material: blackwood_wall}
+  - {op: wall, src: barracks2, name: w_barracks2, thickness: 1, material: blackwood_wall}
+  - {op: wall, src: mess, name: w_mess, thickness: 1, material: blackwood_wall}
+  - {op: wall, src: store, name: w_store, thickness: 1, material: blackwood_wall}
+  - {op: door, wall: w_hall, at: [62.5, 58], width: 3.5}
+  - {op: prop, kind: torch, at: [64.3, 60.6], size: 1.2, id: door_torch_hall}
+  - {op: door, wall: w_barracks0, at: [22, 23.5], width: 3.5}
+  - {op: prop, kind: torch, at: [24.6, 25.3], size: 1.2, id: door_torch_barracks0}
+  - {op: door, wall: w_barracks1, at: [56, 23.5], width: 3.5}
+  - {op: prop, kind: torch, at: [58.6, 25.3], size: 1.2, id: door_torch_barracks1}
+  - {op: door, wall: w_barracks2, at: [19, 39.5], width: 3.5}
+  - {op: prop, kind: torch, at: [21.6, 41.3], size: 1.2, id: door_torch_barracks2}
+  - {op: door, wall: w_mess, at: [30.5, 79], width: 3.5}
+  - {op: prop, kind: torch, at: [32.3, 81.6], size: 1.2, id: door_torch_mess}
+  - {op: door, wall: w_store, at: [84, 79.5], width: 3.5}
+  - {op: prop, kind: torch, at: [86.6, 77.7], size: 1.2, id: door_torch_store}
+  - {op: shade_lines, mask: bldg_m, side: inside, length: 1.4, spacing: 0.3, width: 0.04, opacity: 0.5}
+  # inside: the command hall's long table and dark hearth; bunks in the barracks; the mess; the stores
+  - {op: prop, kind: table, at: [52, 58], size: 10, id: hall_table}
+  - {op: prop, kind: chair, at: [48, 55.6], size: 1.4, rotate: 0, id: hall_ch_n0}
+  - {op: prop, kind: chair, at: [48, 60.4], size: 1.4, rotate: 180, id: hall_ch_s0}
+  - {op: prop, kind: chair, at: [51, 55.6], size: 1.4, rotate: 0, id: hall_ch_n1}
+  - {op: prop, kind: chair, at: [51, 60.4], size: 1.4, rotate: 180, id: hall_ch_s1}
+  - {op: prop, kind: chair, at: [54, 55.6], size: 1.4, rotate: 0, id: hall_ch_n2}
+  - {op: prop, kind: chair, at: [54, 60.4], size: 1.4, rotate: 180, id: hall_ch_s2}
+  - {op: prop, kind: chair, at: [57, 55.6], size: 1.4, rotate: 0, id: hall_ch_n3}
+  - {op: prop, kind: chair, at: [57, 60.4], size: 1.4, rotate: 180, id: hall_ch_s3}
+  - {op: prop, kind: dark_fire, at: [43.5, 58], size: 3.4, id: hall_hearth}
+  - {op: prop, kind: chest, at: [59.5, 53.6], size: 2.2, id: hall_chest}
+  - {op: prop, kind: banner, at: [51, 52.6], size: 5, colors: {cloth: "#1c1e1c"}, id: hall_banner}
+  - {op: prop, kind: bunk, at: [11, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk0}
+  - {op: prop, kind: bunk, at: [15.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk1}
+  - {op: prop, kind: bunk, at: [20, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk2}
+  - {op: prop, kind: bunk, at: [24.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk3}
+  - {op: prop, kind: bunk, at: [29, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk4}
+  - {op: prop, kind: chest, at: [11, 21.4], size: 2, id: barracks0_chest}
+  - {op: prop, kind: torch, at: [34, 21.2], size: 1.1, id: barracks0_lamp}
+  - {op: prop, kind: bunk, at: [45, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk0}
+  - {op: prop, kind: bunk, at: [49.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk1}
+  - {op: prop, kind: bunk, at: [54, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk2}
+  - {op: prop, kind: bunk, at: [58.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk3}
+  - {op: prop, kind: bunk, at: [63, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk4}
+  - {op: prop, kind: chest, at: [45, 21.4], size: 2, id: barracks1_chest}
+  - {op: prop, kind: torch, at: [68, 21.2], size: 1.1, id: barracks1_lamp}
+  - {op: prop, kind: bunk, at: [11, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk0}
+  - {op: prop, kind: bunk, at: [15.5, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk1}
+  - {op: prop, kind: bunk, at: [20, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk2}
+  - {op: prop, kind: bunk, at: [24.5, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk3}
+  - {op: prop, kind: chest, at: [11, 37.4], size: 2, id: barracks2_chest}
+  - {op: prop, kind: torch, at: [28, 37.2], size: 1.1, id: barracks2_lamp}
+  - {op: prop, kind: table, at: [16, 76.5], size: 10, id: mess_table0}
+  - {op: prop, kind: table, at: [16, 81.5], size: 10, id: mess_table1}
+  - {op: prop, kind: dark_fire, at: [8.8, 79], size: 3.2, id: mess_hearth}
+  - {op: prop, kind: logpile, at: [25.5, 84], size: 3.4, id: mess_logs}
+  - {op: scatter, kind: crate, region: [[77, 81], [86, 81], [86, 89], [77, 89]], density: 1.4, spacing: 2, size: 1.8, id: store_crates}
+  - {op: prop, kind: logpile, at: [89, 84], size: 4.5, rotate: 90, id: store_logs}
+  - {op: prop, kind: barrel, at: [90.4, 88.4], size: 1.8, id: store_barrel}
+  # a few tents still, in tidy rows by the south track
+  - {op: prop, kind: tent, at: [30, 98], size: 8, shadow: 0.5, id: tent0}
+  - {op: prop, kind: tent, at: [40, 98], size: 8, shadow: 0.5, id: tent1}
+  - {op: prop, kind: tent, at: [68, 98], size: 8, shadow: 0.5, id: tent2}
+  - {op: prop, kind: tent, at: [78, 98], size: 8, shadow: 0.5, id: tent3}
+  - {op: prop, kind: tent, at: [30, 108], size: 8, shadow: 0.5, id: tent4}
+  - {op: prop, kind: tent, at: [40, 108], size: 8, shadow: 0.5, id: tent5}
+  - {op: prop, kind: tent, at: [68, 108], size: 8, shadow: 0.5, id: tent6}
+  - {op: prop, kind: tent, at: [78, 108], size: 8, shadow: 0.5, id: tent7}
+  # torches lining the tracks to the piers
+  - {op: path, out: tracks_c, points: [[72, 58], [88, 48], [100, 36]], line: true, smooth: 3}
+  - {op: along, kind: torch, src: tracks_c, spacing: 9, start: 4, offset: 3.6, size: 1.2, follow: false, shadow: 0.3, id: tracks_torches_l}
+  - {op: along, kind: torch, src: tracks_c, spacing: 9, start: 8.5, offset: -3.6, size: 1.2, follow: false, shadow: 0.3, id: tracks_torches_r}
+  - {op: path, out: tracks2_c, points: [[72, 60], [90, 68], [108, 72]], line: true, smooth: 3}
+  - {op: along, kind: torch, src: tracks2_c, spacing: 9, start: 4, offset: 3.6, size: 1.2, follow: false, shadow: 0.3, id: tracks2_torches_l}
+  - {op: along, kind: torch, src: tracks2_c, spacing: 9, start: 8.5, offset: -3.6, size: 1.2, follow: false, shadow: 0.3, id: tracks2_torches_r}
+  # bonfires on the open ground: the parade before the gate, by the tents, near the piers
+  - {op: prop, kind: dark_fire, at: [82, 58], size: 7, id: bonfire0}
+  - {op: prop, kind: logpile, at: [88.3, 53.8], size: 3.4, rotate: -15, id: bonfire_logs0}
+  - {op: prop, kind: dark_fire, at: [54, 96], size: 6, id: bonfire1}
+  - {op: prop, kind: logpile, at: [59.4, 92.4], size: 3.4, rotate: 5, id: bonfire_logs1}
+  - {op: prop, kind: dark_fire, at: [88, 22], size: 6, id: bonfire2}
+  - {op: prop, kind: logpile, at: [93.4, 18.4], size: 3.4, rotate: 25, id: bonfire_logs2}
+  # stake lines along the top of the beach and across the approaches; watchtowers on the beach line
   - {op: palisade, points: [[90, 2], [93, 20], [99, 36], [96, 52], [104, 70], [109, 88], [114, 108], [118, 122]], spacing: 1.6, gaps: 0.3, size: 1.6, id: pal_beach}
-  - {op: palisade, points: [[4, 114], [26, 110], [48, 114], [70, 109], [92, 112]], spacing: 1.2, gaps: 0.15, size: 2, id: pal_south}
-  - {op: palisade, points: [[2, 10], [20, 6], [38, 9], [60, 5], [82, 8]], spacing: 1.3, gaps: 0.2, size: 2, id: pal_north}
-  # the piers on pilings, out into the surf, boats moored along them, every prow lamp burning
-  - {op: pier, points: [[98, 33], [118, 26], [140, 22]], width: 5, id: pier0}
-  - {op: path, out: moor0, points: [[118, 26], [140, 22]], line: true}
-  - {op: along, kind: boat, src: moor0, spacing: 18, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l0}
-  - {op: along, kind: boat, src: moor0, spacing: 18, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 9, id: boats_r0}
-  - {op: pier, points: [[106, 70], [128, 64], [150, 62]], width: 5, id: pier1}
-  - {op: path, out: moor1, points: [[128, 64], [150, 62]], line: true}
-  - {op: along, kind: boat, src: moor1, spacing: 18, offset: 6.5, size: 15, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 1, id: boats_l1}
-  - {op: along, kind: boat, src: moor1, spacing: 18, offset: -6.5, size: 14, size_jitter: 0.08, rotate_jitter: 6, shadow: 0.5, start: 9, id: boats_r1}
-  # boats drawn up on the beach, and two out on the water, lamps lit
-  - {op: prop, kind: boat, at: [108, 50], size: 14, rotate: 190, shadow: 0.5, id: boat0}
-  - {op: prop, kind: boat, at: [112, 92], size: 13, rotate: 170, shadow: 0.5, id: boat1}
-  - {op: prop, kind: boat, at: [100, 12], size: 13, rotate: 200, shadow: 0.5, id: boat2}
-  - {op: prop, kind: boat, at: [146, 40], size: 15, rotate: -20, shadow: 0.5, id: boat3}
-  - {op: prop, kind: boat, at: [148, 96], size: 15, rotate: 15, shadow: 0.5, id: boat4}
+  - {op: palisade, points: [[4, 116], [26, 113], [48, 116], [70, 112], [92, 115]], spacing: 1.2, gaps: 0.15, size: 2, id: pal_south}
+  - {op: palisade, points: [[2, 6], [20, 4], [38, 7], [60, 3], [82, 6]], spacing: 1.3, gaps: 0.2, size: 2, id: pal_north}
+  - {op: prop, kind: watchtower, at: [93, 12], size: 7, shadow: 0.55, id: beach_tower0}
+  - {op: prop, kind: watchtower, at: [102, 92], size: 7, shadow: 0.55, id: beach_tower1}
+  # the piers on pilings, five boats moored in an even line off them, every prow lamp burning
+  - {op: pier, points: [[98, 33], [120, 27], [142, 23]], width: 5, id: pier0}
+  - {op: pier, points: [[106, 70], [128, 65], [150, 62]], width: 5, id: pier1}
+  - {op: path, out: moor0, points: [[103, 40], [148, 28]], line: true}
+  - {op: path, out: moor1, points: [[112, 77], [154, 68]], line: true}
+  - {op: along, kind: boat, src: moor0, spacing: 15, start: 8, size: 14, size_jitter: 0, shadow: 0.5, id: boats0}
+  - {op: along, kind: boat, src: moor1, spacing: 15, start: 14, size: 14, size_jitter: 0, shadow: 0.5, id: boats1}
   # ---- dim, cold light
   - {op: fill, color: murk, blend: multiply, opacity: 0.42, atmosphere: true, id: dim}
   # ---- the mist: broad banks drifting inland off the sea, curled into wisps by a warp, thickest where it
@@ -264,7 +320,8 @@ steps:
   - {op: noise, out: mist_a, scale: 12, octaves: 4, stretch: 2.5, angle: 170, id: mist_a}
   - {op: noise, out: mist_b, scale: 5, kind: billow, octaves: 3, stretch: 3, angle: 165, id: mist_b}
   - {op: mix, out: mist_f, of: [mist_a, mist_b], weights: [0.8, 0.3]}
-  - {op: footprints, out: stones_m, kinds: [boulder, rubble, tent, boat, logpile]}
+  - {op: footprints, out: stones_m, kinds: [boulder, rubble, tent, boat, logpile, watchtower]}
+  - {op: combine, out: stones_m, of: [stones_m, bldg_m], mode: max}                # the buildings stay black too
   - {op: band, out: stone_pool, src: stones_m, inner: 0.3, outer: 2.2}          # a ring round each stone, not over it
   - {op: blur, out: stone_pool, src: stone_pool, sigma: 0.8}
   - {op: band, out: surf_pool, src: sea_m, inner: 0, outer: 2.0, side: both}
@@ -276,7 +333,7 @@ steps:
   - {op: warp, out: mist_m, src: mist_m, amount: 1.2, scale: 4, iterations: 2, id: mist_fold}
   - {op: combine, out: mist_m, of: [mist_m, stones_m], mode: sub}                # stones stand up out of it
   # the black wood burning thins the mist round every fire and prow lamp
-  - {op: mist_clearing, mist: mist_m, kinds: [dark_fire, boat], radius: 7, soft: 2.5, amount: 0.8, id: clearing}
+  - {op: mist_clearing, mist: mist_m, kinds: [dark_fire, boat, torch, watchtower], radius: 6, soft: 2.5, amount: 0.8, id: clearing}
   - {op: invert, out: not_stones, src: stones_m}
   - {op: fill, mask: not_stones, color: "#c9d2cc", blend: screen, opacity: 0.12, atmosphere: true, id: mist_ground}      # a low haze everywhere
   - {op: fill, mask: mist_m, color: mist, blend: screen, opacity: 0.78, atmosphere: true, id: mist_banks}
@@ -287,5 +344,6 @@ steps:
   - {op: fill, mask: wisp_m, color: "#f2f3e6", blend: screen, opacity: 0.55, atmosphere: true, id: mist_wisps}
   # one light source through the mist, north-east over the sea: the mist is brightest on that side
   - {op: lit_mist, mist: mist_m, center: [150, -6], edge: [80, -6], strength: 0.8, atmosphere: true, id: sun}
+  - {op: dark_fire_fx, radius: 6, drift: [-3, -1.5], atmosphere: true, id: fx}
   - {op: finish}
   - {op: vignette, strength: 0.85, start: 0.2, atmosphere: true}

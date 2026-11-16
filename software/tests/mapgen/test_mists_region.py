@@ -101,3 +101,18 @@ class TestCampMacros:
         store, _ = run([{"op": "canvas", "out": "canvas", "color": "#808080"}] + steps, style=STYLE, **H)
         m = store.get("mist_m").data
         assert m[120, 80] < 0.4 and m[120, 240] > 0.99
+
+
+class TestDarkFireFx:
+    def test_fx_changes_the_ground_round_fires_and_not_far_away(self):
+        base = [{"op": "prop", "kind": "dark_fire", "at": [10, 15], "size": 3, "id": "f"}]
+        a = canvas(base)
+        b = canvas(base + [{"op": "dark_fire_fx", "radius": 5, "id": "fx"}])
+        near = np.abs(a[100:140, 60:120] - b[100:140, 60:120]).max(-1)
+        far = np.abs(a[:, 260:] - b[:, 260:]).max(-1)
+        assert (near > 0.03).sum() > 200 and far.max() < 1e-6
+
+    @pytest.mark.parametrize("m", ["blackwood_wall", "blackwood_floor"])
+    def test_blackwood_materials_are_near_black(self, m):
+        c = canvas([{"op": "fill", "material": m, "id": "f"}])
+        assert c.mean() < 0.25 and c.std() > 0.005

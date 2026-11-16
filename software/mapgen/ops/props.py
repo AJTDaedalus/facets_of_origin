@@ -704,6 +704,37 @@ def p_logpile(s, rng):
     return parts
 
 
+def p_torch(s, rng):
+    """A torch on a black-wood post, burning the black wood: a dark flame with a cold rim."""
+    n = 9
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    rr = s * 0.32 * (1 + 0.3 * rng.uniform(-1, 1, n))
+    flame = Polygon(np.stack([np.cos(ang) * rr, np.sin(ang) * rr], 1)).buffer(0)
+    return [(flame.buffer(s * 0.12), "dark_flame_rim", 0), (flame, "dark_flame", 0),
+            (SPoint(0, 0).buffer(s * 0.14), "blackwood", DETAIL)]
+
+
+def p_watchtower(s, rng):
+    """A black-wood watchtower from above: a plank platform on four corner posts, a ladder hatch, and a
+    brazier of the black wood burning dark in the middle."""
+    h = s / 2
+    deck = box(-h * 0.92, -h * 0.92, h * 0.92, h * 0.92)
+    parts = [(deck, "blackwood_light", INK_MED)]
+    for y in np.linspace(-h * 0.92, h * 0.92, 7)[1:-1]:
+        parts.append((LineString([(-h * 0.92, y), (h * 0.92, y)]), None, DETAIL))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append((box(sx * h - s * 0.08, sy * h - s * 0.08, sx * h + s * 0.08, sy * h + s * 0.08)
+                          .intersection(box(-h, -h, h, h)), "blackwood", INK_FINE))
+    hatch = box(h * 0.35, h * 0.35, h * 0.8, h * 0.8)
+    parts.append((hatch, "ink_fill", DETAIL))
+    for x in np.linspace(h * 0.42, h * 0.73, 3):
+        parts.append((LineString([(x, h * 0.38), (x, h * 0.77)]), None, DETAIL))
+    parts.append((SPoint(0, 0).buffer(s * 0.13), "metal", DETAIL))
+    parts.append((SPoint(0, 0).buffer(s * 0.08), "dark_flame", 0))
+    return parts
+
+
 MARKERS = {"peak", "city", "town", "village", "ruin_marker"}
 
 PROPS = {"table": (p_table, 4.0), "round_table": (p_round_table, 4.0), "chair": (p_chair, 1.5),
@@ -717,7 +748,8 @@ PROPS = {"table": (p_table, 4.0), "round_table": (p_round_table, 4.0), "chair": 
          "wheel": (p_wheel, 4.0), "counter": (p_counter, 10.0), "stool": (p_stool, 1.2), "shelf": (p_shelf, 6.0),
          "hearth": (p_hearth, 5.0), "clutter": (p_clutter, 3.0), "sack": (p_sack, 2.0), "boards": (p_boards, 8.0), "palm": (p_palm, 10.0),
          "tent": (p_tent, 10.0), "stake": (p_stake, 1.5), "piling": (p_piling, 1.0), "boat": (p_boat, 14.0),
-         "dark_fire": (p_dark_fire, 4.0), "logpile": (p_logpile, 4.0)}
+         "dark_fire": (p_dark_fire, 4.0), "logpile": (p_logpile, 4.0),
+         "torch": (p_torch, 1.2), "watchtower": (p_watchtower, 8.0)}
 
 PropKind = Literal[tuple(PROPS)]  # type: ignore[valid-type]
 

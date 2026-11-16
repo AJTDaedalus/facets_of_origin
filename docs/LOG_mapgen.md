@@ -485,3 +485,20 @@ Gap check added:
 The new map is `maps/recipes/mists_camp.map.yaml` (160×120 ft). Tests: `test_camp_tools.py` (43), plus 3 macro tests in `test_mists_region.py`. The mapgen suite has 732 passing.
 
 Assumed and flagged for the owner: how the dark flame looks, and the radius of the mist clearing.
+
+### Camp revision, same day
+
+The owner said: "looks a little rough, it is well established so has more permanent structures though some tents are fine". They also wanted the eerie effects of dark flames from torches and bonfires, and 4–5 boats lined up evenly off the piers.
+
+Added:
+- Props `torch` and `watchtower`.
+- `blackwood_wall` and `blackwood_floor` materials.
+- The `dark_fire_fx` macro.
+- Region palette: all wood is black wood.
+
+The camp is rebuilt with:
+- a walled compound and command hall
+- barracks, a mess hall and a storehouse
+- eight tents in rows
+- torches along the tracks, and three bonfires
+- five boats in line

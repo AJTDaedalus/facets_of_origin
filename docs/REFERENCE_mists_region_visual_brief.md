@@ -60,7 +60,16 @@ How the maps draw it, with the assumptions that need the owner's confirmation ma
 - The dark fire is a black-violet flame with a faint cold rim (`dark_flame`, `dark_flame_rim`). *Assumed.*
 - The `mist_clearing` macro thins the mist in a soft ring round every dark fire and boat. *Assumed:* a radius of
   about 7 ft, thinning by 80%.
-- Tents stand in ragged rows round a palisaded compound and its great tent. Stake lines run along the beach and
-  across the approaches. Piers on pilings run into the surf, with boats moored along them.
-- Toolset: props `tent`, `stake`, `piling`, `boat`, `dark_fire`, `logpile`; the `along` op; macros `pier`,
-  `palisade` and `mist_clearing`.
+- The camp is **long established** (owner, 2026-11-15). It is mostly permanent black-wood buildings, with
+  plank floors and black-wood walls:
+  - a walled compound with a command hall and a watchtower at each corner
+  - barracks, a mess hall and a storehouse
+  Some tents are fine, kept in tidy rows.
+- **Dark flames come from torches and bonfires.** They line the tracks, stand at doors and the gate, and burn
+  on the open ground. The `dark_fire_fx` macro gives each the concept's eerie look: a pale halo of glowing
+  mist, a faint ring of embers, and dark smoke curling downwind.
+- **Boats: four or five, in an even line off the piers**, all the same size and heading.
+- **All wood in the region is the black wood**, furniture included (`wood*` palette keys).
+- Toolset: props `tent`, `stake`, `piling`, `boat`, `dark_fire`, `logpile`, `torch`, `watchtower`; the `along`
+  op; materials `blackwood_wall` and `blackwood_floor`; macros `pier`, `palisade`, `mist_clearing` and
+  `dark_fire_fx`.

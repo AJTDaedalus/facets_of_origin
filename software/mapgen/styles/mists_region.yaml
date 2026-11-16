@@ -15,6 +15,10 @@ palette:
   murk: "#3e4644"        # the dimming multiply: neutral, never blue
   dune_ink: "#0e1211"
   # the black wood and the camp's cloth (owner: everything of the camp is built of a black wood)
+  # every wooden thing in the region is the black wood: furniture, crates, barrels, chests
+  wood: "#1c1d1b"
+  wood_light: "#2a2b28"
+  wood_dark: "#121312"
   blackwood: "#121312"
   blackwood_light: "#262826"
   tent: "#4a4f4d"
@@ -26,6 +30,8 @@ materials:
   beach_sand: {type: dirt, colors: ["#bcc4bf", "#ccd3cf", "#dbe1dd"], scale: 9, octaves: 5, grain: 0.06, speckle: 0.07, speckle_color: "#7f8884"}
   wet_ash:   {type: dirt, colors: ["#a2aca7", "#b4bdb8", "#c6cec9"], scale: 6, octaves: 4, grain: 0.05, speckle: 0.05}
   dune_dark: {type: dirt, colors: ["#262b2a", "#343a38", "#444b48"], scale: 6, octaves: 5, grain: 0.08, speckle: 0.08, speckle_color: "#151918"}
+  blackwood_wall:  {type: ramp_noise, colors: ["#0e0f0e", "#171817", "#202220"], scale: 1.2, octaves: 4, kind: ridged, grain: 0.05}
+  blackwood_floor: {type: planks, colors: ["#30322f", "#3a3c38", "#444641"], width: 1.2, length: 8, seam: 0.08, seam_color: "#0b0c0b", grain: 0.35}
   grey_sea:  {type: water, shallow: "#8a9a95", deep: "#373f3d", depth: 12, ripples: 2.2, ripple_color: "#c8d2cd", grain: 0.05}
 
 macros:
@@ -112,3 +118,18 @@ macros:
       - {op: mix, out: "${name}_f", of: ["${name}_g"], weights: ["${amount}"]}
       - {op: field_to_mask, out: "${name}_m", src: "${name}_f", lo: 0, hi: 1}
       - {op: combine, out: "${mist}", of: ["${mist}", "${name}_m"], mode: sub}
+
+  dark_fire_fx:
+    doc: "The eerie look of the black wood burning: round every prop of `kinds` drawn so far (dark fires and torches by default), a pale halo `radius` feet out where the thinned mist glows, embers drifting round it, and dark smoke curling away downwind along `drift` [dx, dy]. Mark the call `atmosphere: true`."
+    params: {name: fx, kinds: [dark_fire, torch], radius: 6, drift: [-3, -1.5]}
+    steps:
+      - {op: footprints, out: "${name}_src", kinds: "${kinds}"}
+      - {op: band, out: "${name}_halo", src: "${name}_src", inner: 0.5, outer: "${radius}"}
+      - {op: blur, out: "${name}_halo", src: "${name}_halo", sigma: 1.5}
+      - {op: fill, mask: "${name}_halo", color: "#d6cfe8", blend: screen, opacity: 0.32, id: "${name}_halo_fill"}
+      - {op: stipple, mask: "${name}_src", side: outside, falloff: 2.5, density: 1.2, size: 0.05, color: "#e2d8f4", opacity: 0.6, id: "${name}_embers"}
+      - {op: grow, out: "${name}_smoke", src: "${name}_src", by: 0.6}
+      - {op: blur, out: "${name}_smoke", src: "${name}_smoke", sigma: 0.8}
+      - {op: warp, out: "${name}_smoke", src: "${name}_smoke", amount: 3, scale: 4, curl: true, iterations: 4, drift: "${drift}", id: "${name}_smoke_curl"}
+      - {op: combine, out: "${name}_smoke", of: ["${name}_smoke", "${name}_src"], mode: sub}
+      - {op: fill, mask: "${name}_smoke", color: "#241f2c", blend: multiply, opacity: 0.45, id: "${name}_smoke_fill"}
