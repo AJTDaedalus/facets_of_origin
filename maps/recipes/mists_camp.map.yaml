@@ -6,7 +6,8 @@
 # Layout features from the concept art (references/mists_concept.jpg): conical tents, a central compound
 # fenced with a palisade round a great tent, lines of sharpened stakes, piers on pilings into the surf with
 # boats moored along them, fires among the tents, black rocks, the grey beach and rough sea, luminous mist.
-# Owner revision: the camp is long established, so mostly permanent black-wood buildings (some tents are fine);
+# Owner revision: the camp is long established, so mostly permanent black-wood buildings (some tents are fine),
+# drawn from outside with roofs: a conceptual town map, no interiors;
 # dark flames from torches and bonfires with the eerie look of the concept; four or five boats in an even line
 # off the piers.
 # Left out: people, the palms (kept off the beach map by the owner).
@@ -200,9 +201,10 @@ steps:
   - {op: prop, kind: watchtower, at: [42.96, 44.14], size: 7, rotate: 0, shadow: 0.55, id: tower2}
   - {op: prop, kind: watchtower, at: [70.4, 52.26], size: 7, rotate: 0, shadow: 0.55, id: tower3}
   # torches at the gate
-  - {op: prop, kind: torch, at: [73.5, 54], size: 1.3, id: gate_torch0}
-  - {op: prop, kind: torch, at: [73.5, 62], size: 1.3, id: gate_torch1}
-  # permanent buildings of the black wood: walls, plank floors, a door each
+  - {op: prop, kind: torch, at: [74.5, 54], size: 1.3, id: gate_torch0}
+  - {op: prop, kind: torch, at: [74.5, 62], size: 1.3, id: gate_torch1}
+  # permanent buildings of the black wood, seen from outside as on a town map: black shingled roofs, a torch
+  # by each door, stores stacked outside the storehouse
   - {op: rect, out: hall, x: 40, y: 52, w: 22, h: 12}
   - {op: rect, out: barracks0, x: 8, y: 14, w: 28, h: 9}
   - {op: rect, out: barracks1, x: 42, y: 14, w: 28, h: 9}
@@ -211,71 +213,17 @@ steps:
   - {op: rect, out: store, x: 76, y: 80, w: 16, h: 10}
   - {op: union, out: bldgs, of: [hall, barracks0, barracks1, barracks2, mess, store]}
   - {op: rasterize, out: bldg_m, src: bldgs}
-  - {op: floor_fill, src: hall, name: hall_f, material: blackwood_floor, shadow: 0.5}
-  - {op: floor_fill, src: barracks0, name: barracks0_f, material: blackwood_floor, shadow: 0.5}
-  - {op: floor_fill, src: barracks1, name: barracks1_f, material: blackwood_floor, shadow: 0.5}
-  - {op: floor_fill, src: barracks2, name: barracks2_f, material: blackwood_floor, shadow: 0.5}
-  - {op: floor_fill, src: mess, name: mess_f, material: blackwood_floor, shadow: 0.5}
-  - {op: floor_fill, src: store, name: store_f, material: blackwood_floor, shadow: 0.5}
-  - {op: wall, src: hall, name: w_hall, thickness: 1, material: blackwood_wall}
-  - {op: wall, src: barracks0, name: w_barracks0, thickness: 1, material: blackwood_wall}
-  - {op: wall, src: barracks1, name: w_barracks1, thickness: 1, material: blackwood_wall}
-  - {op: wall, src: barracks2, name: w_barracks2, thickness: 1, material: blackwood_wall}
-  - {op: wall, src: mess, name: w_mess, thickness: 1, material: blackwood_wall}
-  - {op: wall, src: store, name: w_store, thickness: 1, material: blackwood_wall}
-  - {op: door, wall: w_hall, at: [62.5, 58], width: 3.5}
-  - {op: prop, kind: torch, at: [64.3, 60.6], size: 1.2, id: door_torch_hall}
-  - {op: door, wall: w_barracks0, at: [22, 23.5], width: 3.5}
-  - {op: prop, kind: torch, at: [24.6, 25.3], size: 1.2, id: door_torch_barracks0}
-  - {op: door, wall: w_barracks1, at: [56, 23.5], width: 3.5}
-  - {op: prop, kind: torch, at: [58.6, 25.3], size: 1.2, id: door_torch_barracks1}
-  - {op: door, wall: w_barracks2, at: [19, 39.5], width: 3.5}
-  - {op: prop, kind: torch, at: [21.6, 41.3], size: 1.2, id: door_torch_barracks2}
-  - {op: door, wall: w_mess, at: [30.5, 79], width: 3.5}
-  - {op: prop, kind: torch, at: [32.3, 81.6], size: 1.2, id: door_torch_mess}
-  - {op: door, wall: w_store, at: [84, 79.5], width: 3.5}
-  - {op: prop, kind: torch, at: [86.6, 77.7], size: 1.2, id: door_torch_store}
-  - {op: shade_lines, mask: bldg_m, side: inside, length: 1.4, spacing: 0.3, width: 0.04, opacity: 0.5}
-  # inside: the command hall's long table and dark hearth; bunks in the barracks; the mess; the stores
-  - {op: prop, kind: table, at: [52, 58], size: 10, id: hall_table}
-  - {op: prop, kind: chair, at: [48, 55.6], size: 1.4, rotate: 0, id: hall_ch_n0}
-  - {op: prop, kind: chair, at: [48, 60.4], size: 1.4, rotate: 180, id: hall_ch_s0}
-  - {op: prop, kind: chair, at: [51, 55.6], size: 1.4, rotate: 0, id: hall_ch_n1}
-  - {op: prop, kind: chair, at: [51, 60.4], size: 1.4, rotate: 180, id: hall_ch_s1}
-  - {op: prop, kind: chair, at: [54, 55.6], size: 1.4, rotate: 0, id: hall_ch_n2}
-  - {op: prop, kind: chair, at: [54, 60.4], size: 1.4, rotate: 180, id: hall_ch_s2}
-  - {op: prop, kind: chair, at: [57, 55.6], size: 1.4, rotate: 0, id: hall_ch_n3}
-  - {op: prop, kind: chair, at: [57, 60.4], size: 1.4, rotate: 180, id: hall_ch_s3}
-  - {op: prop, kind: dark_fire, at: [43.5, 58], size: 3.4, id: hall_hearth}
-  - {op: prop, kind: chest, at: [59.5, 53.6], size: 2.2, id: hall_chest}
-  - {op: prop, kind: banner, at: [51, 52.6], size: 5, colors: {cloth: "#1c1e1c"}, id: hall_banner}
-  - {op: prop, kind: bunk, at: [11, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk0}
-  - {op: prop, kind: bunk, at: [15.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk1}
-  - {op: prop, kind: bunk, at: [20, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk2}
-  - {op: prop, kind: bunk, at: [24.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk3}
-  - {op: prop, kind: bunk, at: [29, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks0_bunk4}
-  - {op: prop, kind: chest, at: [11, 21.4], size: 2, id: barracks0_chest}
-  - {op: prop, kind: torch, at: [34, 21.2], size: 1.1, id: barracks0_lamp}
-  - {op: prop, kind: bunk, at: [45, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk0}
-  - {op: prop, kind: bunk, at: [49.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk1}
-  - {op: prop, kind: bunk, at: [54, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk2}
-  - {op: prop, kind: bunk, at: [58.5, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk3}
-  - {op: prop, kind: bunk, at: [63, 16.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks1_bunk4}
-  - {op: prop, kind: chest, at: [45, 21.4], size: 2, id: barracks1_chest}
-  - {op: prop, kind: torch, at: [68, 21.2], size: 1.1, id: barracks1_lamp}
-  - {op: prop, kind: bunk, at: [11, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk0}
-  - {op: prop, kind: bunk, at: [15.5, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk1}
-  - {op: prop, kind: bunk, at: [20, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk2}
-  - {op: prop, kind: bunk, at: [24.5, 32.7], size: 5, rotate: 90, colors: {cloth: "#2e3230"}, id: barracks2_bunk3}
-  - {op: prop, kind: chest, at: [11, 37.4], size: 2, id: barracks2_chest}
-  - {op: prop, kind: torch, at: [28, 37.2], size: 1.1, id: barracks2_lamp}
-  - {op: prop, kind: table, at: [16, 76.5], size: 10, id: mess_table0}
-  - {op: prop, kind: table, at: [16, 81.5], size: 10, id: mess_table1}
-  - {op: prop, kind: dark_fire, at: [8.8, 79], size: 3.2, id: mess_hearth}
-  - {op: prop, kind: logpile, at: [25.5, 84], size: 3.4, id: mess_logs}
-  - {op: scatter, kind: crate, region: [[77, 81], [86, 81], [86, 89], [77, 89]], density: 1.4, spacing: 2, size: 1.8, id: store_crates}
-  - {op: prop, kind: logpile, at: [89, 84], size: 4.5, rotate: 90, id: store_logs}
-  - {op: prop, kind: barrel, at: [90.4, 88.4], size: 1.8, id: store_barrel}
+  - {op: buildings, src: bldgs, roofs: ["#4a4f4c", "#535855", "#434745"], shade: 0.5, shadow: 0.55, outline: 0.14, ridge_width: 0.16, courses: 0.9, joints: true, id: roofs}
+  - {op: prop, kind: torch, at: [63.4, 56], size: 1.3, id: door_torch_hall}
+  - {op: prop, kind: torch, at: [20, 24.4], size: 1.3, id: door_torch_barracks0}
+  - {op: prop, kind: torch, at: [54, 24.4], size: 1.3, id: door_torch_barracks1}
+  - {op: prop, kind: torch, at: [17, 40.4], size: 1.3, id: door_torch_barracks2}
+  - {op: prop, kind: torch, at: [31.4, 77], size: 1.3, id: door_torch_mess}
+  - {op: prop, kind: torch, at: [82, 79.2], size: 1.3, id: door_torch_store}
+  - {op: scatter, kind: crate, region: [[76, 91], [88, 91], [88, 95], [76, 95]], density: 1.2, spacing: 2, size: 1.8, id: store_crates}
+  - {op: prop, kind: logpile, at: [94.5, 85], size: 4.5, rotate: 90, id: store_logs}
+  - {op: prop, kind: barrel, at: [94.6, 91], size: 1.8, id: store_barrel}
+  - {op: prop, kind: logpile, at: [33.5, 84], size: 3.4, rotate: 90, id: mess_logs}
   # a few tents still, in tidy rows by the south track
   - {op: prop, kind: tent, at: [30, 98], size: 8, shadow: 0.5, id: tent0}
   - {op: prop, kind: tent, at: [40, 98], size: 8, shadow: 0.5, id: tent1}

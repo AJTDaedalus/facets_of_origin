@@ -502,3 +502,7 @@ The camp is rebuilt with:
 - eight tents in rows
 - torches along the tracks, and three bonfires
 - five boats in line
+
+### Camp revision 2, same day
+
+The owner said: "Don't make the buildings have interiors for this map, it's a conceptual town map." The gap check added battle-scale roof params to `buildings`: `outline`, `ridge_width`, `courses` and `joints`. The defaults leave town maps unchanged. The camp's buildings are now weathered black-wood roofs with torches by the doors. The mapgen suite has 754 passing.

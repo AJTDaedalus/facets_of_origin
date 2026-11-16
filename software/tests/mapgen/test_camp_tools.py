@@ -130,3 +130,33 @@ class TestEstablishedCamp:
         assert len(posts) >= 4
         assert sum(1 for g, ck, _ in ps if ck is None) >= 5                  # plank seams and ladder rungs
         assert any(ck == "dark_flame" for _, ck, _ in ps)
+
+
+class TestBattleScaleRoofs:
+    STEPS = [{"op": "rect", "out": "b", "x": 8, "y": 8, "w": 24, "h": 12}]
+
+    def ink_lines(self, **kw):
+        c, _ = canvas(self.STEPS + [dict({"op": "buildings", "src": "b", "roofs": ["#808080"], "shadow": 0, "shade": 0, "id": "bd"}, **kw)])
+        lum = c[70:150, 70:250, :3].mean(-1)                          # inside the roof, clear of its outline
+        return (np.abs(np.diff(lum, axis=0)) > 0.03).sum() + (np.abs(np.diff(lum, axis=1)) > 0.03).sum()
+
+    def test_courses_add_roof_lines(self):
+        assert self.ink_lines(courses=0.9, outline=0.12, ridge_width=0.14) > 3 * max(self.ink_lines(outline=0.12, ridge_width=0.14), 1)
+
+    def test_joints_add_more(self):
+        assert self.ink_lines(courses=0.9, joints=True, outline=0.12, ridge_width=0.14) > self.ink_lines(courses=0.9, outline=0.12, ridge_width=0.14)
+
+    def test_outline_width_is_used(self):
+        thin, _ = canvas(self.STEPS + [{"op": "buildings", "src": "b", "roofs": ["#ffffff"], "shadow": 0, "shade": 0, "outline": 0.1, "ridge": False, "id": "bd"}])
+        thick, _ = canvas(self.STEPS + [{"op": "buildings", "src": "b", "roofs": ["#ffffff"], "shadow": 0, "shade": 0, "id": "bd"}])
+        assert (thin[..., :3].mean(-1) < 0.5).sum() < (thick[..., :3].mean(-1) < 0.5).sum() / 3
+
+    def test_defaults_unchanged(self):
+        a, _ = canvas(self.STEPS + [{"op": "buildings", "src": "b", "id": "bd"}])
+        b, _ = canvas(self.STEPS + [{"op": "buildings", "src": "b", "outline": 0.8, "ridge_width": 0.5, "courses": 0, "id": "bd"}])
+        assert np.array_equal(a, b)
+
+    def test_rotated_and_l_shaped_roofs(self):
+        steps = [{"op": "polygon", "out": "b", "points": [[6, 6], [22, 8], [21, 16], [14, 15], [13, 24], [5, 23]]}]
+        c, _ = canvas(steps + [{"op": "buildings", "src": "b", "courses": 1.0, "joints": True, "outline": 0.12, "ridge_width": 0.14, "id": "bd"}])
+        assert np.isfinite(c).all()

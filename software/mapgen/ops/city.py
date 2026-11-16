@@ -82,6 +82,38 @@ def frontage(ctx, p, roads, within=None, avoid=None):
     return Geometry(shapely.GeometryCollection(placed) if placed else shapely.MultiPolygon())
 
 
+def _roof_courses(ctx, into, pg, r0, r1, mrr, p, rng, inkc):
+    """Shingle or plank courses parallel to the ridge on both roof slopes, and staggered joints between them."""
+    ridge = r1 - r0
+    L = float(np.linalg.norm(ridge))
+    if L <= 0:
+        return
+    u = ridge / L
+    n = np.array([-u[1], u[0]])
+    depth = max(abs(float(np.dot(np.subtract(q, r0), n))) for q in mrr)
+    lines = []
+    k = 1
+    while k * p.courses < depth:
+        for sgn in (1, -1):
+            o = r0 + n * sgn * k * p.courses
+            lines.append(LineString([o - u * L * 0.1, o + u * L * 1.1]))
+        k += 1
+    if p.joints:
+        step = p.courses * 1.6
+        for kk in range(0, k):
+            for sgn in (1, -1):
+                o = r0 + n * sgn * kk * p.courses
+                stagger = (kk % 2) * step / 2 + rng.uniform(-0.1, 0.1) * step
+                t = stagger
+                while t < L:
+                    a = o + u * t
+                    lines.append(LineString([a, a + n * sgn * p.courses]))
+                    t += step * rng.uniform(0.85, 1.15)
+    g = shapely.MultiLineString(lines).intersection(pg.buffer(-p.outline / 2))
+    if not g.is_empty:
+        composite_patch(into.data, stroke_geometry_alpha(ctx, g, max(p.outline * 0.5, 0.05), patch=True), inkc, 0.65)
+
+
 class BuildingsP(ParamModel):
     into: Ref = "canvas"
     src: Ref
@@ -90,11 +122,15 @@ class BuildingsP(ParamModel):
     shadow: Unit = 0.45
     ink: Any = "ink"
     ridge: bool = True
+    outline: PosFt = 0.8
+    ridge_width: PosFt = 0.5
+    courses: float = PField(0.0, ge=0)
+    joints: bool = False
 
 
 @op("buildings", params=BuildingsP, inputs={"into": Image, "src": Geometry}, group="8 town")
 def buildings(ctx, p, into, src):
-    """Draw building footprints as gabled roofs seen from above: a ridge along the long side, the south/east half shaded, a cast shadow and ink outline. Roof colours are picked per building from `roofs`."""
+    """Draw building footprints as gabled roofs seen from above: a ridge along the long side, the south/east half shaded, a cast shadow and ink outline. Roof colours are picked per building from `roofs`. The default line widths suit town and city maps; at battle-map scale use `outline` ~0.12 and `ridge_width` ~0.15 (feet), with `courses` (feet between shingle or plank courses, parallel to the ridge) and `joints` (staggered strokes between courses) for roof texture."""
     polys = polygons_of(src.geom)
     if not polys:
         raise RecipeError("buildings needs polygon footprints (e.g. from frontage or rect)")
@@ -126,7 +162,9 @@ def buildings(ctx, p, into, src):
         half = half.intersection(pg)
         if not half.is_empty:
             composite_patch(into.data, rasterize_patch(fr, half), (0, 0, 0), p.shade)
+        if p.courses > 0:
+            _roof_courses(ctx, into, pg, np.asarray(r0, float), np.asarray(r1, float), mrr, p, rng, inkc)
         if p.ridge:
-            composite_patch(into.data, stroke_geometry_alpha(ctx, LineString([r0, r1]), 0.5, patch=True), inkc, 0.8)
-        composite_patch(into.data, stroke_geometry_alpha(ctx, pg, 0.8, patch=True), inkc)
+            composite_patch(into.data, stroke_geometry_alpha(ctx, LineString([r0, r1]), p.ridge_width, patch=True), inkc, 0.8)
+        composite_patch(into.data, stroke_geometry_alpha(ctx, pg, p.outline, patch=True), inkc)
     ctx.collector.legend.setdefault("building", "building")

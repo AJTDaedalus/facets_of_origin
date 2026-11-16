@@ -60,8 +60,9 @@ How the maps draw it, with the assumptions that need the owner's confirmation ma
 - The dark fire is a black-violet flame with a faint cold rim (`dark_flame`, `dark_flame_rim`). *Assumed.*
 - The `mist_clearing` macro thins the mist in a soft ring round every dark fire and boat. *Assumed:* a radius of
   about 7 ft, thinning by 80%.
-- The camp is **long established** (owner, 2026-11-15). It is mostly permanent black-wood buildings, with
-  plank floors and black-wood walls:
+- The camp is **long established** (owner, 2026-11-15). It is mostly permanent black-wood buildings.
+  **It is a conceptual "town" map, so the buildings have no interiors.** They're drawn from outside, with
+  weathered dark-grey shingled roofs (`buildings` with `courses` and `joints`):
   - a walled compound with a command hall and a watchtower at each corner
   - barracks, a mess hall and a storehouse
   Some tents are fine, kept in tidy rows.

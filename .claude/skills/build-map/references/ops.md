@@ -912,7 +912,7 @@ Map title in a double-ruled cartouche at the top or bottom edge.
 
 ### `buildings` → paints in place
 
-Draw building footprints as gabled roofs seen from above: a ridge along the long side, the south/east half shaded, a cast shadow and ink outline. Roof colours are picked per building from `roofs`.
+Draw building footprints as gabled roofs seen from above: a ridge along the long side, the south/east half shaded, a cast shadow and ink outline. Roof colours are picked per building from `roofs`. The default line widths suit town and city maps; at battle-map scale use `outline` ~0.12 and `ridge_width` ~0.15 (feet), with `courses` (feet between shingle or plank courses, parallel to the ridge) and `joints` (staggered strokes between courses) for roof texture.
 
 | param | type | default |
 |---|---|---|
@@ -923,6 +923,10 @@ Draw building footprints as gabled roofs seen from above: a ridge along the long
 | `shadow` | float | `0.45` |
 | `ink` | Any | `"ink"` |
 | `ridge` | bool | `True` |
+| `outline` | float | `0.8` |
+| `ridge_width` | float | `0.5` |
+| `courses` | float | `0.0` |
+| `joints` | bool | `False` |
 
 ### `frontage` → Geometry
 

@@ -219,6 +219,9 @@ its header, so all of them share one look.
   - `pier` along a polyline, with `along` `kind: boat` at offsets of ±6.5 ft to moor boats down both sides
   - `mist_clearing` after the mist is built, so every dark fire and prow lamp thins it
   - add tents, boats and logpiles to the footprints that stay out of the haze, so the black wood stays black
+- **Buildings seen from outside at battle scale** (a conceptual town or camp map, no interiors): use `buildings`
+  with `outline` ~0.14, `ridge_width` ~0.16, `courses` ~0.9 and `joints: true`. Keep the roof a weathered
+  mid-dark tone (not black) so the courses and the shaded slope show, and exclude the roofs from mist haze.
 - **Rows of anything** (posts, stakes, pilings, moored boats): the `along` op, with `offset`, `gaps`,
   `jitter` and `follow`.
 
