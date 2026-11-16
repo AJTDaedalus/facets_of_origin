@@ -733,7 +733,7 @@ Props in a row along a line or a shape's outline: one every `spacing` feet from 
 | param | type | default |
 |---|---|---|
 | `into` | str | `"canvas"` |
-| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile'] | **required** |
+| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile', 'torch', 'watchtower'] | **required** |
 | `src` | str | **required** |
 | `spacing` | float | `2.0` |
 | `start` | float | `0.0` |
@@ -756,7 +756,7 @@ Mask of the props drawn so far: all of them, or only those from the steps whose 
 | param | type | default |
 |---|---|---|
 | `of` | list[str] | `PydanticUndefined` |
-| `kinds` | list[Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile']] | `PydanticUndefined` |
+| `kinds` | list[Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile', 'torch', 'watchtower']] | `PydanticUndefined` |
 | `grow` | float | `0.0` |
 
 ### `prop` → paints in place
@@ -766,7 +766,7 @@ Place one prop at `at` (feet), `size` feet across its long side, rotated `rotate
 | param | type | default |
 |---|---|---|
 | `into` | str | `"canvas"` |
-| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile'] | **required** |
+| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile', 'torch', 'watchtower'] | **required** |
 | `at` | list[float] | **required** |
 | `size` | Optional[Annotated[float, FieldInfo(annotation=None, required=True, metadata=[Gt(gt=0)])]] | — |
 | `rotate` | float | `0.0` |
@@ -781,7 +781,7 @@ Scatter props by Poisson disk inside a mask and/or a region polygon: `density` p
 | param | type | default |
 |---|---|---|
 | `into` | str | `"canvas"` |
-| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile'] | **required** |
+| `kind` | Literal['table', 'round_table', 'chair', 'bed', 'bunk', 'crate', 'barrel', 'chest', 'rubble', 'pebbles', 'stalagmite', 'boulder', 'tree', 'bush', 'bridge', 'brazier', 'pillar', 'statue', 'rug', 'banner', 'mountain', 'hill', 'peak', 'city', 'town', 'village', 'ruin_marker', 'conifer', 'card_table', 'dice_table', 'wheel', 'counter', 'stool', 'shelf', 'hearth', 'clutter', 'sack', 'boards', 'palm', 'tent', 'stake', 'piling', 'boat', 'dark_fire', 'logpile', 'torch', 'watchtower'] | **required** |
 | `mask` | str \| None | — |
 | `region` | list[Annotated[list[float], FieldInfo(annotation=None, required=True, metadata=[MinLen(min_length=2), MaxLen(max_length=2)])]] \| None | — |
 | `avoid` | list[str] | `[]` |
