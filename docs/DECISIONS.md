@@ -1524,3 +1524,11 @@ Reviews: docs/REVIEW_oraga_polish_A.md, docs/REVIEW_oraga_polish_B.md.
   - **M4 canon proof:** the Crystal Court, not B7, because B7 has no canon dimensions. Recipes for canon places may only draw what the text or `facts.yaml` states.
   - **M5 quality bar:** seven comparator maps from the owner's own WotC packs (Redbrand Hideout, Cragmaw Hideout, Thundertree, Carnath Roadhouse, Dragon Hatchery; Phandalin and North Sword Coast for Phase 2). They're used only as yardsticks: numeric metric bands plus a side-by-side rubric. Never copied, traced or committed; only paths, scales and numbers go in the repo, and tests skip when the packs are absent.
   - **M6 dependencies:** planned `opensimplex` was dropped (pure Python without numba: ~30 s per octave at 2000²); noise is a vectorised numpy Perlin in `mapgen/noise.py`. Declared in `software/requirements.txt`: numpy, scipy, shapely, Pillow, contourpy (all permissive).
+
+## DM suite (2026-12-15)
+
+The owner chose remote-only play, an own tabletop, self-hosting at home, and the Val'loh campaign first.
+The suite is a new application, `software/dmsuite/`, beside the Facets app rather than a retrofit of it. It
+keeps authored content as Markdown in a private campaign folder, live state in SQLite with an event log, and
+enforces visibility on the server. Reasons, rejected options and the phases are in `docs/BRIEF_dm_suite.md`
+and `docs/DESIGN_dm_suite.md`.
