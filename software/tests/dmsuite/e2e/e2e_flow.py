@@ -1,0 +1,135 @@
+"""T0.11: the Phase 0 exit scenario in real browsers.
+
+A DM and two players use the app from three browser contexts: the DM sets up the server, opens the
+demo campaign and makes invite links; the players sign up through them; everyone chats and rolls; the
+DM rolls in secret; the server restarts; everyone reconnects to the same history.
+
+Collected only when named on the command line (it doesn't match test_*.py), so the normal pytest run
+stays fast. `python -m dmsuite check` runs it. Playwright is required: a missing install fails here.
+"""
+import json
+import re
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+SOFTWARE = Path(__file__).resolve().parents[3]
+DEMO_ROOT = SOFTWARE / "dmsuite" / "demo_campaigns"
+STATIC = SOFTWARE / "dmsuite" / "server" / "static" / "index.html"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Server:
+    def __init__(self, data_dir: Path, port: int):
+        self.data_dir, self.port, self.proc = data_dir, port, None
+
+    def start(self):
+        env = dict(os.environ, DMSUITE_DATA_DIR=str(self.data_dir), DMSUITE_CAMPAIGN_ROOTS=json.dumps([str(DEMO_ROOT)]),
+                   DMSUITE_PORT=str(self.port), DMSUITE_BCRYPT_ROUNDS="4")
+        self.proc = subprocess.Popen([sys.executable, "-m", "dmsuite", "serve"], cwd=SOFTWARE, env=env)
+        for _ in range(100):
+            try:
+                if httpx.get(f"{self.url}/api/health", timeout=0.5).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        raise RuntimeError("server didn't start")
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+
+@pytest.fixture
+def server(tmp_path):
+    assert STATIC.is_file(), "build the frontend first: cd software/dmsuite/web && npm run build"
+    srv = Server(tmp_path / "data", free_port())
+    srv.start()
+    yield srv
+    if srv.proc.poll() is None:
+        srv.stop()
+
+
+def log_texts(page) -> list[str]:
+    return [t.strip() for t in page.get_by_test_id("log-line").all_inner_texts()]
+
+
+def test_dm_and_two_players_play_and_survive_a_restart(server):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = (browser.new_context().new_page() for _ in range(3))
+
+        # the DM sets up the server and opens the demo campaign
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+
+        links = []
+        for _ in range(2):
+            dm.get_by_test_id("invite-make").click()
+            field = dm.get_by_test_id("invite-url")
+            expect(field).to_have_value(re.compile("/#/invite/"))
+            if links:
+                expect(field).not_to_have_value(links[-1])
+            links.append(field.input_value())
+
+        # each player signs up through an invite and opens the campaign
+        for page, name, link in ((p1, "aria", links[0]), (p2, "bram", links[1])):
+            page.goto(link)
+            page.get_by_test_id("username").fill(name)
+            page.get_by_test_id("password").fill("hunter2hunter2")
+            page.get_by_test_id("submit").click()
+            page.get_by_test_id("campaign-link").click()
+            expect(page.get_by_test_id("status")).to_have_text("open")
+
+        p1.get_by_test_id("chat-input").fill("Hello from Aria")
+        p1.get_by_test_id("chat-send").click()
+        p2.get_by_test_id("dice-input").fill("d20adv+3")
+        p2.get_by_test_id("dice-roll").click()
+        dm.get_by_test_id("dice-input").fill("1d100")
+        dm.locator("label", has_text="secret").locator("input").check()
+        dm.get_by_test_id("dice-roll").click()
+
+        expect(dm.get_by_test_id("log-line")).to_have_count(3)
+        expect(p1.get_by_test_id("log-line")).to_have_count(2)       # the secret roll never reaches players
+        expect(p2.get_by_test_id("log-line")).to_have_count(2)
+        before = {name: log_texts(pg) for name, pg in (("dm", dm), ("p1", p1), ("p2", p2))}
+        assert any("Hello from Aria" in t for t in before["p2"])
+        assert not any("1d100" in t for t in before["p1"] + before["p2"])
+
+        # the server restarts on the same database; every page reconnects by itself
+        server.stop()
+        expect(p1.get_by_test_id("status")).not_to_have_text("open")
+        server.start()
+        for pg in (dm, p1, p2):
+            expect(pg.get_by_test_id("status")).to_have_text("open", timeout=15000)
+
+        dm.get_by_test_id("chat-input").fill("We're back")
+        dm.get_by_test_id("chat-send").click()
+        for name, pg in (("dm", dm), ("p1", p1), ("p2", p2)):
+            expect(pg.get_by_test_id("log-line")).to_have_count(len(before[name]) + 1)
+            assert log_texts(pg)[:-1] == before[name]                 # history intact, nothing doubled
+
+        # a fresh page load replays the same history from the database
+        p2.reload()
+        expect(p2.get_by_test_id("log-line")).to_have_count(3)
+        browser.close()

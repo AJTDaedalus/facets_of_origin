@@ -21,3 +21,9 @@ test, and records its result in `docs/LOG_dm_suite.md`. Work on a branch in a se
 Order: T0.1, T0.2, T0.3, T0.4 and T0.6 first; T0.5, T0.7 and T0.8 in parallel; then T0.9, T0.10,
 T0.11 and T0.12. Phase 0 is done when T0.11's flow passes on the commit being merged, and the log
 entry says what was run and seen.
+
+## Status (2026-12-15)
+
+All twelve Phase 0 tasks are done. `python -m dmsuite check` passes: svelte-check (0 errors, 0 warnings),
+the frontend build, 137 pytest tests (including property tests for the event projection, resync and dice
+bounds), and the browser flow, which passed on four consecutive runs.

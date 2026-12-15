@@ -1,0 +1,92 @@
+// The table socket: hello with the last sequence number seen, then live events. On a dropped connection
+// it reconnects with backoff and asks only for what it missed (DESIGN D-S3).
+export interface TableEvent {
+  seq: number;
+  ts: string;
+  actor: number | null;
+  type: string;
+  audience: string;
+  payload: Record<string, any>;
+}
+
+type Listener = (e: TableEvent) => void;
+type StatusListener = (s: "connecting" | "open" | "closed", role?: string) => void;
+
+export class Table {
+  private ws: WebSocket | null = null;
+  private lastSeq = 0;
+  private stopped = false;
+  private retry = 500;
+  private pending = new Map<string, { ok: () => void; fail: (m: string) => void }>();
+  private counter = 0;
+  role = "";
+  userId = 0;
+
+  constructor(private campaign: number, private token: string, private onEvent: Listener,
+              private onStatus: StatusListener) {}
+
+  start(): void {
+    this.stopped = false;
+    this.open();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.ws?.close();
+  }
+
+  private open(): void {
+    this.onStatus("connecting");
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    this.ws = ws;
+    ws.onopen = () => ws.send(JSON.stringify({ type: "hello", token: this.token, campaign: this.campaign,
+                                                since: this.lastSeq }));
+    ws.onmessage = (m) => this.handle(JSON.parse(m.data));
+    ws.onclose = () => {
+      this.onStatus("closed");
+      for (const p of this.pending.values()) p.fail("connection lost");
+      this.pending.clear();
+      if (!this.stopped) {
+        setTimeout(() => this.open(), this.retry);
+        this.retry = Math.min(this.retry * 2, 8000);
+      }
+    };
+  }
+
+  private handle(msg: any): void {
+    if (msg.type === "welcome") {
+      this.retry = 500;
+      this.role = msg.role;
+      this.userId = msg.user_id;
+      this.onStatus("open", msg.role);
+      for (const e of msg.events as TableEvent[]) this.accept(e);
+    } else if (msg.type === "event") {
+      this.accept(msg.event);
+    } else if (msg.type === "ack" || msg.type === "error") {
+      const p = msg.cid ? this.pending.get(msg.cid) : undefined;
+      if (p) {
+        this.pending.delete(msg.cid);
+        msg.type === "ack" ? p.ok() : p.fail(msg.message);
+      } else if (msg.type === "error" && !msg.cid) {
+        this.stopped = true;                      // refused at hello: don't keep retrying
+        this.onStatus("closed");
+      }
+    }
+  }
+
+  private accept(e: TableEvent): void {
+    if (e.seq <= this.lastSeq) return;           // already seen (a resync can overlap a live push)
+    this.lastSeq = e.seq;
+    this.onEvent(e);
+  }
+
+  send(msg: Record<string, unknown>): Promise<void> {
+    return new Promise((ok, fail) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return fail("not connected");
+      const cid = `c${++this.counter}`;
+      this.pending.set(cid, { ok, fail });
+      this.ws.send(JSON.stringify({ ...msg, cid }));
+    });
+  }
+}

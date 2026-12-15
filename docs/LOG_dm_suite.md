@@ -17,3 +17,19 @@
   proposed). The path is kept out of tracked files; it goes in the local `.env` as `DMSUITE_CAMPAIGN_ROOTS`.
 - The setting book is the single source of truth. Recorded as D-S12 in DESIGN, and the BRIEF's open
   questions are marked resolved.
+
+## 2026-12-15 — Phase 0 built (branch feat/dmsuite-p0)
+
+- T0.1–T0.12 done: settings with the private-root refusal, SQLite with Alembic and one writer thread,
+  accounts (one-time bootstrap, invite sign-up, logout by token epoch, login rate limit), campaigns from
+  folders with roles checked on every route, the demo campaign, the private-pack guard, the event log with
+  per-viewer projection and resync, dice notation, chat and rolls over the WebSocket, the Svelte frontend,
+  the `verify-dmsuite` skill and `python -m dmsuite check`.
+- The canon scan caught the private series repo's name in the plan docs before anything was pushed. The
+  docs now describe the location without naming it, and the unpushed history was rebuilt so no commit
+  carries it.
+- Verified by `python -m dmsuite check`: svelte-check clean, build ok, 137 pytest passed, and the browser
+  flow passed four runs in a row. The flow covers a DM and two players in Chromium: setup, invites, chat,
+  rolls, a secret roll hidden from players, a server restart with automatic reconnect, unchanged history,
+  and a page reload replaying it.
+- Not verified yet: a real Cloudflare Tunnel connection, and play from a second machine.

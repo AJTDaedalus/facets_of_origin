@@ -1,0 +1,139 @@
+<script lang="ts">
+  import { api, token } from "../lib/api";
+  import { Table, type TableEvent } from "../lib/table";
+
+  let { id }: { id: number } = $props();
+  type Member = { user_id: number; username: string; role: string };
+  let title = $state("");
+  let role = $state("");
+  let members = $state<Member[]>([]);
+  let events = $state<TableEvent[]>([]);
+  let status = $state("connecting");
+  let text = $state("");
+  let toGm = $state(false);
+  let expr = $state("d20");
+  let label = $state("");
+  let secret = $state(false);
+  let error = $state("");
+  let inviteRole = $state("player");
+  let inviteUrl = $state("");
+
+  const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
+  const isGm = $derived(role === "dm" || role === "codm");
+
+  async function load(cid: number) {
+    const c = await api("GET", `/api/campaigns/${cid}`);
+    title = c.title;
+    role = c.role;
+    members = c.members;
+  }
+
+  // One socket per campaign id: switching campaigns closes the old one and opens a fresh one.
+  let table: Table | null = null;
+  $effect(() => {
+    const cid = id;
+    events = [];
+    load(cid);
+    const t = new Table(cid, token() ?? "", (e) => { events = [...events, e]; },
+                        (s, r) => { status = s; if (r) role = r; });
+    t.start();
+    table = t;
+    return () => t.stop();
+  });
+
+  async function sendChat(e: SubmitEvent) {
+    e.preventDefault();
+    if (!text.trim()) return;
+    error = "";
+    try { await table!.send({ type: "chat", text, to: toGm ? "gm" : "all" }); text = ""; }
+    catch (err) { error = String(err); }
+  }
+
+  async function sendRoll(e?: SubmitEvent) {
+    e?.preventDefault();
+    error = "";
+    try { await table!.send({ type: "roll", expr, label, secret }); }
+    catch (err) { error = String(err); }
+  }
+
+  async function quick(x: string) { expr = x; await sendRoll(); }
+
+  async function makeInvite() {
+    const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
+    inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
+  }
+
+  const who = (e: TableEvent) => (e.actor ? names.get(e.actor) ?? `user ${e.actor}` : "server");
+</script>
+
+<div class="layout">
+  <section class="stack log-col">
+    <div class="row"><h2>{title}</h2><span class="muted">{role}</span>
+      <span class="status" data-testid="status">{status}</span></div>
+    <div class="panel log" data-testid="log">
+      {#each events as e (e.seq)}
+        <div class="line" class:private={e.audience !== "all"} data-testid="log-line">
+          <span class="who">{who(e)}</span>
+          {#if e.type === "chat"}
+            <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
+          {:else if e.type === "roll"}
+            <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>
+              <span class="muted">{e.payload.text}</span></span>
+            {#if e.payload.secret}<span class="tag">secret</span>{/if}
+          {/if}
+        </div>
+      {/each}
+    </div>
+    <form class="row" onsubmit={sendChat}>
+      <input class="grow" placeholder="Say something" bind:value={text} data-testid="chat-input" />
+      <label class="row"><input type="checkbox" bind:checked={toGm} /> to GM</label>
+      <button data-testid="chat-send">Send</button>
+    </form>
+    {#if role !== "spectator"}
+      <form class="row" onsubmit={sendRoll}>
+        <input placeholder="Dice, e.g. d20adv+5" bind:value={expr} data-testid="dice-input" />
+        <input placeholder="Label" bind:value={label} />
+        <label class="row"><input type="checkbox" bind:checked={secret} /> secret</label>
+        <button data-testid="dice-roll">Roll</button>
+      </form>
+      <div class="row">
+        {#each ["d20", "d20adv", "d20dis", "d4", "d6", "d8", "d10", "d12", "d100"] as d}
+          <button class="ghost" onclick={() => quick(d)}>{d}</button>
+        {/each}
+      </div>
+    {/if}
+    {#if error}<p class="error">{error}</p>{/if}
+  </section>
+
+  <aside class="stack">
+    <div class="panel stack">
+      <h3>Table</h3>
+      {#each members as m (m.user_id)}<div class="row"><span>{m.username}</span><span class="muted">{m.role}</span></div>{/each}
+    </div>
+    {#if isGm}
+      <div class="panel stack">
+        <h3>Invite</h3>
+        <div class="row">
+          <select bind:value={inviteRole} data-testid="invite-role">
+            <option value="player">player</option><option value="spectator">spectator</option>
+            {#if role === "dm"}<option value="codm">co-DM</option>{/if}
+          </select>
+          <button onclick={makeInvite} data-testid="invite-make">Make link</button>
+        </div>
+        {#if inviteUrl}<input readonly value={inviteUrl} data-testid="invite-url" />{/if}
+      </div>
+    {/if}
+  </aside>
+</div>
+
+<style>
+  .layout { display: grid; grid-template-columns: 1fr 280px; gap: 1rem; }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
+  .log { height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; }
+  .line { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+  .line.private { color: var(--gm); }
+  .who { font-weight: 600; min-width: 6rem; }
+  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
+  .grow { flex: 1; min-width: 10rem; }
+  .status { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
+</style>
