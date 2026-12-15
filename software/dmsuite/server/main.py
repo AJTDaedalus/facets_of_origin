@@ -17,7 +17,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
-        await app.state.hub.close() if hasattr(app.state, "hub") else None
+        if hasattr(app.state, "hub"):
+            await app.state.hub.close()
         db.close()
 
     app = FastAPI(title="DM suite", docs_url="/api/docs" if settings.debug else None, redoc_url=None,
@@ -38,6 +39,8 @@ def _mount_routes(app: FastAPI) -> None:
     from dmsuite.server.routes import auth, campaigns
     app.include_router(auth.build(app))
     app.include_router(campaigns.build(app))
+    from dmsuite.server import ws
+    ws.mount(app)
 
 
 def _mount_static(app: FastAPI, settings: Settings) -> None:
