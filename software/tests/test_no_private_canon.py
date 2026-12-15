@@ -82,3 +82,37 @@ def test_detector_ignores_words_that_merely_contain_a_denied_word():
 
 def test_denylist_is_hashes_only():
     assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in PRIVATE_WORD_HASHES)
+
+
+# --- DM suite campaign packs (DESIGN_dm_suite D-S9) ------------------------------------------------
+# A campaign pack's campaign.yaml says `private: true` unless it is an invented demo. Private packs live
+# outside this public repo; a tracked campaign.yaml that is private (or doesn't say) fails the suite.
+
+def private_pack_offenders(paths) -> list[str]:
+    import yaml
+    out = []
+    for path in paths:
+        if path.name != "campaign.yaml":
+            continue
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            out.append(f"{path}: unreadable campaign.yaml")
+            continue
+        if not isinstance(data, dict) or data.get("private", True) is not False:
+            out.append(str(path))
+    return out
+
+
+def test_no_private_campaign_pack_is_tracked():
+    offenders = private_pack_offenders(tracked_text_files())
+    assert not offenders, "Private campaign packs are tracked in the public repo:\n" + "\n".join(offenders)
+
+
+def test_pack_detector_flags_private_and_unmarked_packs(tmp_path):
+    for name, body in [("a", "title: A\nslug: a\nprivate: true\n"), ("b", "title: B\nslug: b\n"),
+                       ("c", "title: C\nslug: c\nprivate: false\n")]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "campaign.yaml").write_text(body)
+    found = private_pack_offenders(sorted(tmp_path.glob("*/campaign.yaml")))
+    assert [p.split("/")[-2] for p in found] == ["a", "b"]
