@@ -46,6 +46,12 @@
     await load();
   }
   // Handout images are fetched with the login token, then shown from a local object URL.
+  async function showToTable() {
+    error = "";
+    try { await api("POST", `/api/campaigns/${campaign}/handouts/show`, { path: entry.path }); }
+    catch (e) { error = (e as Error).message; }
+  }
+
   // Only the newest request's image is shown, and every object URL is released (review Q3).
   let imageRequest = 0;
   function setImage(url: string) {
@@ -129,7 +135,10 @@
         <!-- markdown-it with html off: book text is escaped, never run -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="md" onclick={follow}>{@html html}</div>
-        {#if imageUrl}<img class="handout" src={imageUrl} alt={entry.title} data-testid="codex-image" />{/if}
+        {#if imageUrl}<img class="handout" src={imageUrl} alt={entry.title} data-testid="codex-image" />
+          {#if isGm && entry.revealed}
+            <button class="small" onclick={showToTable} data-testid="codex-show">Show to the table</button>{/if}
+        {/if}
         {#if entry.backlinks.length}
           <p class="muted">Linked from: {#each entry.backlinks as b, i}<a href={`#codex:${b}`} onclick={(e) => { e.preventDefault(); open(b); }}>{b}</a>{i < entry.backlinks.length - 1 ? ", " : ""}{/each}</p>
         {/if}

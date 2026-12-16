@@ -9,7 +9,8 @@ export interface TableEvent {
   payload: Record<string, any>;
 }
 
-type Listener = (e: TableEvent) => void;
+/** `live` is false for history replayed on connect, true for events as they happen. */
+type Listener = (e: TableEvent, live: boolean) => void;
 type StatusListener = (s: "connecting" | "open" | "closed", detail?: string) => void;
 
 export class Table {
@@ -71,7 +72,7 @@ export class Table {
     } else if (msg.type === "backlog") {
       for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
-      this.accept(msg.event);
+      this.accept(msg.event, true);
     } else if (msg.type === "point") {
       this.onTransient?.(msg);
     } else if (msg.type === "closed") {
@@ -91,12 +92,12 @@ export class Table {
 
   // Two requests can finish in either order, so a live event may arrive after a later one. Each is taken
   // once, by its sequence number (review K8); a resync overlapping live pushes is dropped the same way.
-  private accept(e: TableEvent): void {
+  private accept(e: TableEvent, live = false): void {
     if (this.seen.has(e.seq) || (e.seq <= this.lastSeq - 1000)) return;
     this.seen.add(e.seq);
     if (this.seen.size > 2000) for (const s of [...this.seen].slice(0, 1000)) this.seen.delete(s);
     this.lastSeq = Math.max(this.lastSeq, e.seq);
-    this.onEvent(e);
+    this.onEvent(e, live);
   }
 
   send(msg: Record<string, unknown>): Promise<void> {

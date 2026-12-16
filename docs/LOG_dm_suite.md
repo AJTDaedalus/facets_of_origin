@@ -99,3 +99,17 @@
   - a timeline of dated entries
 - Verified on each slice's head commit with `python -m dmsuite check`. The last run had 319 pytest tests
   and the browser flow through the Phase 1 exit.
+
+## 2026-12-16: Phase 2, scenes to fog
+
+- Scenes merged as PR #49. Tokens merged as PR #50, after review K1–K8. K1 was a leak: when the party was
+  split across scenes, players' events carried token names and positions from scenes they weren't shown.
+  Players now get bare `table.changed` notices for scene content (P2-D3 amended).
+- Initiative merged as PR #51, after review N1–N12. Per-player copies of the tracker go through a new
+  audience, `u:<id>` (P2-D6). Monster initiative numbers are hidden from players (P2-D7).
+- Fog and handouts (T2.12–T2.13) on `feat/dmsuite-p2-fog`, after review F1–F9. While fixing them, I
+  found that map pings never faded. The removal compared a Svelte proxy with the raw object, and the
+  effect re-added the ping. I also fixed an ordering race in the flow's initiative loop, which now
+  decides from the log line.
+- Verified on each slice's head commit with `python -m dmsuite check`. The last run had 445 pytest tests
+  and the browser flow through fog and a shown handout. T2.14, the Phase 2 exit flow, is next.

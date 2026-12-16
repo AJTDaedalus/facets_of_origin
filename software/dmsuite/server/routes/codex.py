@@ -159,6 +159,26 @@ def build(app) -> APIRouter:
             out["front"] = e.front
         return out
 
+    # --- handouts shown to the table (T2.13) ---------------------------------------------------------
+    class ShowBody(BaseModel):
+        path: str = Field(max_length=300)
+
+    @r.post("/handouts/show")
+    async def show_handout(cid: int, body: ShowBody, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        b = book(cid)
+        e = entry_or_404(b, body.path)
+        if body.path not in reveals(cid):
+            raise HTTPException(409, "reveal the entry before showing it")
+        if image_path(b, e) is None:
+            raise HTTPException(422, "that entry has no image to show")
+
+        def save(s):
+            return as_dict(append(s, cid, user.id, "handout.shown", {"path": body.path, "title": e.title}, "all"))
+        ev = await db.write(save)
+        await app.state.hub.broadcast(cid, ev)
+        return {"ok": True}
+
     # --- quests and clues -------------------------------------------------------------------------------
     @r.get("/quests")
     def quests(cid: int, user: User = Depends(current_user)):
