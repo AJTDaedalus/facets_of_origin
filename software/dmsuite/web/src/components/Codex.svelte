@@ -10,9 +10,15 @@
   let entry = $state<any>(null);
   let status = $state<any>(null);
   let error = $state("");
+  let view = $state<"entries" | "quests" | "timeline">("entries");
+  let quests = $state<any[]>([]);
+  let timeline = $state<any[]>([]);
+  let imageUrl = $state("");
 
   async function load() {
     rows = await api("GET", `/api/campaigns/${campaign}/codex`);
+    quests = await api("GET", `/api/campaigns/${campaign}/quests`);
+    timeline = await api("GET", `/api/campaigns/${campaign}/timeline`);
     if (entry) await open(entry.path, false);
     if (isGm) status = await api("GET", `/api/campaigns/${campaign}/codex-status`);
   }
@@ -24,13 +30,25 @@
   const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
   async function open(path: string, report = true) {
     error = "";
-    try { entry = await api("GET", `/api/campaigns/${campaign}/codex/${enc(path)}`); }
-    catch (err) { entry = null; if (report) error = (err as Error).message; }
+    try {
+      entry = await api("GET", `/api/campaigns/${campaign}/codex/${enc(path)}`);
+      await loadImage();
+    } catch (err) { entry = null; if (report) error = (err as Error).message; }
   }
   async function toggle(on: boolean, secret: string | null = null) {
     await api("POST", `/api/campaigns/${campaign}/codex/${enc(entry.path)}/${on ? "reveal" : "hide"}`, { secret });
     await load();
   }
+  // Handout images are fetched with the login token, then shown from a local object URL.
+  async function loadImage() {
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    imageUrl = "";
+    if (!entry?.image) return;
+    const res = await fetch(`/api/campaigns/${campaign}/codex-image/${enc(entry.path)}`,
+                            { headers: { Authorization: `Bearer ${localStorage.getItem("dmsuite.token") ?? ""}` } });
+    if (res.ok) imageUrl = URL.createObjectURL(await res.blob());
+  }
+
   function follow(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest("a");
     const href = a?.getAttribute("href") ?? "";
@@ -44,6 +62,25 @@
 
 <div class="codex">
   <aside class="stack">
+    <div class="row">
+      {#each ["entries", "quests", "timeline"] as v}
+        <button class="small" class:ghost={view !== v} onclick={() => (view = v as any)} data-testid={`codex-view-${v}`}>{v}</button>
+      {/each}
+    </div>
+    {#if view === "quests"}
+      {#each quests as qu (qu.path)}
+        <div class="panel quest" data-testid="quest">
+          <button class="ghost row-btn" onclick={() => open(qu.path)}><b>{qu.title}</b><span class="muted">{qu.status}</span></button>
+          {#each qu.clues as c (c.path)}<button class="ghost clue" onclick={() => open(c.path)}>· {c.title}</button>{/each}
+        </div>
+      {/each}
+      {#if !quests.length}<p class="muted">No quests yet.</p>{/if}
+    {:else if view === "timeline"}
+      {#each timeline as t (t.path)}
+        <button class="ghost row-btn" onclick={() => open(t.path)} data-testid="timeline-row"><span>{t.title}</span><span class="muted">{t.label}</span></button>
+      {/each}
+      {#if !timeline.length}<p class="muted">No dated entries.</p>{/if}
+    {:else}
     <input placeholder="Search the codex" bind:value={q} oninput={search} data-testid="codex-search" />
     {#each hits ?? rows as row (row.path)}
       <button class="ghost row-btn" onclick={() => open(row.path)} data-testid="codex-row">
@@ -52,6 +89,7 @@
       </button>
     {/each}
     {#if !rows.length}<p class="muted">{isGm ? "No entries in this campaign's book." : "Nothing revealed yet."}</p>{/if}
+    {/if}
     {#if isGm && status && (status.broken_links.length || status.cleared_reveals.length || status.problems.length)}
       <div class="panel warn">
         {#each status.broken_links as [src, t]}<p>Broken link in {src}: [[{t}]]</p>{/each}
@@ -76,6 +114,7 @@
         <!-- markdown-it with html off: book text is escaped, never run -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="md" onclick={follow}>{@html html}</div>
+        {#if imageUrl}<img class="handout" src={imageUrl} alt={entry.title} data-testid="codex-image" />{/if}
         {#if entry.backlinks.length}
           <p class="muted">Linked from: {#each entry.backlinks as b, i}<a href={`#codex:${b}`} onclick={(e) => { e.preventDefault(); open(b); }}>{b}</a>{i < entry.backlinks.length - 1 ? ", " : ""}{/each}</p>
         {/if}
@@ -95,6 +134,9 @@
   .gm { margin-bottom: 0.5rem; }
   .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .warn { color: var(--accent); font-size: 0.85rem; }
+  .quest { padding: 0.4rem; }
+  .clue { display: block; text-align: left; font-size: 0.85rem; padding: 0.1rem 0.5rem; }
+  .handout { max-width: 100%; border-radius: 6px; margin-top: 0.5rem; }
   .md :global(a) { color: var(--accent); }
   .md :global(blockquote) { border-left: 3px solid var(--gm); margin: 0.5rem 0; padding-left: 0.75rem; color: #c9bff0; }
 </style>

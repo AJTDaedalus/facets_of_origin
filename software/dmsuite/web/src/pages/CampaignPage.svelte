@@ -22,6 +22,13 @@
   let inviteRole = $state("player");
   let tab = $state<"table" | "characters" | "codex" | "encounters" | "compendium">("table");
   let codexChanges = $state(0);
+  let today = $state<{ label: string; weekday: string } | null>(null);
+  async function loadDate() {
+    try { today = (await api("GET", `/api/campaigns/${id}/calendar`)).today; } catch { today = null; }
+  }
+  async function advance(days: number) {
+    today = (await api("POST", `/api/campaigns/${id}/calendar/advance`, { days })).today;
+  }
   let lastRoll = $state("");
   let myId = $state(0);
   let inviteUrl = $state("");
@@ -42,9 +49,11 @@
     const cid = id;
     events = [];
     load(cid);
+    loadDate();
     const t = new Table(cid, token() ?? "", (e) => {
                           events = [...events, e];
                           if (e.type.startsWith("codex.")) codexChanges += 1;
+                          if (e.type === "time.advanced") loadDate();
                         },
                         (s, detail) => {
                           status = s;
@@ -90,6 +99,8 @@
 
 <div class="row tabs">
   <h2>{title}</h2><span class="muted">{role}</span>
+  {#if today}<span class="date" data-testid="today">{today.weekday}, {today.label}</span>{/if}
+  {#if today && isGm}<button class="ghost small" onclick={() => advance(1)} data-testid="day-plus">+1 day</button>{/if}
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
   <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
@@ -117,6 +128,8 @@
             <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
           {:else if e.type === "codex.revealed"}
             <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex</span>
+          {:else if e.type === "time.advanced"}
+            <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
           {:else if e.type === "roll"}
             <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>
               <span class="muted">{e.payload.text}</span></span>
@@ -178,5 +191,7 @@
   .grow { flex: 1; min-width: 10rem; }
   .status { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
   .tabs { margin-bottom: 0.75rem; }
+  .date { font-size: 0.85rem; color: var(--accent); }
+  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .hidden { display: none; }
 </style>

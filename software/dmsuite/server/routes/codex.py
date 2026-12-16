@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
+from fastapi.responses import FileResponse
+
 from dmsuite.codex.book import Book
+from dmsuite.codex.calendar import Calendar
+from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.server.routes.campaigns import ANY, require_role
@@ -28,6 +32,17 @@ def build(app) -> APIRouter:
     books: dict[int, Book] = {}
     cleared: dict[int, list[str]] = {}
     lock = threading.Lock()
+
+    def campaign_meta(cid: int) -> dict:
+        with db.session() as s:
+            c = s.get(Campaign, cid)
+        if c is None:
+            raise HTTPException(404, "no such campaign")
+        try:
+            meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text()) or {}
+        except (OSError, yaml.YAMLError):
+            meta = {}
+        return meta if isinstance(meta, dict) else {}
 
     def book(cid: int, force: bool = False) -> Book:
         with db.session() as s:
@@ -138,10 +153,116 @@ def build(app) -> APIRouter:
                "backlinks": [p for p in b.backlinks(path, snap)
                              if gm or (p in vis and _links_visibly(b, snap, p, path, vis))],
                "secrets": [{"id": s.id, "revealed": s.id in mine} for s in e.secrets] if gm else []}
+        out["image"] = image_path(b, e) is not None
         if gm:
             out["revealed"] = path in vis
             out["front"] = e.front
         return out
+
+    # --- quests and clues -------------------------------------------------------------------------------
+    @r.get("/quests")
+    def quests(cid: int, user: User = Depends(current_user)):
+        """Entries of kind `quest` with their `status`, and the `clue` entries whose `quest` front matter
+        names them. Players see only revealed quests and revealed clues."""
+        m = require_role(app, user, cid, ANY)
+        gm = m.role in GM
+        b, vis = book(cid), reveals(cid)
+        snap = b.snap
+        out = []
+        for path, e in sorted(snap.entries.items()):
+            if e.kind != "quest" or not (gm or path in vis):
+                continue
+            clues = []
+            for cp, ce in sorted(snap.entries.items(), key=lambda kv: kv[1].title.lower()):
+                q = ce.front.get("quest")
+                if ce.kind == "clue" and isinstance(q, str) and b.resolve(q, snap) == path and (gm or cp in vis):
+                    clues.append({"path": cp, "title": ce.title, **({"revealed": cp in vis} if gm else {})})
+            row = {"path": path, "title": e.title, "status": str(e.front.get("status", "open"))}
+            if gm:
+                row["revealed"] = path in vis
+            out.append({**row, "clues": clues})
+        return out
+
+    # --- handout images -----------------------------------------------------------------------------------
+    IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                   ".gif": "image/gif"}
+
+    def image_path(b: Book, e):
+        rel = e.front.get("image")
+        if not isinstance(rel, str) or not rel.strip():
+            return None
+        try:
+            p = (b.root / rel).resolve()
+        except (OSError, ValueError):
+            return None
+        if not p.is_relative_to(b.root.resolve()) or p.suffix.lower() not in IMAGE_TYPES or not p.is_file():
+            return None
+        if p.stat().st_size > 15 * 1024 * 1024:
+            return None
+        return p
+
+    @r.get("/codex-image/{path:path}")
+    def image(cid: int, path: str, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ANY)
+        b = book(cid)
+        e = b.snap.entries.get(path)
+        if e is None or not (m.role in GM or path in reveals(cid)):
+            raise HTTPException(404, "no such image")
+        p = image_path(b, e)
+        if p is None:
+            raise HTTPException(404, "no such image")
+        return FileResponse(p, media_type=IMAGE_TYPES[p.suffix.lower()], headers={"Cache-Control": "private, max-age=300"})
+
+    # --- calendar and timeline ----------------------------------------------------------------------------
+    def calendar_of(cid: int) -> Calendar:
+        return Calendar.from_config(campaign_meta(cid).get("calendar"))
+
+    def today(cid: int, cal: Calendar):
+        with db.session() as s:
+            kv = s.get(KeyValue, f"calendar:{cid}")
+        return (cal.parse(kv.value) if kv else None) or cal.start
+
+    @r.get("/calendar")
+    def calendar(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+        cal = calendar_of(cid)
+        return {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
+                "today": cal.describe(today(cid, cal))}
+
+    class Advance(BaseModel):
+        days: int = Field(ge=-3650, le=3650)
+
+    @r.post("/calendar/advance")
+    async def advance(cid: int, body: Advance, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        cal = calendar_of(cid)
+        new = cal.add(today(cid, cal), body.days)
+        desc = cal.describe(new)
+
+        def save(s):
+            key = f"calendar:{cid}"
+            kv = s.get(KeyValue, key)
+            if kv is None:
+                s.add(KeyValue(key=key, value="-".join(map(str, new))))
+            else:
+                kv.value = "-".join(map(str, new))
+            return as_dict(append(s, cid, user.id, "time.advanced", {"days": body.days, "label": desc["label"],
+                                                                      "weekday": desc["weekday"]}, "all"))
+        ev = await db.write(save)
+        await app.state.hub.broadcast(cid, ev)
+        return {"today": desc}
+
+    @r.get("/timeline")
+    def timeline(cid: int, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ANY)
+        gm = m.role in GM
+        b, vis, cal = book(cid), reveals(cid), calendar_of(cid)
+        rows = []
+        for path, e in b.snap.entries.items():
+            d = cal.parse(str(e.front.get("date", ""))) if "date" in e.front else None
+            if d and (gm or path in vis):
+                rows.append((cal.ordinal(d), {"path": path, "title": e.title, "kind": e.kind, "label": cal.label(d)}))
+        return [row for _, row in sorted(rows, key=lambda x: (x[0], x[1]["path"]))]
 
     async def set_reveal(cid: int, path: str, body: RevealBody, user: User, on: bool):
         require_role(app, user, cid, GM)
