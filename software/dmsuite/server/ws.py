@@ -1,0 +1,287 @@
+"""The table WebSocket (TASKS T0.7, T0.9; hardened after docs/REVIEW_dmsuite_p0.md).
+
+A client opens /ws and sends {"type": "hello", "token", "campaign", "since"}. The server answers
+{"type": "welcome", "role", "user_id", "username", "last_seq", "events", "more"}. When "more" is true,
+{"type": "backlog", "events", "more"} pages follow until it's false. After that the server pushes
+{"type": "event", "event"} for each new event this viewer may see (DESIGN D-S3, D-S4).
+
+Commands carry an optional client id `cid` (a short string), answered with {"type": "ack", "cid", "seq"}
+or {"type": "error", "cid", "message"}:
+  {"type": "chat", "text", "to": "all" | "gm"}
+  {"type": "roll", "expr", "label"?, "secret"?}
+  {"type": "ping"}
+
+Every connection has its own bounded outgoing queue and sender task, so one slow client can't hold up
+the rest of the table; a client that falls too far behind is disconnected and resyncs on reconnect.
+The hub tracks connections per user: a role change, removal or logout takes effect on open sockets at
+once ({"type": "closed", "reason"} is sent before a forced close), and tokens expire on open sockets too.
+"""
+import asyncio
+import json
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+
+from fastapi import WebSocket, WebSocketDisconnect
+
+from dmsuite.rules5e.dice import DiceError, roll
+from dmsuite.server.auth import token_claims, user_from_token
+from dmsuite.server.routes.campaigns import membership
+from dmsuite.table.events import PAGE, Viewer, append, as_dict, backlog, can_see, clamp_seq
+
+HELLO_TIMEOUT = 10
+MAX_CHAT = 2000
+MAX_LABEL = 80
+QUEUE_MAX = 1000
+SEND_TIMEOUT = 5.0
+RATE = (30, 10.0)          # at most 30 commands per 10 seconds per user per campaign
+ROLL_DETAIL_MAX = 30       # above this many dice, a roll event keeps its text and total but not each die
+
+
+def clean_cid(value):
+    return value if isinstance(value, str) and len(value) <= 64 else None
+
+
+@dataclass(eq=False)
+class Conn:
+    ws: object
+    campaign_id: int
+    viewer: Viewer
+    expires: float = float("inf")
+    epoch: int = 0
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(QUEUE_MAX))
+    task: asyncio.Task | None = None
+    dead: bool = False
+
+
+class CommandError(Exception):
+    pass
+
+
+class Hub:
+    def __init__(self, app):
+        self.app = app
+        self.rooms: dict[int, set[Conn]] = defaultdict(set)
+        self.rate: dict[tuple[int, int], deque] = defaultdict(deque)
+
+    # --- connections ------------------------------------------------------------------------
+    def add(self, conn: Conn) -> None:
+        self.rooms[conn.campaign_id].add(conn)
+        conn.task = asyncio.get_running_loop().create_task(self._sender(conn))
+
+    def push(self, conn: Conn, msg: dict) -> None:
+        if conn.dead:
+            return
+        try:
+            conn.queue.put_nowait(msg)
+        except asyncio.QueueFull:
+            self.kill(conn)
+
+    async def _sender(self, conn: Conn) -> None:
+        try:
+            while True:
+                msg = await conn.queue.get()
+                if msg is None:
+                    break
+                await asyncio.wait_for(conn.ws.send_json(msg), SEND_TIMEOUT)
+                if msg.get("type") == "closed":
+                    break
+        except Exception:
+            pass
+        finally:
+            self.kill(conn)
+            try:
+                await conn.ws.close(code=4403)
+            except Exception:
+                pass
+
+    def kill(self, conn: Conn) -> None:
+        """Forget a connection; its sender task finishes and closes the socket."""
+        if conn.dead:
+            return
+        conn.dead = True
+        self.rooms[conn.campaign_id].discard(conn)
+        try:
+            conn.queue.put_nowait(None)
+        except asyncio.QueueFull:
+            if conn.task:
+                conn.task.cancel()
+
+    def close_with(self, conn: Conn, reason: str) -> None:
+        """Tell the client why, then close."""
+        if conn.dead:
+            return
+        try:
+            conn.queue.put_nowait({"type": "closed", "reason": reason})
+        except asyncio.QueueFull:
+            pass
+        conn.dead = True
+        self.rooms[conn.campaign_id].discard(conn)
+
+    async def close(self) -> None:
+        for room in list(self.rooms.values()):
+            for conn in list(room):
+                self.kill(conn)
+        tasks = [c.task for room in self.rooms.values() for c in room if c.task]
+        self.rooms.clear()
+        for t in tasks:
+            t.cancel()
+
+    # --- membership changes -----------------------------------------------------------------
+    def conns_of(self, user_id: int, campaign_id: int | None = None) -> list[Conn]:
+        rooms = [self.rooms.get(campaign_id, set())] if campaign_id is not None else list(self.rooms.values())
+        return [c for room in rooms for c in list(room) if c.viewer.user_id == user_id]
+
+    def refresh_member(self, campaign_id: int, user_id: int) -> None:
+        with self.app.state.db.session() as s:
+            m = membership(s, user_id, campaign_id)
+        for conn in self.conns_of(user_id, campaign_id):
+            if m is None:
+                self.close_with(conn, "you are no longer a member of this campaign")
+            else:
+                conn.viewer = Viewer(user_id, m.role)
+
+    def drop_user(self, user_id: int, reason: str) -> None:
+        for conn in self.conns_of(user_id):
+            self.close_with(conn, reason)
+
+    # --- events -----------------------------------------------------------------------------
+    async def broadcast(self, campaign_id: int, event: dict) -> None:
+        now = time.time()
+        for conn in list(self.rooms.get(campaign_id, ())):
+            if conn.expires < now:
+                self.close_with(conn, "your login expired")
+            elif can_see(event["audience"], conn.viewer):
+                self.push(conn, {"type": "event", "event": event})
+
+    def check_live(self, conn: Conn) -> Viewer:
+        if conn.expires < time.time():
+            self.close_with(conn, "your login expired")
+            raise CommandError("your login expired")
+        with self.app.state.db.session() as s:
+            m = membership(s, conn.viewer.user_id, conn.campaign_id)
+        if m is None:
+            raise CommandError("you are no longer a member of this campaign")
+        conn.viewer = Viewer(conn.viewer.user_id, m.role)
+        return conn.viewer
+
+    def rate_ok(self, conn: Conn) -> bool:
+        q = self.rate[(conn.campaign_id, conn.viewer.user_id)]
+        now = time.monotonic()
+        while q and now - q[0] > RATE[1]:
+            q.popleft()
+        if len(q) >= RATE[0]:
+            return False
+        q.append(now)
+        return True
+
+    async def record(self, conn: Conn, type_: str, payload: dict, audience: str) -> int:
+        cid, uid = conn.campaign_id, conn.viewer.user_id
+        ev = await self.app.state.db.write(lambda s: as_dict(append(s, cid, uid, type_, payload, audience)))
+        await self.broadcast(cid, ev)
+        return ev["seq"]
+
+    async def command(self, conn: Conn, msg: dict) -> int | None:
+        kind = msg.get("type")
+        if kind == "ping":
+            return None
+        viewer = self.check_live(conn)
+        if kind == "chat":
+            text = str(msg.get("text", "")).strip()
+            if not text:
+                raise CommandError("empty message")
+            if len(text) > MAX_CHAT:
+                raise CommandError(f"messages are limited to {MAX_CHAT} characters")
+            to = msg.get("to", "all")
+            if to not in ("all", "gm"):
+                raise CommandError("chat goes to 'all' or 'gm'")
+            audience = "all" if to == "all" else f"gm+{viewer.user_id}"
+            return await self.record(conn, "chat", {"text": text, "to": to}, audience)
+        if kind == "roll":
+            if viewer.role == "spectator":
+                raise CommandError("spectators can't roll")
+            try:
+                result = roll(str(msg.get("expr", ""))[:300])
+            except DiceError as e:
+                raise CommandError(str(e)) from None
+            secret = bool(msg.get("secret"))
+            audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
+            dice = sum(len(p["dice"]) for p in result.parts)
+            payload = {"expr": result.expr, "label": str(msg.get("label", ""))[:MAX_LABEL], "total": result.total,
+                       "text": result.text if len(result.text) <= 600 else result.text[:597] + "...",
+                       "secret": secret}
+            if dice <= ROLL_DETAIL_MAX:
+                payload["parts"] = result.parts
+            return await self.record(conn, "roll", payload, audience)
+        raise CommandError(f"unknown command {kind!r}")
+
+
+def mount(app) -> None:
+    hub = Hub(app)
+    app.state.hub = hub
+
+    async def refuse(ws: WebSocket, message: str, code: int) -> None:
+        await ws.send_json({"type": "error", "cid": None, "message": message})
+        await ws.close(code=code)
+
+    @app.websocket("/ws")
+    async def table_socket(ws: WebSocket):
+        await ws.accept()
+        try:
+            hello = json.loads(await asyncio.wait_for(ws.receive_text(), HELLO_TIMEOUT))
+        except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, KeyError):
+            await ws.close(code=4400)
+            return
+        if not isinstance(hello, dict) or hello.get("type") != "hello":
+            await refuse(ws, "send a hello first", 4400)
+            return
+        token = str(hello.get("token", ""))
+        user = user_from_token(app, token)
+        try:
+            cid, since = int(hello.get("campaign")), clamp_seq(int(hello.get("since", 0)))
+        except (TypeError, ValueError):
+            cid, since = -1, 0
+        m = None
+        if user is not None:
+            with app.state.db.session() as s:
+                m = membership(s, user.id, cid)
+        if m is None:
+            await refuse(ws, "not logged in, or not a member of that campaign", 4403)
+            return
+        claims = token_claims(app, token) or {}
+        conn = Conn(ws, cid, Viewer(user.id, m.role), expires=float(claims.get("exp", 0)) or float("inf"))
+        # Join the room and read the backlog with no await in between: no broadcast can slip into the gap,
+        # and an event read here and also broadcast later is dropped by the client by its sequence number.
+        hub.add(conn)
+        with app.state.db.session() as s:
+            pages, last = backlog(s, cid, since, conn.viewer)
+        first = pages[0] if pages else []
+        hub.push(conn, {"type": "welcome", "role": m.role, "user_id": user.id, "username": user.username,
+                        "last_seq": last, "events": first, "more": len(pages) > 1})
+        for i, page in enumerate(pages[1:], 2):
+            hub.push(conn, {"type": "backlog", "events": page, "more": i < len(pages)})
+        try:
+            while not conn.dead:
+                raw = await ws.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    hub.push(conn, {"type": "error", "cid": None, "message": "send JSON objects"})
+                    continue
+                if not isinstance(msg, dict):
+                    hub.push(conn, {"type": "error", "cid": None, "message": "send JSON objects"})
+                    continue
+                ref = clean_cid(msg.get("cid"))
+                if msg.get("type") != "ping" and not hub.rate_ok(conn):
+                    hub.push(conn, {"type": "error", "cid": ref, "message": "slow down"})
+                    continue
+                try:
+                    seq = await hub.command(conn, msg)
+                    hub.push(conn, {"type": "pong"} if msg.get("type") == "ping" else
+                             {"type": "ack", "cid": ref, "seq": seq})
+                except CommandError as e:
+                    hub.push(conn, {"type": "error", "cid": ref, "message": str(e)})
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.kill(conn)

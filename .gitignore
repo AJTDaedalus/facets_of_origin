@@ -64,3 +64,7 @@ references/house_raunu.jpeg
 # Anchored to the recipe trees so the software/mapgen/ package is never matched.
 maps/**/mapgen/
 conversions/**/mapgen/
+
+# DM suite: frontend dependencies and build output (rebuilt by `python -m dmsuite check`)
+software/dmsuite/web/node_modules/
+software/dmsuite/server/static/

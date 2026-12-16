@@ -1,0 +1,228 @@
+# DESIGN: the 5e DM suite and online tabletop
+
+Planner-tier output, 2026-12-15, for `docs/BRIEF_dm_suite.md`. Phase 0 is broken into tasks in
+`docs/TASKS_dm_suite.md`. Later phases get their own task lists when they start, since what Phase 0
+teaches will change them.
+
+## 1. Shape of the system
+
+```
+browser (Svelte + PixiJS)  <-- HTTPS / WSS via Cloudflare Tunnel -->  dmsuite server (FastAPI)
+                                                                        |-- SQLite: accounts, campaigns index,
+                                                                        |   characters, sessions, table state,
+                                                                        |   event log, compendium
+                                                                        |-- campaign folder (private, git):
+                                                                        |   codex/*.md, maps/, packs/, art/
+                                                                        |-- SRD 5.1 data (bundled JSON)
+                                                                        '-- mapgen (renders maps on request)
+```
+
+Code layout:
+
+```
+software/dmsuite/
+  server/          FastAPI app, routes, websocket, auth, config
+  rules5e/         2014 rules: abilities, proficiency, AC, attacks, saves, spells, slots, conditions, rests
+  compendium/      SRD import, homebrew entries, search
+  codex/           campaign entries: parse, index, link, reveal
+  table/           scenes, tokens, fog, vision, initiative, event log, per-viewer projection
+  storage/         SQLAlchemy models, Alembic migrations, backups
+  web/             Svelte + TypeScript frontend (Vite), built into server/static/
+  demo_campaign/   an invented, generic campaign used by tests and the verify skill
+software/tests/dmsuite/  pytest; software/tests/dmsuite/e2e/  Playwright
+```
+
+The Facets app in `software/app/` isn't touched. Where its code is a good start (the dice parser, rate
+limiting, invite tokens, `state_for` projection, map loading), the new package copies and adapts it, and
+the Facets app keeps its own copy until a later port.
+
+## 2. Key decisions
+
+**D-S1. Separate application.** Reasons are in the BRIEF. The cost is some duplicated plumbing, and in
+exchange the live Facets table can't be broken by 5e work.
+
+**D-S2. Files for authored content, SQLite for live state.** Campaign entries (NPCs, places, quests,
+handouts, session plans) are Markdown with YAML front matter in the private campaign folder. The owner
+can edit them in any editor, keep them in git, and the setting book's own Markdown can be read in
+place. The server indexes them into SQLite (full-text search with FTS5) and watches for changes. Live
+state (accounts, characters, table, logs) lives in SQLite with WAL mode and is written through a single
+writer task, so concurrent WebSocket messages can't corrupt it.
+
+**D-S3. An authoritative server with an event log.** Every table change is an event (`token.moved`,
+`hp.changed`, `door.opened`, `roll.made`) appended to the session's log with a sequence number, applied
+to the current state, and broadcast as a per-viewer diff. A reconnecting client sends its last sequence
+number and gets what it missed. The same log is the session record, from which the recap and the
+player journal are built.
+
+**D-S4. Visibility is enforced on the server.** Players never receive what they can't see:
+hidden tokens, tokens outside their line of sight, DM-only entries and secret paragraphs, unrevealed
+handouts, monster HP and stats. The server computes each player's visibility polygon with shapely
+from the scene's walls (closed doors block, open doors don't, windows let sight through) and the
+light sources, using the same rules for darkvision and light radii, and sends that polygon so the
+browser can draw the fog. The browser does nothing to protect secrets. It only draws.
+
+**D-S5. Frontend stack.** TypeScript and Svelte for the interface, because sheets, the codex editor and
+the tabletop panels hold more state than vanilla JS handles well, and Svelte compiles to small bundles
+without a heavy runtime. PixiJS draws the map, tokens, fog and lights on WebGL, which stays smooth with
+large maps and many tokens. Vite builds everything into static files, so the home server runs no Node
+at play time. Rejected: React (bigger, more boilerplate for one developer), vanilla JS (already near its
+limit in the Facets app), and a game engine such as Phaser (more than a 2D map needs).
+
+**D-S6. 5e data and licensing.** SRD 5.1 is CC BY 4.0. Its monsters, spells, items, conditions, classes
+(one subclass each), races and rules text are imported from the 5e-database project's JSON into the
+compendium, with the attribution notice shown in the app and kept in the repo. The first ingest task
+checks that project's licence and the SRD version of each file before anything is bundled. Anything
+else (PHB 2014 subclasses, Xanathar's, Tasha's, the owner's homebrew) is a private pack in the campaign
+folder, created in the homebrew editor or imported from a JSON or YAML file the owner prepares. Private
+packs never enter the public repo.
+
+**D-S7. Rules engine scope.** `rules5e` computes what a sheet and the table need: ability modifiers,
+proficiency, skills and saves, AC from armour, attack and damage rolls, spell save DC and attack bonus,
+spell slots by class level (including multiclass), hit dice, rests, conditions and their mechanical
+effects (advantage, disadvantage, speed 0), exhaustion levels, concentration checks, death saves, and
+CR and XP encounter budgets. Spell effects aren't automated beyond attack, save and damage. The DM
+applies anything else by hand with one click.
+
+**D-S8. Accounts and roles.** Accounts have a username and a hashed password (bcrypt, as now). A DM
+creates a campaign and invites players with a link. Roles per campaign are DM, co-DM, player and
+spectator. Sessions persist and a JWT secret is generated once and stored, so a restart logs no one out.
+
+**D-S12. The setting book is the single source of truth** (owner, 2026-12-15). The codex indexes the
+book's Markdown files in place, and an entry's identity is its book path plus heading anchor. Book text
+is never copied into the suite. The suite's own data (reveal state, secret markers, session plans,
+encounters, table notes) lives in the pack folder (for Val'loh, a `suite/` folder beside the setting book in the owner's private series
+repo, named only in their local `.env`), and refers
+to book entries by that identity. If the book needs structured fields the codex can't infer, they go in
+the book's own front matter, edited in the book. Renamed or moved book sections are detected at index
+time and reported to the DM instead of silently dropping links.
+
+**D-S9. Private campaign folders.** `DMSUITE_CAMPAIGNS` names one or more folders outside the repo,
+each with a `campaign.yaml`. The server refuses a path inside the public repo checkout. The existing
+private-canon scan (`software/tests/test_no_private_canon.py`) gets a check that no file with a
+campaign pack's marker is tracked.
+
+**D-S10. Remote play from a home connection.** Map images and token art are content-addressed (by hash),
+sent once with long cache headers, and fetched by the browser on demand. WebSocket messages carry diffs
+only. The target is a 140x100 ft map with 30 tokens and six players running smoothly over a 10 Mbit
+home upload.
+
+**D-S11. No LLM in core paths.** Recaps are built from the event log and the DM's notes. An optional AI
+helper can come later behind a setting that's off by default.
+
+## 3. Data model (first cut)
+
+- `user` (id, username, password hash, created)
+- `campaign` (id, slug, title, folder path, created) and `membership` (user, campaign, role)
+- `character` (id, campaign, owner user, sheet JSON in a versioned 2014 schema, portrait hash)
+- `compendium_entry` (id, source: srd5.1 or a pack id, kind: monster, spell, item, condition, class,
+  race, feat, background, rule; name; data JSON; search text)
+- `codex_entry` (id, campaign, path, kind, title, tags, links out, reveal state, hash of file); the
+  body stays in the file
+- `scene` (id, campaign, map asset hash, grid size and offset, walls, doors, windows, lights, from the
+  `.dd2vtt` or drawn in the app)
+- `token` (id, scene, kind: pc, npc or monster, refers to a character or compendium entry, position,
+  size, hidden, vision and light settings, HP and conditions for monsters)
+- `session` (id, campaign, number, date, plan entry, state) and `event` (session, sequence, time, actor,
+  type, payload JSON, visibility)
+- `fog_memory` (scene, player, explored polygon)
+
+## 4. Phases
+
+Each phase ends with something usable at the table and a recorded verification. Sizes are rough:
+S is a few working sessions, M about a week of sessions, L two weeks or more.
+
+### Phase 0: foundations (M)
+
+- The package skeleton, SQLite with migrations, and accounts with invites and roles.
+- Campaign folders, and an invented demo campaign for tests.
+- The event log and resync, and the Svelte and Vite scaffold served by FastAPI.
+- Chat and a dice roller with full notation (`4d6kh3`, advantage, `2d20kl1+5`).
+- A `verify` skill that boots the app and drives a DM and two players in Playwright, and a local gate
+  script that runs every check.
+
+Exit: a DM and two players log in from three browsers, join a campaign, chat and roll, the server
+restarts, and they reconnect to the same history.
+
+### Phase 1: prepare (L)
+
+- **Compendium:** SRD 5.1 import, search and filters, stat block and spell card rendering, a homebrew
+  editor that writes private pack files.
+- **Characters:** a 2014 sheet that computes every derived number, with attacks and spells as roll
+  buttons. It tracks slots, hit dice, resources, inventory and currency, and helps with level-ups for
+  SRD classes and private-pack subclasses. Players own their sheets and the DM sees all of them.
+- **Codex:** read from the setting book in place (D-S12): entries by kind, with wiki links and backlinks,
+  tags and full-text search. `:::secret`
+  blocks show to the DM and not to players, and the DM reveals whole entries or single blocks. It also
+  holds quests and clues with their status, handouts, and a calendar and timeline.
+- **Encounter builder:** monsters from the compendium, XP budget against party size and level, saved to
+  the codex for a session plan.
+
+Exit: the Val'loh pack loads, and the DM writes an NPC, a place and an encounter that link to each other,
+reveals part of the NPC, and a player sees only that part.
+
+### Phase 2: the table (L)
+
+- **Scenes** from mapgen output: the PNG, the grid from the `.dd2vtt`, a map library per campaign,
+  switching scenes for everyone or for one player.
+- **Tokens** with art, size, HP bar, conditions, ownership and the hidden flag, plus snap to grid, a
+  movement ruler with 5e diagonals, pings, freehand drawing, a DM layer.
+- **Initiative tracker** with rolls, ties, delay, round count and turn highlights on the map.
+- **Rolls in chat** as cards (attack, damage, save, check), whispers to the DM, the DM rolling in secret.
+- **Manual fog** by area, as now, plus handout reveal and a shared image pop-up.
+
+Exit: a full 5e combat played remotely from first initiative roll to the last hit.
+
+### Phase 3: vision and combat help (L)
+
+- **Walls, doors, windows and lights** read from the `.dd2vtt`, and an editor for maps from elsewhere.
+- **Server-side line of sight**, darkvision and light radii, fog that remembers explored areas, doors the
+  DM or a player can open.
+- **Combat help:** click an attack on a sheet or stat block to roll against a target's AC, then apply
+  damage with resistances. Roll saving throws against a DC for a group of targets, and place area
+  templates (cone, sphere, cube, line) that pick their targets. Track condition durations, temporary HP
+  and death saves, and prompt for concentration checks when a caster takes damage.
+
+Exit: a mapgen dungeon played with dynamic vision, where each player sees only what their character can.
+
+### Phase 4: running sessions (M)
+
+- **Session plan** page: scenes, encounters, maps, NPC quick references, a checklist, notes.
+- **DM screen:** SRD rules quick reference, random tables (the campaign's own and SRD ones), name lists,
+  in-world time, calendar and weather, rests, loot and treasure.
+- **Session record:** the event log turned into a timeline, the DM's recap, a player-facing journal of
+  what was revealed, and XP or milestone tracking.
+
+### Phase 5: pipeline and polish (M)
+
+- Render mapgen recipes from the app as a background job, with a map library per campaign.
+- Universal VTT import and export, with a Foundry import check.
+- Ambient audio playlists per scene.
+- Backups and restore, a performance pass, sheets that work on a phone.
+- Exporting codex entries to the print pipeline.
+
+## 5. How it's verified
+
+- **TDD** for every rules function, with property tests where inputs vary: modifiers, AC, slot tables,
+  XP budgets, dice notation, and the per-viewer projection, checking that hidden data never appears in
+  any player's state for generated scenes.
+- **Differential tests** for line of sight: shapely visibility against a brute-force ray cast on random
+  wall layouts.
+- **End to end:** the `verify` skill runs the real app with the demo campaign and Playwright drives a DM
+  and two players. Each phase adds its exit scenario to it, and it runs before every push.
+- **Security checks:** a player socket fuzzed with DM-only events gets refused, and a player's received
+  messages are scanned for any hidden token id or secret block text.
+- **Performance check** (Phase 3 on): the 140x100 ft map with 30 tokens and six simulated players,
+  measured message rates and frame times.
+- **Privacy check.** The campaign-pack guard runs in the pytest suite before any push.
+
+## 6. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Scope grows past what's useful | Phase exits are usable; the owner reorders phases at each boundary |
+| Lighting and LOS are slow on big maps | Compute on wall changes and token moves only, cache per token, test against the performance target |
+| A secret leaks to a player | Server-side filtering with tests that scan every outgoing message |
+| Private canon reaches the public repo | Campaign folders outside the repo, refusal in config, the guard test, the pre-push scan |
+| Home server exposed to the internet | Tunnel only, accounts, rate limits, no open ports, backups |
+| SRD data licence or version mix-up | The first ingest task verifies the licence and version per file and records it |
+| Two sessions editing one checkout | Worktrees per branch, as in the shared-checkout note |
