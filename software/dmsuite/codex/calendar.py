@@ -25,19 +25,36 @@ class Calendar:
 
     @classmethod
     def from_config(cls, cfg) -> "Calendar":
-        months, weekdays = DEFAULT_MONTHS, DEFAULT_WEEKDAYS
+        return cls.from_config_checked(cfg)[0]
+
+    @classmethod
+    def from_config_checked(cls, cfg) -> tuple["Calendar", list[str]]:
+        """The calendar, and what in the config was ignored (shown to the DM instead of failing silently)."""
+        months, weekdays, problems = DEFAULT_MONTHS, DEFAULT_WEEKDAYS, []
+        if cfg is not None and not isinstance(cfg, dict):
+            problems.append("calendar must be a mapping; using the default calendar")
         if isinstance(cfg, dict):
             raw = cfg.get("months")
-            if isinstance(raw, list) and raw and all(isinstance(m, dict) and str(m.get("name", "")).strip()
-                                                     and isinstance(m.get("days"), int) and 1 <= m["days"] <= 400
-                                                     for m in raw) and len(raw) <= 40:
-                months = [(str(m["name"]).strip()[:40], m["days"]) for m in raw]
+            if raw is not None:
+                if isinstance(raw, list) and raw and len(raw) <= 40 and all(
+                        isinstance(m, dict) and str(m.get("name", "")).strip() and isinstance(m.get("days"), int)
+                        and not isinstance(m.get("days"), bool) and 1 <= m["days"] <= 400 for m in raw):
+                    months = [(str(m["name"]).strip()[:40], m["days"]) for m in raw]
+                else:
+                    problems.append("calendar months must be a list of {name, days (1-400)}; using the default months")
             wd = cfg.get("weekdays")
-            if isinstance(wd, list) and 1 <= len(wd) <= 20 and all(isinstance(w, str) and w.strip() for w in wd):
-                weekdays = [w.strip()[:30] for w in wd]
+            if wd is not None:
+                if isinstance(wd, list) and 1 <= len(wd) <= 20 and all(isinstance(w, str) and w.strip() for w in wd):
+                    weekdays = [w.strip()[:30] for w in wd]
+                else:
+                    problems.append("calendar weekdays must be a list of names; using the default weekdays")
         cal = cls(tuple(months), tuple(weekdays), (1, 1, 1))
-        start = cal.parse(str(cfg.get("start", ""))) if isinstance(cfg, dict) else None
-        return cls(cal.months, cal.weekdays, start or (1, 1, 1))
+        start = None
+        if isinstance(cfg, dict) and cfg.get("start") is not None:
+            start = cal.parse(str(cfg.get("start")))
+            if start is None:
+                problems.append(f"calendar start {cfg.get('start')!r} isn't a date in this calendar; using 1-1-1")
+        return cls(cal.months, cal.weekdays, start or (1, 1, 1)), problems
 
     @property
     def days_in_year(self) -> int:

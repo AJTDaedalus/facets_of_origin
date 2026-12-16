@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
+  import { onDestroy } from "svelte";
 
   let { campaign, isGm, changes }: { campaign: number; isGm: boolean; changes: number } = $props();
   type Row = { path: string; title: string; kind: string; revealed?: boolean };
@@ -15,12 +16,17 @@
   let timeline = $state<any[]>([]);
   let imageUrl = $state("");
 
+  // Each part loads on its own, so one failure doesn't stop the rest (review Q4).
   async function load() {
-    rows = await api("GET", `/api/campaigns/${campaign}/codex`);
-    quests = await api("GET", `/api/campaigns/${campaign}/quests`);
-    timeline = await api("GET", `/api/campaigns/${campaign}/timeline`);
+    const base = `/api/campaigns/${campaign}`;
+    const [r, qs, tl, st] = await Promise.allSettled([
+      api("GET", `${base}/codex`), api("GET", `${base}/quests`), api("GET", `${base}/timeline`),
+      isGm ? api("GET", `${base}/codex-status`) : Promise.resolve(null)]);
+    if (r.status === "fulfilled") rows = r.value;
+    if (qs.status === "fulfilled") quests = qs.value;
+    if (tl.status === "fulfilled") timeline = tl.value;
+    if (st.status === "fulfilled") status = st.value;
     if (entry) await open(entry.path, false);
-    if (isGm) status = await api("GET", `/api/campaigns/${campaign}/codex-status`);
   }
   $effect(() => { changes; load(); });
 
@@ -40,14 +46,23 @@
     await load();
   }
   // Handout images are fetched with the login token, then shown from a local object URL.
-  async function loadImage() {
+  // Only the newest request's image is shown, and every object URL is released (review Q3).
+  let imageRequest = 0;
+  function setImage(url: string) {
     if (imageUrl) URL.revokeObjectURL(imageUrl);
-    imageUrl = "";
+    imageUrl = url;
+  }
+  async function loadImage() {
+    const mine = ++imageRequest;
+    setImage("");
     if (!entry?.image) return;
     const res = await fetch(`/api/campaigns/${campaign}/codex-image/${enc(entry.path)}`,
                             { headers: { Authorization: `Bearer ${localStorage.getItem("dmsuite.token") ?? ""}` } });
-    if (res.ok) imageUrl = URL.createObjectURL(await res.blob());
+    if (!res.ok || mine !== imageRequest) return;
+    const blob = await res.blob();
+    if (mine === imageRequest) setImage(URL.createObjectURL(blob));
   }
+  onDestroy(() => setImage(""));
 
   function follow(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest("a");

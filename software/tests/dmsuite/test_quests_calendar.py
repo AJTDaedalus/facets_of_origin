@@ -84,3 +84,47 @@ def test_calendar_maths():
     assert cal.parse("nonsense") is None and cal.parse("10-3-1") is None and cal.parse("10-2-4") is None
     default = Calendar.from_config(None)
     assert len(default.months) == 12 and default.days_in_year == 365
+
+
+# --- review Q1-Q7 ---------------------------------------------------------------------------------
+def test_q1_concurrent_advances_add_up(book, client):
+    import threading
+    t, cid = book["tokens"], book["cid"]
+    th = [threading.Thread(target=lambda: client.post(f"/api/campaigns/{cid}/calendar/advance", json={"days": 1},
+                                                      headers=auth(t["dm"]))) for _ in range(8)]
+    [x.start() for x in th]
+    [x.join() for x in th]
+    assert client.get(f"/api/campaigns/{cid}/calendar", headers=auth(t["dm"])).json()["today"]["label"] == "20 Ember 1203"
+
+
+def test_q2_self_referencing_symlink_image(book, client, campaigns_root):
+    t, cid = book["tokens"], book["cid"]
+    b = campaigns_root / "vale" / "book"
+    (b / "loop.png").symlink_to(b / "loop.png")
+    (b / "loopy.md").write_text("---\nkind: handout\nimage: loop.png\n---\n# Loopy\n")
+    client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
+    assert client.get(f"/api/campaigns/{cid}/codex/loopy", headers=auth(t["dm"])).status_code == 200
+    assert client.get(f"/api/campaigns/{cid}/codex-image/loopy", headers=auth(t["dm"])).status_code == 404
+
+
+def test_q5_no_images_from_hidden_folders(book, client, campaigns_root):
+    t, cid = book["tokens"], book["cid"]
+    b = campaigns_root / "vale" / "book"
+    (b / ".trash").mkdir()
+    (b / ".trash" / "old.png").write_bytes(PNG)
+    (b / "trashy.md").write_text("---\nkind: handout\nimage: .trash/old.png\n---\n# Trashy\n")
+    client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
+    assert client.get(f"/api/campaigns/{cid}/codex-image/trashy", headers=auth(t["dm"])).status_code == 404
+
+
+def test_q6_bad_calendar_config_is_reported():
+    cal, problems = Calendar.from_config_checked({"months": [{"name": "A", "days": "x"}], "weekdays": 3, "start": "1-13-1"})
+    assert len(cal.months) == 12 and len(problems) == 3
+
+
+def test_q7_odd_quest_status(book, client, campaigns_root):
+    t, cid = book["tokens"], book["cid"]
+    (campaigns_root / "vale" / "book" / "odd.md").write_text("---\nkind: quest\nstatus: [a, b]\n---\n# Odd\n")
+    client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
+    q = {x["path"]: x for x in client.get(f"/api/campaigns/{cid}/quests", headers=auth(t["dm"])).json()}
+    assert q["odd"]["status"] == "open"

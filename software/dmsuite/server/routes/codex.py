@@ -177,7 +177,8 @@ def build(app) -> APIRouter:
                 q = ce.front.get("quest")
                 if ce.kind == "clue" and isinstance(q, str) and b.resolve(q, snap) == path and (gm or cp in vis):
                     clues.append({"path": cp, "title": ce.title, **({"revealed": cp in vis} if gm else {})})
-            row = {"path": path, "title": e.title, "status": str(e.front.get("status", "open"))}
+            status = e.front.get("status", "open")
+            row = {"path": path, "title": e.title, "status": status if isinstance(status, str) and status else "open"}
             if gm:
                 row["revealed"] = path in vis
             out.append({**row, "clues": clues})
@@ -193,11 +194,12 @@ def build(app) -> APIRouter:
             return None
         try:
             p = (b.root / rel).resolve()
-        except (OSError, ValueError):
-            return None
-        if not p.is_relative_to(b.root.resolve()) or p.suffix.lower() not in IMAGE_TYPES or not p.is_file():
-            return None
-        if p.stat().st_size > 15 * 1024 * 1024:
+            root = b.root.resolve()
+            if not p.is_relative_to(root) or any(part.startswith(".") for part in p.relative_to(root).parts):
+                return None
+            if p.suffix.lower() not in IMAGE_TYPES or not p.is_file() or p.stat().st_size > 15 * 1024 * 1024:
+                return None
+        except (OSError, ValueError, RuntimeError):          # RuntimeError: a symlink loop
             return None
         return p
 
@@ -224,10 +226,13 @@ def build(app) -> APIRouter:
 
     @r.get("/calendar")
     def calendar(cid: int, user: User = Depends(current_user)):
-        require_role(app, user, cid, ANY)
-        cal = calendar_of(cid)
-        return {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
-                "today": cal.describe(today(cid, cal))}
+        m = require_role(app, user, cid, ANY)
+        cal, problems = Calendar.from_config_checked(campaign_meta(cid).get("calendar"))
+        out = {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
+               "today": cal.describe(today(cid, cal))}
+        if m.role in GM:
+            out["problems"] = problems
+        return out
 
     class Advance(BaseModel):
         days: int = Field(ge=-3650, le=3650)
@@ -236,19 +241,20 @@ def build(app) -> APIRouter:
     async def advance(cid: int, body: Advance, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         cal = calendar_of(cid)
-        new = cal.add(today(cid, cal), body.days)
-        desc = cal.describe(new)
 
         def save(s):
+            # read today inside the write, so concurrent advances add up (review Q1)
             key = f"calendar:{cid}"
             kv = s.get(KeyValue, key)
+            new = cal.add((cal.parse(kv.value) if kv else None) or cal.start, body.days)
+            desc = cal.describe(new)
             if kv is None:
                 s.add(KeyValue(key=key, value="-".join(map(str, new))))
             else:
                 kv.value = "-".join(map(str, new))
             return as_dict(append(s, cid, user.id, "time.advanced", {"days": body.days, "label": desc["label"],
-                                                                      "weekday": desc["weekday"]}, "all"))
-        ev = await db.write(save)
+                                                                      "weekday": desc["weekday"]}, "all")), desc
+        ev, desc = await db.write(save)
         await app.state.hub.broadcast(cid, ev)
         return {"today": desc}
 

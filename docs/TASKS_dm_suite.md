@@ -50,3 +50,15 @@ phase exit (T1.13–T1.14).
 | T1.12 | Quests, handouts, calendar | Quests and clues by front matter status; image handouts revealed to the table; a campaign calendar and a timeline of dated entries |
 | T1.13 | Encounter builder | Pick monsters, see XP against party size and level, save the encounter into the pack folder for a session plan |
 | T1.14 | Phase 1 exit in the browser flow | The demo campaign's DM writes an NPC, a place and an encounter that link, reveals part of the NPC, and a player sees only that part |
+
+## Phase 1 status (2026-12-15)
+
+All fourteen Phase 1 tasks are done, in five reviewed PRs into `feat/lean-facets`:
+- #44: compendium, T1.1–T1.4
+- #45: characters, T1.5–T1.8
+- #46: codex, T1.9–T1.11
+- #47: encounters and the phase exit, T1.13–T1.14
+- quests, handouts and calendar, T1.12, on `feat/dmsuite-p1-quests`
+
+Every slice was reviewed by an independent agent and every finding fixed. The browser flow covers the
+exit scenario.
