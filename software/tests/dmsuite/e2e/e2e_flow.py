@@ -403,6 +403,25 @@ def players_never_see_the_hidden_goblin(*pages):
     for pg in pages:
         expect(pg.get_by_test_id("token")).to_have_count(3)
         expect(pg.locator("body")).not_to_contain_text("Goblin 2")
+        expect(pg.locator("body")).not_to_contain_text(re.compile(r"HP \d+ / 7"))   # a goblin's HP, anywhere
+
+
+def attack(pg, dm, who, target):
+    """A player attacks from their token with a card, then rolls damage; the DM applies the rolled damage.
+    Returns the damage."""
+    token(pg, who).click()
+    pg.get_by_test_id("qa-target").select_option(target)
+    pg.get_by_test_id("qa-atk-longsword").click()
+    expect(pg.get_by_test_id("roll-card").last).to_contain_text(f"{who}: Longsword attack vs {target}")
+    pg.get_by_test_id("qa-dmg-longsword").click()
+    card = pg.get_by_test_id("roll-card").last
+    expect(card).to_contain_text(f"{who}: Longsword damage vs {target}")
+    dmg = int(card.locator("strong").inner_text())
+    expect(dm.get_by_test_id("roll-card").last).to_contain_text(f"damage vs {target}")
+    token(dm, target).click()
+    dm.get_by_test_id("tp-amount").fill(str(dmg))
+    dm.get_by_test_id("tp-damage").click()
+    return dmg
 
 
 def test_phase2_exit_two_rounds_of_combat(server):
@@ -443,7 +462,7 @@ def test_phase2_exit_two_rounds_of_combat(server):
 
         # two full rounds: each PC moves, attacks the goblin with a card and rolls damage, which the DM
         # applies; a visible goblin's turn hurts a PC; the hidden goblin's turn passes unseen by players
-        hits = 0
+        hits, dealt, goblin_turns = 0, 0, 0
         turns = dm.get_by_test_id("log-turn")
         for _ in range(12):
             expect(dm.get_by_test_id("init-round")).to_have_text(re.compile(r"round \d"))
@@ -455,22 +474,18 @@ def test_phase2_exit_two_rounds_of_combat(server):
                 pg = players[now]
                 expect(pg.get_by_test_id("init-next")).to_have_count(1)      # "End my turn"
                 step(pg, dm, now)
-                token(pg, now).click()
-                pg.get_by_test_id("qa-target").select_option("Goblin")
-                pg.get_by_test_id("qa-atk-longsword").click()
-                expect(pg.get_by_test_id("roll-card").last).to_contain_text(f"{now}: Longsword attack vs Goblin")
-                pg.get_by_test_id("qa-dmg-longsword").click()
-                expect(pg.get_by_test_id("roll-card").last).to_contain_text("damage vs Goblin")
-                for other in (p1, p2, dm):
-                    expect(other.get_by_test_id("roll-card").last).to_contain_text("damage vs Goblin")
-                token(dm, "Goblin").click()
-                dm.get_by_test_id("tp-amount").fill("2")
-                dm.get_by_test_id("tp-damage").click()
+                if hits == 0:                          # a reload must not rebuild the attack buttons (review X1)
+                    token(pg, now).click()
+                    panel = pg.get_by_test_id("quick-attacks").element_handle()
                 hits += 1
-                expect(dm.get_by_test_id("tp-hp")).to_contain_text(f"HP {max(0, 7 - 2 * hits)} ")
+                dealt += attack(pg, dm, now, "Goblin")
+                expect(dm.get_by_test_id("tp-hp")).to_contain_text(f"HP {max(0, 7 - dealt)} ")
+                if hits == 1:
+                    assert panel.evaluate("e => e.isConnected")
                 pg.get_by_test_id("init-next").click()
             else:
                 if now == "Goblin":                                    # it hits Aria for 2
+                    goblin_turns += 1
                     token(dm, "Aria").click()
                     dm.get_by_test_id("tp-amount").fill("2")
                     dm.get_by_test_id("tp-damage").click()
@@ -485,7 +500,8 @@ def test_phase2_exit_two_rounds_of_combat(server):
         token(p1, "Goblin").click()
         expect(p1.get_by_test_id("tp-health")).to_have_text("Looks down")
         token(p1, "Aria").click()
-        expect(p1.get_by_test_id("tp-hp")).not_to_contain_text("HP 12 ")   # her sheet took the goblin's hits
+        assert goblin_turns == 2
+        expect(p1.get_by_test_id("tp-hp")).to_contain_text(f"HP {12 - 2 * goblin_turns} / 12")   # from her sheet
 
         # the DM reveals the hidden goblin, the party brings it down, and combat ends
         token(dm, "Goblin 2").click()
@@ -493,8 +509,12 @@ def test_phase2_exit_two_rounds_of_combat(server):
         for pg in (p1, p2):
             expect(pg.get_by_test_id("token")).to_have_count(4)
             expect(pg.get_by_test_id("init-entry")).to_have_count(4)
-        dm.get_by_test_id("tp-amount").fill("7")
-        dm.get_by_test_id("tp-damage").click()
+        dealt2 = 0
+        for _ in range(10):                                            # Kell's longsword brings it down
+            dealt2 += attack(p2, dm, "Kell", "Goblin 2")
+            if dealt2 >= 7:
+                break
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text("HP 0 ")
         token(p2, "Goblin 2").click()
         expect(p2.get_by_test_id("tp-health")).to_have_text("Looks down")
         expect(p2.get_by_test_id("tp-hp")).to_have_count(0)

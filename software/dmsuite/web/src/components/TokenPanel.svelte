@@ -23,8 +23,10 @@
   // Your own character's attacks, rolled from the map against a chosen target (T2.14)
   let attacks = $state<any[]>([]);
   let target = $state("");
+  // a number, so a reload (a new token object with the same character) doesn't refetch (review X1)
+  const charId = $derived<number | null>(token.kind === "pc" && mine ? token.character ?? null : null);
   $effect(() => {
-    const cid = token.kind === "pc" && mine ? token.character : null;
+    const cid = charId;
     attacks = [];
     if (cid == null) return;
     let live = true;

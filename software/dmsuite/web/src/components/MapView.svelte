@@ -274,20 +274,26 @@
   // Squares promised to adds still on their way: two quick adds otherwise land on one square, because the
   // second picks its spot before the reload that shows the first. A claim lasts until a loaded token list
   // has a token there (a load can return early when a newer one replaces it), or until the add fails.
-  const claimed = new Set<string>();
+  // Claims also lapse after ten seconds or on a scene change, so one that never shows can't block a square (X3).
+  const claimed = new Map<string, number>();
   function settleClaims() {
     for (const t of tokens) claimed.delete(`${Math.floor(t.x)},${Math.floor(t.y)}`);
+    for (const [k, at] of claimed) if (Date.now() - at > 10000) claimed.delete(k);
   }
+  // by id: `scene` is a new object on every reload, and clearing on each reload is the race over again
+  const sceneId = $derived(scene?.id ?? null);
+  $effect(() => { sceneId; claimed.clear(); });
   async function addToken(body: Record<string, unknown>) {
     if (!scene) return;
     error = "";
     const cx = Math.floor((vx + vw / 2) / scene.grid), cy = Math.floor((vy + vh / 2) / scene.grid);
-    const taken = new Set<string>(claimed);
+    settleClaims();
+    const taken = new Set<string>(claimed.keys());
     for (const t of tokens) for (let i = 0; i < Math.max(1, t.size); i++) for (let j = 0; j < Math.max(1, t.size); j++)
       taken.add(`${Math.floor(t.x) + i},${Math.floor(t.y) + j}`);
     const spot = freeSquare(cx, cy, taken, scene.cols, scene.rows);
     const key = `${spot.x},${spot.y}`;
-    claimed.add(key);
+    claimed.set(key, Date.now());
     try {
       await api("POST", `/api/campaigns/${campaign}/tokens`, { scene: scene.id, x: spot.x, y: spot.y, hidden: addHidden, ...body });
       await load();
@@ -445,7 +451,8 @@
       </svg>
       <div class="under">
         {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} {roll}
-                               targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc").map((t) => t.name)} />{/if}
+                               targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
+                                         .map((t) => t.name)} />{/if}
         {#if initiative && (isGm || initiative.entries.length)}
           <Initiative {campaign} state={initiative} {isGm} mine={mineToken} {tokens} changed={load} />{/if}
       </div>

@@ -113,3 +113,17 @@
   decides from the log line.
 - Verified on each slice's head commit with `python -m dmsuite check`. The last run had 445 pytest tests
   and the browser flow through fog and a shown handout. T2.14, the Phase 2 exit flow, is next.
+
+## 2026-12-16: Phase 2 completed
+
+- Fog and handouts merged as PR #52, after review F1–F9.
+- T2.14 on `feat/dmsuite-p2-exit`:
+  - Adds a second browser test. Two players and a DM play two full rounds against two goblins, one of
+    them hidden.
+  - Adds quick attacks with a target on a player's own token, and damage cards from the sheet.
+  - Fixes tokens stacking when the DM added them quickly.
+  - Reviewed as X1–X7.
+- The test's flakiness came from the test itself and from the stacking bug, and both were fixed at the
+  root: clicks outside the scrolled viewport, moves onto occupied squares, and claims released too early.
+  It then passed 8 runs in a row.
+- Verified with `python -m dmsuite check`: 445 pytest tests and both browser flows.
