@@ -32,11 +32,11 @@ def free_port() -> int:
 
 
 class Server:
-    def __init__(self, data_dir: Path, port: int):
-        self.data_dir, self.port, self.proc = data_dir, port, None
+    def __init__(self, data_dir: Path, port: int, campaigns: Path):
+        self.data_dir, self.port, self.proc, self.campaigns = data_dir, port, None, campaigns
 
     def start(self):
-        env = dict(os.environ, DMSUITE_DATA_DIR=str(self.data_dir), DMSUITE_CAMPAIGN_ROOTS=json.dumps([str(DEMO_ROOT)]),
+        env = dict(os.environ, DMSUITE_DATA_DIR=str(self.data_dir), DMSUITE_CAMPAIGN_ROOTS=json.dumps([str(self.campaigns)]),
                    DMSUITE_PORT=str(self.port), DMSUITE_BCRYPT_ROUNDS="4")
         self.proc = subprocess.Popen([sys.executable, "-m", "dmsuite", "serve"], cwd=SOFTWARE, env=env)
         for _ in range(100):
@@ -59,7 +59,11 @@ class Server:
 @pytest.fixture
 def server(tmp_path):
     assert STATIC.is_file(), "build the frontend first: cd software/dmsuite/web && npm run build"
-    srv = Server(tmp_path / "data", free_port())
+    # a copy of the demo campaign outside the repo, so the DM can save encounters into it
+    import shutil
+    campaigns = tmp_path / "campaigns"
+    shutil.copytree(DEMO_ROOT / "lantern_road", campaigns / "lantern_road")
+    srv = Server(tmp_path / "data", free_port(), campaigns)
     srv.start()
     yield srv
     if srv.proc.poll() is None:
@@ -165,6 +169,20 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         expect(p2.get_by_test_id("codex-entry")).not_to_contain_text("owed money")
         dm.locator("[data-testid^='codex-secret-']").first.click()
         expect(p2.get_by_test_id("codex-entry")).to_contain_text("owed money")
+
+        # Phase 1 exit (T1.14): the DM builds an encounter that links to the book's entries and sees its
+        # difficulty against the party (Aria, now a level-2 fighter)
+        dm.get_by_test_id("tab-encounters").click()
+        dm.get_by_test_id("enc-name").fill("Wagon Ambush")
+        dm.get_by_test_id("enc-search").fill("goblin")
+        dm.get_by_test_id("enc-hit").filter(has_text="Goblin").first.click()
+        dm.get_by_test_id("enc-count-goblin").fill("6")
+        dm.get_by_test_id("enc-links").select_option(["missing_wagon", "crossroads_inn"])
+        dm.get_by_test_id("enc-save").click()
+        expect(dm.get_by_test_id("enc-result")).to_contain_text("300 XP")
+        expect(dm.get_by_test_id("enc-result")).to_contain_text("beyond high")
+        expect(dm.get_by_test_id("enc-row")).to_have_count(1)
+        assert not p2.get_by_test_id("tab-encounters").is_visible()      # players have no encounters tab
         for pg in (dm, p2):
             pg.get_by_test_id("tab-table").click()
         before = {name: log_texts(pg) for name, pg in (("dm", dm), ("p1", p1), ("p2", p2))}

@@ -1,0 +1,139 @@
+"""Encounter routes (TASKS T1.13). Encounters are DM prep: suite data kept as YAML files in the campaign
+folder's `encounters/` (DESIGN D-S12), GM-only, with difficulty worked out against the party."""
+import os
+import re
+import tempfile
+import threading
+from pathlib import Path
+
+import yaml
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from dmsuite.rules5e import encounters as E
+from dmsuite.rules5e.sheet import Sheet
+from dmsuite.server.auth import current_user
+from dmsuite.server.config import REPO_ROOT, is_inside
+from dmsuite.server.routes.campaigns import require_role
+from dmsuite.storage.models import Campaign, Character, User
+
+GM = ("dm", "codm")
+SLUG = re.compile(r"[a-z0-9][a-z0-9\-]{0,63}")
+
+
+class Pick(BaseModel):
+    slug: str = Field(max_length=64)
+    count: int = Field(ge=1, le=100)
+
+
+class Encounter(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    monsters: list[Pick] = Field([], max_length=50)
+    party_levels: list[int] | None = Field(None, max_length=12)
+    links: list[str] = Field([], max_length=30)
+    notes: str = Field("", max_length=20000)
+
+
+def build(app) -> APIRouter:
+    r = APIRouter(prefix="/api/campaigns/{cid}/encounters")
+    db = app.state.db
+    write_lock = threading.Lock()
+
+    def folder(cid: int) -> Path:
+        with db.session() as s:
+            c = s.get(Campaign, cid)
+        if c is None:
+            raise HTTPException(404, "no such campaign")
+        return Path(c.folder)
+
+    def monster(cid: int, slug: str) -> dict | None:
+        app.state.packs.ensure(cid, folder(cid))
+        e = app.state.packs.index.get("monster", slug, campaign_id=cid) or app.state.compendium.get("monster", slug)
+        return e["data"] if e else None
+
+    def party(cid: int) -> list[int]:
+        with db.session() as s:
+            rows = s.scalars(select(Character).where(Character.campaign_id == cid)).all()
+        return [sum(c.level for c in Sheet.model_validate(ch.sheet).classes) for ch in rows]
+
+    def evaluate(cid: int, enc: Encounter) -> dict:
+        monsters, total = [], 0
+        for p in enc.monsters:
+            d = monster(cid, p.slug) or {}
+            xp = int(d.get("xp", 0) or 0)
+            total += xp * p.count
+            monsters.append({"slug": p.slug, "count": p.count, "name": d.get("name", p.slug),
+                             "cr": d.get("challenge_rating"), "xp": xp, "missing": not d})
+        levels = enc.party_levels if enc.party_levels is not None else party(cid)
+        b = E.budget(levels)
+        return {**enc.model_dump(), "monsters": monsters, "total_xp": total, "party_levels": levels, "budget": b,
+                "rating": E.rating(total, b) if levels else "no party"}
+
+    def path(cid: int, slug: str) -> Path:
+        if not SLUG.fullmatch(slug):
+            raise HTTPException(400, "encounter names in links are lowercase letters, digits and dashes")
+        return folder(cid) / "encounters" / f"{slug}.yaml"
+
+    def read(p: Path) -> Encounter:
+        try:
+            return Encounter.model_validate(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+        except FileNotFoundError:
+            raise HTTPException(404, "no such encounter")
+        except Exception as e:                      # a hand-edited file that doesn't parse
+            raise HTTPException(409, f"{p.name} can't be read: {str(e).splitlines()[0]}")
+
+    @r.get("")
+    def listing(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        d = folder(cid) / "encounters"
+        out = []
+        for p in sorted(d.glob("*.yaml")) if d.is_dir() else []:
+            if not SLUG.fullmatch(p.stem):
+                continue
+            try:
+                enc = read(p)
+                ev = evaluate(cid, enc)
+                out.append({"slug": p.stem, "name": enc.name, "total_xp": ev["total_xp"], "rating": ev["rating"]})
+            except HTTPException as e:
+                out.append({"slug": p.stem, "name": p.stem, "error": e.detail})
+        return out
+
+    @r.get("/{slug}")
+    def get_one(cid: int, slug: str, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        return {"slug": slug, **evaluate(cid, read(path(cid, slug)))}
+
+    @r.put("/{slug}")
+    def put(cid: int, slug: str, enc: Encounter, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        p = path(cid, slug)
+        if is_inside(p, REPO_ROOT):
+            raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
+        for m in enc.monsters:
+            if monster(cid, m.slug) is None:
+                raise HTTPException(422, f"unknown monster {m.slug!r}")
+        try:
+            E.budget(enc.party_levels or [])
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        p.parent.mkdir(exist_ok=True)
+        with write_lock:
+            fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{slug}.", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(yaml.safe_dump(enc.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True))
+            os.replace(tmp, p)
+        return {"ok": True}
+
+    @r.delete("/{slug}")
+    def remove(cid: int, slug: str, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        p = path(cid, slug)
+        if is_inside(p, REPO_ROOT):
+            raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
+        if not p.is_file():
+            raise HTTPException(404, "no such encounter")
+        p.unlink()
+        return {"ok": True}
+
+    return r

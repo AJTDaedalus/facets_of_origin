@@ -4,6 +4,7 @@
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
+  import Encounters from "../components/Encounters.svelte";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -19,7 +20,7 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
-  let tab = $state<"table" | "characters" | "codex" | "compendium">("table");
+  let tab = $state<"table" | "characters" | "codex" | "encounters" | "compendium">("table");
   let codexChanges = $state(0);
   let lastRoll = $state("");
   let myId = $state(0);
@@ -92,12 +93,15 @@
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
   <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
+  {#if isGm}<button class:ghost={tab !== "encounters"} onclick={() => (tab = "encounters")} data-testid="tab-encounters">Encounters</button>{/if}
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
   {#if lastRoll && tab !== "table"}<span class="muted" data-testid="last-roll">rolled: {lastRoll}</span>{/if}
   <span class="status" data-testid="status">{status}</span>
 </div>
 {#if tab === "compendium"}
   <Compendium campaign={id} roll={rollFrom} />
+{:else if tab === "encounters"}
+  <Encounters campaign={id} />
 {:else if tab === "codex"}
   <Codex campaign={id} {isGm} changes={codexChanges} />
 {:else if tab === "characters"}
