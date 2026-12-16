@@ -1,0 +1,125 @@
+"""Compendium routes: SRD search and entries for any logged-in user (campaign packs come with T1.3)."""
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from dmsuite.compendium.index import LICENCE_TEXT
+from dmsuite.server.auth import current_user
+from dmsuite.storage.models import User
+
+
+def build(app) -> APIRouter:
+    r = APIRouter(prefix="/api/compendium")
+
+    def comp():
+        return app.state.compendium
+
+    @r.get("")
+    def search(q: str = Query("", max_length=200), kind: str | None = None, limit: int = 50,
+               cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
+               level: int | None = None, school: str | None = None, cls: str | None = Query(None, alias="class"),
+               rarity: str | None = None, category: str | None = None, user: User = Depends(current_user)):
+        return comp().search(q, kind=kind, limit=limit, cr_min=cr_min, cr_max=cr_max, type=type, level=level,
+                             school=school, cls=cls, rarity=rarity, category=category)
+
+    @r.get("/licence")
+    def licence(user: User = Depends(current_user)):
+        return {"text": LICENCE_TEXT}
+
+    @r.get("/{kind}/{slug}")
+    def entry(kind: str, slug: str, user: User = Depends(current_user)):
+        e = comp().get(kind, slug)
+        if e is None:
+            raise HTTPException(404, "no such entry")
+        return e
+
+    return r
+
+
+def build_campaign(app) -> APIRouter:
+    """Campaign-scoped compendium: the SRD plus that campaign's private packs (TASKS T1.3)."""
+    from pathlib import Path
+
+    from fastapi import Path as PathParam
+    from pydantic import BaseModel
+
+    from dmsuite.compendium.packs import KINDS, PACK_NAME, SLUG, PackStore, search_merged, write_entry
+    from dmsuite.server.config import REPO_ROOT, is_inside
+    from dmsuite.server.routes.campaigns import ANY, require_role
+    from dmsuite.storage.models import Campaign
+
+    r = APIRouter(prefix="/api/campaigns/{cid}")
+    store = PackStore()
+    app.state.packs = store
+
+    def folder_of(cid: int) -> Path:
+        with app.state.db.session() as s:
+            c = s.get(Campaign, cid)
+        if c is None:
+            raise HTTPException(404, "no such campaign")
+        return Path(c.folder)
+
+    def ready(cid: int) -> Path:
+        folder = folder_of(cid)
+        store.ensure(cid, folder)
+        return folder
+
+    @r.get("/compendium")
+    def search(cid: int, q: str = Query("", max_length=200), kind: str | None = None, limit: int = 50,
+               cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
+               level: int | None = None, school: str | None = None, cls: str | None = Query(None, alias="class"),
+               rarity: str | None = None, category: str | None = None, user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+        ready(cid)
+        return search_merged(app.state.compendium, store, cid, q, limit=limit, kind=kind, cr_min=cr_min,
+                             cr_max=cr_max, type=type, level=level, school=school, cls=cls, rarity=rarity,
+                             category=category)
+
+    @r.get("/compendium/{kind}/{slug}")
+    def entry(cid: int, kind: str, slug: str, user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+        ready(cid)
+        e = store.index.get(kind, slug, campaign_id=cid) or app.state.compendium.get(kind, slug)
+        if e is None:
+            raise HTTPException(404, "no such entry")
+        return e
+
+    @r.get("/packs")
+    def packs(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, ("dm", "codm"))
+        ready(cid)
+        return store.status.get(cid, [])
+
+    class EntryBody(BaseModel):
+        name: str
+        data: dict
+
+    def editable(cid: int, user: User, pack: str, kind: str, slug: str) -> Path:
+        require_role(app, user, cid, ("dm", "codm"))
+        if not PACK_NAME.match(pack):
+            raise HTTPException(400, "pack names are lowercase letters, digits, dashes and underscores")
+        if kind not in KINDS:
+            raise HTTPException(400, f"unknown kind {kind!r}")
+        if not SLUG.match(slug):
+            raise HTTPException(400, "slugs are lowercase letters, digits and dashes")
+        folder = folder_of(cid)
+        if is_inside(folder, REPO_ROOT):
+            raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
+        return folder
+
+    @r.put("/packs/{pack}/entries/{kind}/{slug}")
+    def put_entry(cid: int, pack: str, kind: str, slug: str, body: EntryBody, user: User = Depends(current_user)):
+        folder = editable(cid, user, pack, kind, slug)
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "an entry needs a name")
+        write_entry(folder, pack, {"kind": kind, "slug": slug, "name": name, "data": body.data}, kind, slug)
+        store.ensure(cid, folder)
+        return {"ok": True}
+
+    @r.delete("/packs/{pack}/entries/{kind}/{slug}")
+    def delete_entry(cid: int, pack: str, kind: str, slug: str, user: User = Depends(current_user)):
+        folder = editable(cid, user, pack, kind, slug)
+        write_entry(folder, pack, None, kind, slug)
+        store.ensure(cid, folder)
+        return {"ok": True}
+
+    return r

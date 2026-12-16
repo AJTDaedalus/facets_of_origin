@@ -47,11 +47,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _mount_routes(app: FastAPI) -> None:
-    from dmsuite.server.routes import auth, campaigns
+    from dmsuite.compendium.index import Compendium
+    from dmsuite.server.routes import auth, campaigns, compendium
+    app.state.compendium = _srd_compendium()
     app.include_router(auth.build(app))
     app.include_router(campaigns.build(app))
+    app.include_router(compendium.build(app))
+    app.include_router(compendium.build_campaign(app))
     from dmsuite.server import ws
     ws.mount(app)
+
+
+_SRD = None
+
+
+def _srd_compendium():
+    """Built once per process: the SRD part is the same for every app instance."""
+    global _SRD
+    if _SRD is None:
+        from dmsuite.compendium.index import Compendium
+        _SRD = Compendium.from_srd()
+    return _SRD
 
 
 def _mount_static(app: FastAPI, settings: Settings) -> None:

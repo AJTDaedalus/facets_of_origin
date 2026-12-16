@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
+  import Compendium from "../components/Compendium.svelte";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -16,6 +17,7 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
+  let tab = $state<"table" | "compendium">("table");
   let inviteUrl = $state("");
 
   const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
@@ -62,6 +64,13 @@
 
   async function quick(x: string) { expr = x; await sendRoll(); }
 
+  // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
+  async function rollFrom(e: string, l: string) {
+    error = "";
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret }); tab = "table"; }
+    catch (err) { error = String(err); }
+  }
+
   async function makeInvite() {
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
     inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
@@ -70,10 +79,17 @@
   const who = (e: TableEvent) => (e.actor ? names.get(e.actor) ?? `user ${e.actor}` : "server");
 </script>
 
-<div class="layout">
+<div class="row tabs">
+  <h2>{title}</h2><span class="muted">{role}</span>
+  <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
+  <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
+  <span class="status" data-testid="status">{status}</span>
+</div>
+{#if tab === "compendium"}
+  <Compendium campaign={id} roll={rollFrom} />
+{/if}
+<div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">
-    <div class="row"><h2>{title}</h2><span class="muted">{role}</span>
-      <span class="status" data-testid="status">{status}</span></div>
     <div class="panel log" data-testid="log">
       {#each events as e (e.seq)}
         <div class="line" class:private={e.audience !== "all"} data-testid="log-line">
@@ -140,4 +156,6 @@
   .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
   .grow { flex: 1; min-width: 10rem; }
   .status { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
+  .tabs { margin-bottom: 0.75rem; }
+  .hidden { display: none; }
 </style>

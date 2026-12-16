@@ -45,3 +45,20 @@
   pytest tests, and the browser flow on three consecutive runs. The whole repo suite (2716 tests) passed
   before the review fixes. The fixes touch only `software/dmsuite`, and the shared canon guard is
   unchanged since that run.
+
+## 2026-12-15 — Phase 1, compendium slice (T1.1–T1.4), branch feat/dmsuite-p1-compendium
+
+- T1.1: SRD 5.1 (2014) JSON from `5e-bits/5e-srd-api`, pinned to commit `ed73ede`, in
+  `software/dmsuite/compendium/srd51/`. The structure is MIT; the content is used under CC BY 4.0, with
+  the attribution in `SOURCE.md` and shown in the app. A test checks every file's SHA-256.
+- T1.2: an in-memory FTS5 index, built once per process (under a second). Search ranks exact names first,
+  then kinds by how often a DM looks them up. Filters cover CR, type, spell level, school, class, rarity
+  and category.
+- T1.3: private packs (`packs/*.yaml`) are indexed per campaign in an overlay, reload on change, and
+  report errors without failing. GMs can write entries back. Campaign folders inside the repo are
+  read-only.
+- T1.4: the Compendium tab, with stat blocks, spell cards and item cards. Their roll buttons send rolls
+  to the table.
+- Verified by `python -m dmsuite check`: svelte-check clean, the build, 178 pytest tests, and the browser
+  flow. The flow now has the DM search for a goblin, open its stat block, and roll its scimitar attack,
+  which the players then see.

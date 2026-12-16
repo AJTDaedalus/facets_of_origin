@@ -27,3 +27,26 @@ entry says what was run and seen.
 All twelve Phase 0 tasks are done. `python -m dmsuite check` passes: svelte-check (0 errors, 0 warnings),
 the frontend build, 137 pytest tests (including property tests for the event projection, resync and dice
 bounds), and the browser flow, which passed on four consecutive runs.
+
+# TASKS: DM suite, Phase 1 (prepare)
+
+From `docs/DESIGN_dm_suite.md` §4. Phase 1 lands as four PRs, each reviewed and merged on its own:
+compendium (T1.1–T1.4), characters (T1.5–T1.8), codex (T1.9–T1.12), and the encounter builder with the
+phase exit (T1.13–T1.14).
+
+| # | Task | Done when |
+|---|---|---|
+| T1.1 | SRD 5.1 data, pinned | A fetch tool downloads the 24 SRD 5.1 (2014) JSON files from `5e-bits/5e-srd-api` at a pinned commit into `software/dmsuite/compendium/srd51/`, recording each file's SHA-256 in `SOURCE.md` with the CC BY 4.0 attribution. A test checks every file against its recorded hash |
+| T1.2 | Compendium index and search | Entries load into a `compendium_entry` table with SQLite FTS5. `GET /api/compendium` searches with kind and field filters (monster CR and type, spell level, school and class, item category and rarity). `GET /api/compendium/{kind}/{slug}` returns one entry. Tests cover search ranking, filters, unknown slugs, and a pack entry shadowing an SRD one |
+| T1.3 | Private packs | `packs/*.yaml` in a campaign folder add entries for that campaign only, in the same shape as SRD entries, with schema validation and clear errors. A homebrew editor route writes them back. Tests show a pack entry is invisible to other campaigns |
+| T1.4 | Stat blocks and spell cards in the browser | Compendium search page, a monster stat block, a spell card and an item card, all rendered from the JSON with no `{@html}`. Roll buttons on attacks and damage send rolls to the table. The browser flow searches for a goblin, opens its stat block and rolls its scimitar attack |
+| T1.5 | rules5e core | Ability modifiers, proficiency by level, skills and saves, AC from armour and shields, attack and damage bonuses, spell save DC and attack bonus, single-class and multiclass slot tables, hit dice, rests, conditions and exhaustion effects. Property tests where inputs vary |
+| T1.6 | Character schema and API | A versioned 2014 sheet schema; create, edit, delete; the player owns their sheet, GMs see all; derived numbers are computed by the server, never trusted from the client |
+| T1.7 | Character sheet in the browser | Every derived number shown, roll buttons for checks, saves, attacks and spells; HP, temp HP, death saves, slots, hit dice, resources, inventory and currency |
+| T1.8 | Level-up helper | SRD classes and private-pack subclasses: HP, features, slots and proficiency at each level |
+| T1.9 | Codex index over the setting book | Reads the book's Markdown in place (D-S12): front matter, headings as entries (`path#anchor`), `[[links]]`, backlinks, FTS search, and change detection that reports broken links |
+| T1.10 | Secrets and reveals | `:::secret` blocks; reveal per entry and per block, stored as live state; the server projects entries per viewer, so players never receive unrevealed text |
+| T1.11 | Codex in the browser | Entry view with backlinks, search, the DM's reveal controls, and the player view |
+| T1.12 | Quests, handouts, calendar | Quests and clues by front matter status; image handouts revealed to the table; a campaign calendar and a timeline of dated entries |
+| T1.13 | Encounter builder | Pick monsters, see XP against party size and level, save the encounter into the pack folder for a session plan |
+| T1.14 | Phase 1 exit in the browser flow | The demo campaign's DM writes an NPC, a place and an encounter that link, reveals part of the NPC, and a player sees only that part |
