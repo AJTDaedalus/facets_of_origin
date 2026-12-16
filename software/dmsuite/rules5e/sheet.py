@@ -1,0 +1,226 @@
+"""The 2014 character sheet (TASKS T1.6): what the player decides (`Sheet`) and what the server derives
+from it (`derive`). Derived numbers are never taken from the client (DESIGN D-S7).
+
+Classes, races, armour and weapons are checked against the SRD and the campaign's private packs. A pack
+class gives its `hit_die` and, if it casts, `spellcasting_type` (full, half, third or pact) and
+`spellcasting_ability`.
+"""
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from dmsuite.rules5e import core as R
+
+ProfLevel = Literal["none", "half", "proficient", "expertise"]
+
+
+class ClassLevel(BaseModel):
+    cls: str = Field(min_length=1, max_length=64)
+    level: int = Field(ge=1, le=20)
+    subclass: str | None = Field(None, max_length=64)
+
+
+class Weapon(BaseModel):
+    slug: str = Field(max_length=64)
+    proficient: bool = True
+    magic: int = Field(0, ge=-3, le=5)
+
+
+class HP(BaseModel):
+    current: int | None = None
+    temp: int = Field(0, ge=0, le=999)
+
+
+class DeathSaves(BaseModel):
+    success: int = Field(0, ge=0, le=3)
+    failure: int = Field(0, ge=0, le=3)
+
+
+class Resource(BaseModel):
+    name: str = Field(max_length=60)
+    max: int = Field(ge=0, le=99)
+    used: int = Field(0, ge=0, le=99)
+    reset: Literal["short", "long", "none"] = "long"
+
+
+class Item(BaseModel):
+    name: str = Field(max_length=100)
+    qty: int = Field(1, ge=0, le=9999)
+    weight: float = Field(0, ge=0, le=10000)
+    notes: str = Field("", max_length=500)
+
+
+class Spell(BaseModel):
+    slug: str = Field(max_length=64)
+    prepared: bool = False
+
+
+class Sheet(BaseModel):
+    model_config = {"extra": "ignore"}           # a client can't smuggle in "derived" or anything else
+
+    schema_version: Literal[1] = 1
+    name: str = Field(min_length=1, max_length=80)
+    race: str = Field(max_length=64)
+    background: str = Field("", max_length=80)
+    alignment: str = Field("", max_length=40)
+    classes: list[ClassLevel] = Field(min_length=1, max_length=6)
+    abilities: dict[str, int]
+    saves: list[Literal["str", "dex", "con", "int", "wis", "cha"]] = []
+    skills: dict[str, ProfLevel] = {}
+    armor: str | None = None
+    shield: bool = False
+    ac_bonus: int = Field(0, ge=-5, le=10)
+    hp_max_bonus: int = Field(0, ge=-50, le=200)
+    weapons: list[Weapon] = Field([], max_length=20)
+    hp: HP = HP()
+    hit_dice_used: dict[str, int] = {}
+    death_saves: DeathSaves = DeathSaves()
+    conditions: list[str] = []
+    exhaustion: int = Field(0, ge=0, le=6)
+    slots_used: list[int] = Field([], max_length=9)
+    pact_used: int = Field(0, ge=0, le=4)
+    resources: list[Resource] = Field([], max_length=30)
+    inventory: list[Item] = Field([], max_length=200)
+    currency: dict[Literal["cp", "sp", "ep", "gp", "pp"], int] = {}
+    spells: list[Spell] = Field([], max_length=300)
+    notes: str = Field("", max_length=20000)
+
+    @field_validator("abilities")
+    @classmethod
+    def _abilities(cls, v):
+        if set(v) != set(R.ABILITIES) or not all(1 <= x <= 30 for x in v.values()):
+            raise ValueError("abilities need str, dex, con, int, wis and cha, each 1 to 30")
+        return v
+
+    @field_validator("skills")
+    @classmethod
+    def _skills(cls, v):
+        unknown = set(v) - set(R.SKILLS)
+        if unknown:
+            raise ValueError(f"unknown skills: {', '.join(sorted(unknown))}")
+        return v
+
+    @field_validator("conditions")
+    @classmethod
+    def _conditions(cls, v):
+        unknown = set(v) - set(R.CONDITIONS)
+        if unknown:
+            raise ValueError(f"unknown conditions: {', '.join(sorted(unknown))}")
+        return sorted(set(v))
+
+    @model_validator(mode="after")
+    def _total_level(self):
+        if sum(c.level for c in self.classes) > 20:
+            raise ValueError("total character level can't pass 20")
+        if len({c.cls for c in self.classes}) != len(self.classes):
+            raise ValueError("list each class once")
+        return self
+
+
+class Lookup:
+    """Finds classes, races and equipment in the SRD first, then the campaign's packs."""
+
+    def __init__(self, srd, packs=None, campaign_id: int | None = None):
+        self.srd, self.packs, self.cid = srd, packs, campaign_id
+
+    def get(self, kind: str, slug: str) -> dict | None:
+        if self.packs is not None:
+            e = self.packs.index.get(kind, slug, campaign_id=self.cid)
+            if e:
+                return e["data"]
+        e = self.srd.get(kind, slug)
+        return e["data"] if e else None
+
+
+class SheetError(ValueError):
+    pass
+
+
+def _caster_type(cls: str, data: dict) -> str | None:
+    if cls in R.FULL_CASTERS:
+        return "full"
+    if cls in R.HALF_CASTERS:
+        return "half"
+    if cls == "warlock":
+        return "pact"
+    return data.get("spellcasting_type")
+
+
+def check_references(sheet: Sheet, look: Lookup) -> None:
+    for c in sheet.classes:
+        if look.get("class", c.cls) is None:
+            raise SheetError(f"unknown class {c.cls!r}")
+    if look.get("race", sheet.race) is None and look.get("subrace", sheet.race) is None:
+        raise SheetError(f"unknown race {sheet.race!r}")
+    if sheet.armor:
+        a = look.get("equipment", sheet.armor)
+        if not a or not a.get("armor_class") or a.get("armor_category") == "Shield":
+            raise SheetError(f"{sheet.armor!r} isn't body armour")
+    for w in sheet.weapons:
+        d = look.get("equipment", w.slug)
+        if not d or "damage" not in d:
+            raise SheetError(f"{w.slug!r} isn't a weapon")
+
+
+def derive(sheet: Sheet, look: Lookup) -> dict:
+    ab = sheet.abilities
+    classes = {c.cls: c.level for c in sheet.classes}
+    level = sum(classes.values())
+    pb = R.proficiency_bonus(level)
+    info = {c: look.get("class", c) or {} for c in classes}
+    bard_jack = classes.get("bard", 0) >= 2
+    saves = {a: R.check_bonus(ab[a], "proficient" if a in sheet.saves else "none", pb) for a in R.ABILITIES}
+    skills = {}
+    for skill, abil in R.SKILLS.items():
+        prof = sheet.skills.get(skill, "none")
+        if prof == "none" and bard_jack:
+            prof = "half"
+        skills[skill] = R.check_bonus(ab[abil], prof, pb)
+    unarmored = "barbarian" if "barbarian" in classes else "monk" if "monk" in classes else None
+    ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus)
+    attacks = []
+    for w in sheet.weapons:
+        a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic)
+        attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug})
+    casting, third = {}, set()
+    for c in classes:
+        ctype = _caster_type(c, info[c])
+        ability = R.SPELL_ABILITY.get(c) or (info[c].get("spellcasting_ability") if ctype else None)
+        if ctype == "third":
+            third.add(c)
+        if ability:
+            casting[c] = {"ability": ability, **R.spell_stats(ab[ability], pb)}
+    slots = R.spell_slots({c: l for c, l in classes.items() if c != "warlock"}, third_casters=third)
+    pact = R.pact_slots(classes["warlock"]) if "warlock" in classes else (0, 0)
+    first = sheet.classes[0].cls
+    hit_dice, hp_total, cm = {}, 0, R.ability_mod(ab["con"])
+    for c, lvl in classes.items():
+        die = int(info[c].get("hit_die") or 8)
+        hit_dice[f"d{die}"] = hit_dice.get(f"d{die}", 0) + lvl
+        for i in range(lvl):
+            hp_total += max(1, (die if (c == first and i == 0) else die // 2 + 1) + cm)
+    effects = R.condition_effects(sheet.conditions, sheet.exhaustion)
+    max_hp = max(1, hp_total + sheet.hp_max_bonus)
+    if effects["hp_max_halved"]:
+        max_hp = max(1, max_hp // 2)
+    race = look.get("race", sheet.race) or look.get("subrace", sheet.race) or {}
+    speed = int(race.get("speed", 30))
+    speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
+    return {
+        "level": level, "pb": pb, "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
+        "skills": skills, "passive_perception": 10 + skills["perception"], "initiative": R.ability_mod(ab["dex"]),
+        "ac": ac, "attacks": attacks, "spellcasting": casting, "slots": slots,
+        "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
+        "speed": speed, "effects": effects,
+        "class_line": " / ".join(f"{(info[c].get('name') or c.title())} {l}" for c, l in classes.items()),
+    }
+
+
+def settle(sheet: Sheet, derived: dict, new: bool) -> Sheet:
+    """Keep the stored numbers inside what the derived values allow."""
+    hp = sheet.hp.current
+    hp = derived["max_hp"] if (new or hp is None) else max(0, min(hp, derived["max_hp"]))
+    used = {d: max(0, min(n, derived["hit_dice_max"].get(d, 0))) for d, n in sheet.hit_dice_used.items()}
+    slots = [max(0, min(u, m)) for u, m in zip(sheet.slots_used, derived["slots"])]
+    return sheet.model_copy(update={"hp": HP(current=hp, temp=sheet.hp.temp), "hit_dice_used": used,
+                                    "slots_used": slots, "pact_used": min(sheet.pact_used, derived["pact"]["slots"])})
