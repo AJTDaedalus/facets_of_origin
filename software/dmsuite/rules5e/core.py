@@ -57,12 +57,14 @@ def _equipment(slug: str) -> dict:
     raise ValueError(f"no such equipment: {slug}")
 
 
-def armor_class(scores: dict, armor: str | None = None, shield: bool = False, unarmored: str | None = None,
-                bonus: int = 0) -> int:
-    """Worn armour sets the base; without it, the best of 10 + Dex and any class's unarmoured defence."""
+def armor_class(scores: dict, armor: str | None = None, shield: bool = False, unarmored=None,
+                bonus: int = 0, armor_data: dict | None = None) -> int:
+    """Worn armour sets the base; without it, the best of 10 + Dex and each class's unarmoured defence.
+    `unarmored` is a class name or a list of them; `armor_data` supplies a pack armour's data."""
     dex = ability_mod(scores["dex"])
+    kinds = [unarmored] if isinstance(unarmored, str) else list(unarmored or [])
     if armor:
-        a = _equipment(armor)
+        a = armor_data or _equipment(armor)
         ac = a.get("armor_class")
         if not ac or a.get("armor_category") == "Shield":
             raise ValueError(f"{armor} isn't body armour")
@@ -70,19 +72,20 @@ def armor_class(scores: dict, armor: str | None = None, shield: bool = False, un
                              dex if ac.get("dex_bonus") else 0)
     else:
         options = [10 + dex]
-        if unarmored == "barbarian":
+        if "barbarian" in kinds:
             options.append(10 + dex + ability_mod(scores["con"]))
-        elif unarmored == "monk" and not shield:
+        if "monk" in kinds and not shield:
             options.append(10 + dex + ability_mod(scores["wis"]))
         base = max(options)
     return base + (2 if shield else 0) + bonus
 
 
-def weapon_attack(scores: dict, weapon: str, pb: int, proficient: bool, magic: int = 0) -> dict:
-    w = _equipment(weapon)
+def weapon_attack(scores: dict, weapon: str, pb: int, proficient: bool, magic: int = 0,
+                  data: dict | None = None) -> dict:
+    w = data or _equipment(weapon)
     if "damage" not in w:
         raise ValueError(f"{weapon} isn't a weapon")
-    props = {p["index"] for p in w.get("properties", [])}
+    props = {(p.get("index") if isinstance(p, dict) else str(p)) for p in w.get("properties", [])}
     ranged = w.get("weapon_range") == "Ranged"
     if "finesse" in props:
         ability = "str" if ability_mod(scores["str"]) >= ability_mod(scores["dex"]) else "dex"
@@ -93,7 +96,7 @@ def weapon_attack(scores: dict, weapon: str, pb: int, proficient: bool, magic: i
     dice = w["damage"]["damage_dice"]
     return {"to_hit": m + (pb if proficient else 0) + magic,
             "damage": dice + (f"+{dmg}" if dmg > 0 else f"{dmg}" if dmg < 0 else ""),
-            "damage_type": w["damage"]["damage_type"]["index"], "ability": ability}
+            "damage_type": (w["damage"].get("damage_type") or {}).get("index", ""), "ability": ability}
 
 
 def spell_stats(score: int, pb: int) -> dict:
@@ -116,20 +119,29 @@ def _trim(slots: list[int]) -> list[int]:
     return slots
 
 
-def spell_slots(classes: dict[str, int], third_casters: set[str] = frozenset()) -> list[int]:
+def spell_slots(classes: dict[str, int], third_casters=frozenset(), full_casters=frozenset(),
+                half_casters=frozenset()) -> list[int]:
     """Slots per spell level. One spellcasting class uses its own table; several use the multiclass rule
-    (full levels, half of paladin and ranger, a third of `third_casters`). Warlocks use pact magic."""
-    casters = {c: l for c, l in classes.items() if c in FULL_CASTERS | HALF_CASTERS | set(third_casters)}
+    (full levels, half of paladin and ranger levels, a third of third-caster levels). Pack classes join
+    through `full_casters`, `half_casters` and `third_casters`. Warlocks use pact magic."""
+    full = FULL_CASTERS | set(full_casters)
+    half = HALF_CASTERS | set(half_casters)
+    third = set(third_casters)
+    casters = {c: l for c, l in classes.items() if c in full | half | third}
     if not casters:
         return []
     if len(casters) == 1:
         (cls, level), = casters.items()
-        if cls in third_casters:
-            return _trim(_slot_table("wizard").get(level // 3, [0])) if level >= 3 else []
-        return _trim(_slot_table(cls).get(level, [0]))
-    caster_level = sum(l for c, l in casters.items() if c in FULL_CASTERS) \
-        + sum(l // 2 for c, l in casters.items() if c in HALF_CASTERS) \
-        + sum(l // 3 for c, l in casters.items() if c in third_casters)
+        if cls in third:                 # the third-caster table is the full table at ceil(level / 3)
+            return _trim(_slot_table("wizard").get(-(-level // 3), [0])) if level >= 3 else []
+        own = _slot_table(cls)
+        if own:
+            return _trim(own.get(level, [0]))
+        table = _slot_table("wizard" if cls in full else "paladin")
+        return _trim(table.get(level, [0]))
+    caster_level = sum(l for c, l in casters.items() if c in full) \
+        + sum(l // 2 for c, l in casters.items() if c in half) \
+        + sum(l // 3 for c, l in casters.items() if c in third)
     return _trim(_slot_table("wizard").get(caster_level, [0])) if caster_level else []
 
 

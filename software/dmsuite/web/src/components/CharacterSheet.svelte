@@ -2,7 +2,7 @@
   import { api } from "../lib/api";
   import { signed, type Roller } from "../lib/fmt";
 
-  let { campaign, id, roll }: { campaign: number; id: number; roll: Roller } = $props();
+  let { campaign, id, roll, onChanged }: { campaign: number; id: number; roll: Roller; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
   const CONDS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
@@ -10,19 +10,30 @@
   let error = $state("");
   let newItem = $state("");
 
-  async function load() { c = await api("GET", `/api/campaigns/${campaign}/characters/${id}`); }
-  $effect(() => { id; load(); });
+  async function load(forId: number) {
+    const got = await api("GET", `/api/campaigns/${campaign}/characters/${forId}`);
+    if (forId === id) c = got;                     // ignore a late answer for a character no longer shown
+  }
+  // Switching characters clears the sheet first, so no edit can be made against the old one (review H10).
+  $effect(() => { const forId = id; c = null; preview = null; load(forId); });
 
-  async function save(change: (sheet: any) => void) {
-    error = "";
-    const sheet = structuredClone($state.snapshot(c.sheet));
-    change(sheet);
-    try {
-      c = await api("PUT", `/api/campaigns/${campaign}/characters/${id}`, { version: c.version, sheet });
-    } catch (err) {
-      error = (err as Error).message;
-      await load();
-    }
+  // Edits run one after another, each on the sheet the last one returned (review H11).
+  let queue: Promise<void> = Promise.resolve();
+  function save(change: (sheet: any) => void) {
+    const forId = id;
+    queue = queue.then(async () => {
+      if (!c || forId !== id) return;
+      error = "";
+      const sheet = structuredClone($state.snapshot(c.sheet));
+      change(sheet);
+      try {
+        c = await api("PUT", `/api/campaigns/${campaign}/characters/${forId}`, { version: c.version, sheet });
+      } catch (err) {
+        error = (err as Error).message;
+        await load(forId);
+      }
+    });
+    return queue;
   }
 
   const d = $derived(c?.derived);
@@ -42,7 +53,8 @@
   }
   async function previewLevel() {
     error = "";
-    try { preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}`); }
+    const sub = subclass ? `&subclass=${encodeURIComponent(subclass)}` : "";
+    try { preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`); }
     catch (err) { preview = null; error = (err as Error).message; }
   }
   async function applyLevel() {
@@ -51,6 +63,8 @@
       c = await api("POST", `/api/campaigns/${campaign}/characters/${id}/level-up`,
                     { cls: lvlClass, version: c.version, subclass: subclass || null });
       preview = null;
+      subclass = "";
+      onChanged?.();
     } catch (err) { error = (err as Error).message; }
   }
 </script>
@@ -121,6 +135,10 @@
             {/each}
           </div>
         {/if}
+        {#if d.pact.slots}
+          <div class="slots"><label>Pact (L{d.pact.level}): <input type="number" min="0" max={d.pact.slots} value={s.pact_used}
+            onchange={(e) => save((sh) => (sh.pact_used = Number((e.target as HTMLInputElement).value)))} /> / {d.pact.slots} used</label></div>
+        {/if}
         <h4>Hit dice</h4>
         {#each Object.entries(d.hit_dice_max) as [die, max]}
           <div class="line"><span>{die}: {(max as number) - (s.hit_dice_used[die] ?? 0)} of {max}</span>
@@ -169,7 +187,7 @@
         <button class="small" onclick={startLevel} data-testid="lvl-start">Level up…</button>
       {:else}
         <div class="row">
-          <select bind:value={lvlClass} onchange={previewLevel} data-testid="lvl-class">
+          <select bind:value={lvlClass} onchange={() => { subclass = ""; previewLevel(); }} data-testid="lvl-class">
             {#each classOptions as o}<option value={o.slug}>{o.name}</option>{/each}
           </select>
           <span>→ level {preview.new_level}, +{preview.hp_gain} HP{preview.pb_change ? `, proficiency +${preview.pb_change}` : ""}
@@ -177,7 +195,7 @@
         </div>
         {#if preview.features.length}<p class="muted">New: {preview.features.map((f: any) => f.name).join(", ")}</p>{/if}
         {#if preview.needs_subclass}
-          <select bind:value={subclass} data-testid="lvl-subclass"><option value="">choose a subclass</option>
+          <select bind:value={subclass} onchange={previewLevel} data-testid="lvl-subclass"><option value="">choose a subclass</option>
             {#each preview.subclass_options as o}<option value={o.slug}>{o.name}</option>{/each}</select>
         {/if}
         <div class="row">

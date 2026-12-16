@@ -28,7 +28,7 @@
     {#if creating}
       <NewCharacter {campaign} onCreated={(id) => { creating = false; open = id; load(); }} />
     {:else if open}
-      <CharacterSheet {campaign} id={open} {roll} />
+      <CharacterSheet {campaign} id={open} {roll} onChanged={load} />
     {:else}
       <p class="muted">Pick a character, or make a new one.</p>
     {/if}

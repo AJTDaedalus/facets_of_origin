@@ -73,7 +73,7 @@ class Sheet(BaseModel):
     hp_max_bonus: int = Field(0, ge=-50, le=200)
     weapons: list[Weapon] = Field([], max_length=20)
     hp: HP = HP()
-    hit_dice_used: dict[str, int] = {}
+    hit_dice_used: dict[Literal["d4", "d6", "d8", "d10", "d12"], int] = {}
     death_saves: DeathSaves = DeathSaves()
     conditions: list[str] = []
     exhaustion: int = Field(0, ge=0, le=6)
@@ -82,6 +82,13 @@ class Sheet(BaseModel):
     resources: list[Resource] = Field([], max_length=30)
     inventory: list[Item] = Field([], max_length=200)
     currency: dict[Literal["cp", "sp", "ep", "gp", "pp"], int] = {}
+
+    @field_validator("hit_dice_used", "currency")
+    @classmethod
+    def _bounded(cls, v):
+        if any(not 0 <= n <= 10**9 for n in v.values()):
+            raise ValueError("values must be between 0 and 1,000,000,000")
+        return v
     spells: list[Spell] = Field([], max_length=300)
     notes: str = Field("", max_length=20000)
 
@@ -118,14 +125,15 @@ class Sheet(BaseModel):
 
 
 class Lookup:
-    """Finds classes, races and equipment in the SRD first, then the campaign's packs."""
+    """Finds classes, races, subclasses and equipment in the campaign's packs first, then the SRD. Sheets
+    only see what the whole table can: the SRD and packs marked `audience: all` (review H1)."""
 
     def __init__(self, srd, packs=None, campaign_id: int | None = None):
         self.srd, self.packs, self.cid = srd, packs, campaign_id
 
     def get(self, kind: str, slug: str) -> dict | None:
         if self.packs is not None:
-            e = self.packs.index.get(kind, slug, campaign_id=self.cid)
+            e = self.packs.index.get(kind, slug, campaign_id=self.cid, gm=False)
             if e:
                 return e["data"]
         e = self.srd.get(kind, slug)
@@ -146,10 +154,20 @@ def _caster_type(cls: str, data: dict) -> str | None:
     return data.get("spellcasting_type")
 
 
+def subclass_belongs(look: Lookup, cls: str, subclass: str) -> bool:
+    data = look.get("subclass", subclass)
+    if not data:
+        return False
+    owner = data.get("class")
+    return (owner.get("index") if isinstance(owner, dict) else owner) == cls
+
+
 def check_references(sheet: Sheet, look: Lookup) -> None:
     for c in sheet.classes:
         if look.get("class", c.cls) is None:
             raise SheetError(f"unknown class {c.cls!r}")
+        if c.subclass and not subclass_belongs(look, c.cls, c.subclass):
+            raise SheetError(f"{c.subclass!r} isn't a {c.cls} subclass")
     if look.get("race", sheet.race) is None and look.get("subrace", sheet.race) is None:
         raise SheetError(f"unknown race {sheet.race!r}")
     if sheet.armor:
@@ -169,29 +187,34 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     pb = R.proficiency_bonus(level)
     info = {c: look.get("class", c) or {} for c in classes}
     bard_jack = classes.get("bard", 0) >= 2
+    plain = "half" if bard_jack else "none"            # Jack of All Trades: checks without proficiency
     saves = {a: R.check_bonus(ab[a], "proficient" if a in sheet.saves else "none", pb) for a in R.ABILITIES}
+    checks = {a: R.check_bonus(ab[a], plain, pb) for a in R.ABILITIES}
     skills = {}
     for skill, abil in R.SKILLS.items():
         prof = sheet.skills.get(skill, "none")
         if prof == "none" and bard_jack:
             prof = "half"
         skills[skill] = R.check_bonus(ab[abil], prof, pb)
-    unarmored = "barbarian" if "barbarian" in classes else "monk" if "monk" in classes else None
-    ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus)
+    unarmored = [c for c in ("barbarian", "monk") if c in classes]
+    ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus,
+                       armor_data=look.get("equipment", sheet.armor) if sheet.armor else None)
     attacks = []
     for w in sheet.weapons:
-        a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic)
+        a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
         attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug})
-    casting, third = {}, set()
+    casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set()}
     for c in classes:
         ctype = _caster_type(c, info[c])
+        if ctype in kinds:
+            kinds[ctype].add(c)
         ability = R.SPELL_ABILITY.get(c) or (info[c].get("spellcasting_ability") if ctype else None)
-        if ctype == "third":
-            third.add(c)
-        if ability:
+        if ability in R.ABILITIES:
             casting[c] = {"ability": ability, **R.spell_stats(ab[ability], pb)}
-    slots = R.spell_slots({c: l for c, l in classes.items() if c != "warlock"}, third_casters=third)
-    pact = R.pact_slots(classes["warlock"]) if "warlock" in classes else (0, 0)
+    slots = R.spell_slots({c: l for c, l in classes.items() if c not in kinds["pact"]},
+                          third_casters=kinds["third"], full_casters=kinds["full"], half_casters=kinds["half"])
+    pact_class = next(iter(kinds["pact"]), None)
+    pact = R.pact_slots(min(classes[pact_class], 20)) if pact_class else (0, 0)
     first = sheet.classes[0].cls
     hit_dice, hp_total, cm = {}, 0, R.ability_mod(ab["con"])
     for c, lvl in classes.items():
@@ -203,12 +226,19 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     max_hp = max(1, hp_total + sheet.hp_max_bonus)
     if effects["hp_max_halved"]:
         max_hp = max(1, max_hp // 2)
-    race = look.get("race", sheet.race) or look.get("subrace", sheet.race) or {}
-    speed = int(race.get("speed", 30))
+    race = look.get("race", sheet.race) or {}
+    if not race:                                       # a subrace takes its speed from its race
+        sub = look.get("subrace", sheet.race) or {}
+        parent = sub.get("race")
+        race = {**(look.get("race", parent.get("index") if isinstance(parent, dict) else parent) or {}), **sub} \
+            if parent else sub
+    speed = int(race.get("speed", 30) or 30)
     speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
     return {
         "level": level, "pb": pb, "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
-        "skills": skills, "passive_perception": 10 + skills["perception"], "initiative": R.ability_mod(ab["dex"]),
+        "skills": skills, "checks": checks,
+        "passive_perception": 10 + skills["perception"] - (5 if effects["check_disadvantage"] else 0),
+        "initiative": checks["dex"],
         "ac": ac, "attacks": attacks, "spellcasting": casting, "slots": slots,
         "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
         "speed": speed, "effects": effects,
