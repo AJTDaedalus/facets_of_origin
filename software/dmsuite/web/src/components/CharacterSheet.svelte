@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { signed, type Roller } from "../lib/fmt";
+  import { signed, type CardKind, type Roller } from "../lib/fmt";
 
   let { campaign, id, roll, onChanged }: { campaign: number; id: number; roll: Roller; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
@@ -38,7 +38,7 @@
 
   const d = $derived(c?.derived);
   const s = $derived(c?.sheet);
-  const r = (expr: string, label: string) => roll(expr, `${s.name}: ${label}`);
+  const r = (expr: string, label: string, kind?: CardKind) => roll(expr, `${s.name}: ${label}`, kind);
   const skillName = (k: string) => k.replace(/-/g, " ");
 
   // Level-up: preview from the server, then apply with the sheet's version.
@@ -76,7 +76,7 @@
     </header>
     <div class="top row">
       <div class="stat" data-testid="sheet-ac"><span>AC</span><b>{d.ac}</b></div>
-      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative")}><span>Init</span><b>{signed(d.initiative)}</b></button>
+      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative", "initiative")}><span>Init</span><b>{signed(d.initiative)}</b></button>
       <div class="stat"><span>Speed</span><b>{d.speed}</b></div>
       <div class="stat"><span>Prof</span><b>{signed(d.pb)}</b></div>
       <div class="stat hp">
@@ -96,9 +96,9 @@
         <h4>Abilities</h4>
         {#each ABIL as a}
           <div class="line">
-            <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`)}>
+            <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check")}>
               {a.toUpperCase()} {s.abilities[a]} ({signed(d.mods[a])})</button>
-            <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`)}
+            <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save")}
                     data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}</button>
           </div>
         {/each}
@@ -107,7 +107,7 @@
       <section>
         <h4>Skills</h4>
         {#each Object.entries(d.skills) as [k, v]}
-          <button class="ghost skill" onclick={() => r(`d20${signed(v as number)}`, skillName(k))} data-testid={`skill-${k}`}>
+          <button class="ghost skill" onclick={() => r(`d20${signed(v as number)}`, skillName(k), "check")} data-testid={`skill-${k}`}>
             <span>{skillName(k)}{s.skills[k] && s.skills[k] !== "none" ? " ●" : ""}</span><span>{signed(v as number)}</span>
           </button>
         {/each}
@@ -117,7 +117,7 @@
         {#each d.attacks as a}
           <div class="line">
             <span>{a.name}</span>
-            <button class="small" onclick={() => r(`d20${signed(a.to_hit)}`, `${a.name} attack`)} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
+            <button class="small" onclick={() => r(`d20${signed(a.to_hit)}`, `${a.name} attack`, "attack")} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
             <button class="small ghost" onclick={() => r(a.damage, `${a.name} damage`)}>{a.damage} {a.damage_type}</button>
           </div>
         {/each}

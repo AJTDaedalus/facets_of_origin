@@ -6,4 +6,6 @@ export const text = (v: unknown): string[] =>
   Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : [];
 export const crLabel = (cr: number): string =>
   cr === 0.125 ? "1/8" : cr === 0.25 ? "1/4" : cr === 0.5 ? "1/2" : String(cr);
-export type Roller = (expr: string, label: string) => void;
+export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "spell";
+/** Send a roll to the table; `kind` makes it a card in the log (TASKS T2.11). */
+export type Roller = (expr: string, label: string, kind?: CardKind) => void;

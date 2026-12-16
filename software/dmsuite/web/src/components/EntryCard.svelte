@@ -22,7 +22,7 @@
     {/if}
     {#if d.damage?.damage_dice}
       <p><b>Damage</b> {d.damage.damage_dice} {d.damage.damage_type?.name ?? ""}
-        <button class="mini" onclick={() => roll(d.damage.damage_dice, `${d.name} damage`)}>roll</button></p>
+        <button class="mini" onclick={() => roll(d.damage.damage_dice, `${d.name} damage`, "damage")}>roll</button></p>
     {/if}
     {#if list(d.properties).length}<p><b>Properties</b> {list(d.properties).map((p: any) => p.name).join(", ")}</p>{/if}
     {#each text(d.desc) as para}<p>{para}</p>{/each}

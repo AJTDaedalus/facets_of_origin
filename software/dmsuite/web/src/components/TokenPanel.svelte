@@ -53,6 +53,8 @@
       <button class="small ghost" onclick={() => patch({ hidden: !token.hidden })} data-testid="tp-hide">{token.hidden ? "Reveal" : "Hide"}</button>
       <button class="small ghost" onclick={() => patch({ layer: token.layer === "gm" ? "token" : "gm" })}>{token.layer === "gm" ? "To token layer" : "To GM layer"}</button>
       <button class="small ghost" onclick={() => run(() => api("DELETE", url))} data-testid="tp-delete">Remove</button>
+      <button class="small ghost" onclick={() => run(() => api("POST", `/api/campaigns/${campaign}/initiative/add`, { tokens: [token.id] }))}
+              data-testid="tp-init">To initiative</button>
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}

@@ -7,7 +7,8 @@ from tests.dmsuite.conftest import auth
 
 
 # --- projection: pure ---------------------------------------------------------------------------
-AUD = st.one_of(st.just("all"), st.just("gm"), st.just("players"), st.integers(1, 5).map(lambda i: f"gm+{i}"))
+AUD = st.one_of(st.just("all"), st.just("gm"), st.just("players"), st.integers(1, 5).map(lambda i: f"gm+{i}"),
+                st.integers(1, 5).map(lambda i: f"u:{i}"))
 ROLE = st.sampled_from(["dm", "codm", "player", "spectator"])
 
 
@@ -29,6 +30,7 @@ def test_projection_rules():
     assert can_see("gm+3", p) and not can_see("gm+4", p) and can_see("gm+4", g)
     assert not can_see("gm", Viewer(9, "spectator"))
     assert can_see("players", p) and can_see("players", Viewer(9, "spectator")) and not can_see("players", g)
+    assert can_see("u:3", p) and not can_see("u:4", p) and not can_see("u:3", g) and can_see("u:1", g)
 
 
 # --- over the socket ----------------------------------------------------------------------------

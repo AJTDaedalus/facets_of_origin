@@ -132,6 +132,7 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         for pg in (p1, p2):
             expect(pg.get_by_test_id("log-line")).to_have_count(3)
             expect(pg.get_by_test_id("log-line").last).to_contain_text("Scimitar attack")
+            expect(pg.get_by_test_id("roll-card").last).to_contain_text("attack")   # T2.11: a roll card
         expect(dm.get_by_test_id("last-roll")).to_contain_text("Scimitar attack")    # the DM stays on the card
         dm.get_by_test_id("comp-search").fill("fireball")
         expect(dm.get_by_test_id("comp-hit").first).to_contain_text("Fireball")
@@ -275,6 +276,28 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         dm.get_by_test_id("tp-hide").click()
         expect(p1.get_by_test_id("token")).to_have_count(3)
         expect(p1.get_by_test_id("log")).not_to_contain_text("user ")   # everyone shows by name
+        # T2.9-T2.10: initiative. The DM adds everyone and rolls for the goblins; Aria's player rolls for her
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(3)
+        dm.get_by_test_id("init-roll-monsters").click()
+        aria_entry = p1.get_by_test_id("init-entry").filter(has_text="Aria")
+        aria_entry.get_by_test_id("init-roll").click()
+        expect(aria_entry.get_by_test_id("init-roll")).to_have_count(0)
+        expect(p1.get_by_test_id("roll-card").last).to_contain_text("Aria: initiative")
+        dm.get_by_test_id("init-start").click()
+        expect(p1.get_by_test_id("log-turn").last).to_contain_text("round 1")
+        expect(dm.get_by_test_id("turn-ring")).to_have_count(1)
+        for _ in range(3):                                         # the DM runs the goblins until Aria is up
+            if p1.get_by_test_id("init-next").count():
+                break
+            n = p1.get_by_test_id("log-turn").count()
+            dm.get_by_test_id("init-next").click()
+            expect(p1.get_by_test_id("log-turn")).to_have_count(n + 1)
+        expect(p1.get_by_test_id("log-turn").last).to_contain_text("Aria's turn")
+        n = p1.get_by_test_id("log-turn").count()
+        p1.get_by_test_id("init-next").click()                    # "End my turn"
+        expect(p1.get_by_test_id("log-turn")).to_have_count(n + 1)
+        expect(p1.get_by_test_id("init-next")).to_have_count(0)
         if os.environ.get("DMSUITE_SHOTS"):                       # for a person to look at the table
             dm.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/dm.png", full_page=True)
             p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/player.png", full_page=True)

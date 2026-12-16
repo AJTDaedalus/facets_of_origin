@@ -8,7 +8,8 @@ A client opens /ws and sends {"type": "hello", "token", "campaign", "since"}. Th
 Commands carry an optional client id `cid` (a short string), answered with {"type": "ack", "cid", "seq"}
 or {"type": "error", "cid", "message"}:
   {"type": "chat", "text", "to": "all" | "gm"}
-  {"type": "roll", "expr", "label"?, "secret"?}
+  {"type": "roll", "expr", "label"?, "secret"?, "card"?}   card: {"kind", "target"?}; attack cards get
+                                                             "nat", "crit" and "fumble" from the first d20
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
@@ -21,6 +22,7 @@ once ({"type": "closed", "reason"} is sent before a forced close), and tokens ex
 import asyncio
 import json
 import math
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -40,6 +42,44 @@ QUEUE_MAX = 1000
 SEND_TIMEOUT = 5.0
 RATE = (30, 10.0)          # at most 30 commands per 10 seconds per user per campaign
 ROLL_DETAIL_MAX = 30       # above this many dice, a roll event keeps its text and total but not each die
+CARD_KINDS = ("attack", "damage", "save", "check", "initiative", "spell")
+
+
+D20_TERM = re.compile(r"^\d*d20(k[hl]1|r[<>]?\d+|ro[<>]?\d+)*$")
+
+
+def natural(parts: list, expr: str = "") -> int | None:
+    """The natural d20 of a roll, when there is exactly one: one d20 term that keeps one die, and nothing that
+    scales the total. Two d20 terms, 2d20 kept whole, exploding dice or a multiplier have none (review N11)."""
+    if "*" in expr or "/" in expr:
+        return None
+    d20s = [p for p in parts if "d20" in p["expr"]]
+    if len(d20s) != 1 or not D20_TERM.match(d20s[0]["expr"]):
+        return None
+    kept = [d["v"] for d in d20s[0].get("dice", []) if d.get("kept", True)]
+    return kept[0] if len(kept) == 1 else None
+
+
+def roll_card(card, parts: list, expr: str = "") -> dict | None:
+    """A roll's card (TASKS T2.11), checked. A d20 card notes the natural d20, when the roll has one, and an
+    attack card whether it's a natural 20 or 1."""
+    if card is None:
+        return None
+    if not isinstance(card, dict) or card.get("kind") not in CARD_KINDS:
+        raise CommandError(f"a card's kind is one of {', '.join(CARD_KINDS)}")
+    out = {"kind": card["kind"]}
+    target = card.get("target")
+    if target is not None:
+        if not isinstance(target, str) or len(target) > 80:
+            raise CommandError("a card's target is a name of at most 80 characters")
+        out["target"] = target
+    if card["kind"] in ("attack", "save", "check", "initiative"):
+        nat = natural(parts, expr)
+        if nat is not None:
+            out["nat"] = nat
+            if card["kind"] == "attack":
+                out["crit"], out["fumble"] = nat == 20, nat == 1
+    return out
 
 
 def clean_cid(value):
@@ -208,6 +248,7 @@ class Hub:
                 result = roll(str(msg.get("expr", ""))[:300])
             except DiceError as e:
                 raise CommandError(str(e)) from None
+            card = roll_card(msg.get("card"), result.parts, result.expr)
             secret = bool(msg.get("secret"))
             audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
             dice = sum(len(p["dice"]) for p in result.parts)
@@ -216,6 +257,8 @@ class Hub:
                        "secret": secret}
             if dice <= ROLL_DETAIL_MAX:
                 payload["parts"] = result.parts
+            if card:
+                payload["card"] = card
             return await self.record(conn, "roll", payload, audience)
         if kind == "point":
             if viewer.role == "spectator":

@@ -30,7 +30,7 @@
       {#each dm.rows as [lvl, dice]}
         {#if rollable(String(dice))}
           <button class="mini" data-testid={`spell-dmg-${lvl}`}
-                  onclick={() => roll(String(dice), `${d.name} (level ${lvl}) ${dm.type}`)}>{lvl}: {dice}</button>
+                  onclick={() => roll(String(dice), `${d.name} (level ${lvl}) ${dm.type}`, "spell")}>{lvl}: {dice}</button>
         {:else}
           <span class="mini">{lvl}: {dice}</span>
         {/if}
