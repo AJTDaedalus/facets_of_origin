@@ -1532,3 +1532,25 @@ The suite is a new application, `software/dmsuite/`, beside the Facets app rathe
 keeps authored content as Markdown in a private campaign folder, live state in SQLite with an event log, and
 enforces visibility on the server. Reasons, rejected options and the phases are in `docs/BRIEF_dm_suite.md`
 and `docs/DESIGN_dm_suite.md`.
+
+## DM suite Phase 2 (2026-12-16)
+
+- **P2-D1. The map is drawn in SVG, not PixiJS.** D-S5 chose PixiJS for smooth large maps. Phase 2's map
+  has one image, a grid, about 30 tokens, a few drawings and fog rectangles, which SVG handles easily.
+  SVG elements can also be clicked, styled and found by Playwright, while a WebGL canvas would force the
+  tests to work in raw coordinates. Revisit if the Phase 3 performance check (140x100 ft, 30 tokens,
+  six players) fails.
+- **P2-D2. Table state is fetched, events are notices.** A client gets its scene, tokens, fog and
+  tracker from `GET /table`, already projected for that viewer, and applies table events as they come.
+  On reconnect it fetches again, since that's simpler and safer than replaying table events from the
+  log. Table events still go in the log, for the session record.
+- **P2-D3. A new audience, "players".** Some events need one version for GMs and a cut-down one for
+  everyone else (a monster's HP for GMs, its health word for players). They're sent as two events, to
+  "gm" and to "players" (every non-GM member). Phase 2 projection is the same for every player. Per-player
+  vision comes with Phase 3.
+- **P2-D4. Map art under manual fog is sent whole.** Fog hides it on screen only, as in most VTTs.
+  Tokens, drawings and handouts under fog are filtered on the server. Masking the image per player can
+  come with Phase 3's vision if the owner wants it.
+- **P2-D5. Assets live in the data folder by hash.** Imported maps and token art are copied out of the
+  campaign folder into `<data>/assets/<sha256>`, so a scene keeps working if its source file moves, and
+  the browser caches each image for good.
