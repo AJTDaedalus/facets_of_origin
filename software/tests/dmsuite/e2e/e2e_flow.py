@@ -130,6 +130,27 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         dm.get_by_test_id("comp-hit").first.click()
         expect(dm.get_by_test_id("spell-dmg-3")).to_have_text("3: 8d6")
         dm.get_by_test_id("tab-table").click()
+
+        # Phase 1 (T1.7): a player makes a fighter, sees the server's numbers, and rolls Athletics
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-new").click()
+        p1.get_by_test_id("nc-name").fill("Aria")
+        expect(p1.get_by_test_id("nc-class").locator("option[value='fighter']")).to_have_count(1)
+        p1.get_by_test_id("nc-class").select_option("fighter")
+        for a, v in (("str", "16"), ("dex", "14"), ("con", "14")):
+            p1.get_by_test_id(f"nc-{a}").fill(v)
+        p1.get_by_test_id("nc-armor").select_option("chain-mail")
+        p1.get_by_test_id("nc-shield").check()
+        p1.get_by_test_id("nc-skill-athletics").check()
+        p1.get_by_test_id("nc-create").click()
+        expect(p1.get_by_test_id("sheet-ac")).to_contain_text("18")
+        p1.get_by_test_id("skill-athletics").click()
+        expect(p2.get_by_test_id("log-line").last).to_contain_text("Aria: athletics")
+        p1.get_by_test_id("lvl-start").click()                       # T1.8: fighter 1 -> 2 adds Action Surge
+        expect(p1.get_by_test_id("sheet")).to_contain_text("Action Surge")
+        p1.get_by_test_id("lvl-apply").click()
+        expect(p1.get_by_test_id("sheet")).to_contain_text("Fighter 2")
+        p1.get_by_test_id("tab-table").click()
         before = {name: log_texts(pg) for name, pg in (("dm", dm), ("p1", p1), ("p2", p2))}
         assert any("Hello from Aria" in t for t in before["p2"])
         assert not any("1d100" in t for t in before["p1"] + before["p2"])
@@ -149,5 +170,5 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
 
         # a fresh page load replays the same history from the database
         p2.reload()
-        expect(p2.get_by_test_id("log-line")).to_have_count(4)
+        expect(p2.get_by_test_id("log-line")).to_have_count(5)
         browser.close()

@@ -62,3 +62,24 @@
 - Verified by `python -m dmsuite check`: svelte-check clean, the build, 178 pytest tests, and the browser
   flow. The flow now has the DM search for a goblin, open its stat block, and roll its scimitar attack,
   which the players then see.
+
+## 2026-12-15 — Compendium merged (PR #44); characters slice (T1.5–T1.8), branch feat/dmsuite-p1-characters
+
+- The compendium review found 13 issues (`docs/REVIEW_dmsuite_p1_compendium.md`), all fixed. Packs are now
+  GM-only unless marked `audience: all`. This was my call, recorded in the PR for the owner. Merged as PR
+  #44, and the gate was re-run on the merged commit.
+- T1.5: `rules5e/core.py` covers modifiers, proficiency, checks and saves, AC (armour, shield, unarmoured
+  defence), weapon attacks (finesse, ranged, magic), spell DC and attack, slots for one class, multiclass
+  and pact magic, fixed HP, long rests, and the effects of conditions and exhaustion. Unit and property
+  tests cover it.
+- T1.6: `rules5e/sheet.py` and `routes/characters.py`. Sheets are validated, every derived number is
+  computed by the server, and edits are versioned (a stale edit gets 409). The owner and GMs see full
+  sheets; other members see a summary. This added migration 0002 (characters).
+- T1.7: character creation and the sheet in the browser. Every derived number is a roll button, with live
+  edits to HP, conditions, slots, inventory, currency and notes.
+- T1.8: level-up help. It previews the HP gain, features, ability score improvements and slot changes,
+  asks for a subclass at the right level, and checks multiclass prerequisites (including fighter's
+  STR-or-DEX).
+- Verified by `python -m dmsuite check`: svelte-check clean, the build, 240 pytest tests, and the browser
+  flow. The flow now has a player create a fighter (AC 18 from chain mail and a shield), roll Athletics,
+  which another player sees, and level up to gain Action Surge.

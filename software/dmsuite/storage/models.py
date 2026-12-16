@@ -74,3 +74,16 @@ class Event(Base):
     type: Mapped[str] = mapped_column(String(40))
     audience: Mapped[str] = mapped_column(String(40), default="all")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Character(Base):
+    """A player character. `sheet` holds what the player decides; everything derived is recomputed by the
+    server on every read (DESIGN D-S7). `version` guards against two edits overwriting each other."""
+    __tablename__ = "character"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(80))
+    sheet: Mapped[dict] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated: Mapped[datetime] = mapped_column(default=now)
