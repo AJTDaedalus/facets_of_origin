@@ -41,7 +41,8 @@ def build_campaign(app) -> APIRouter:
     from fastapi import Path as PathParam
     from pydantic import BaseModel
 
-    from dmsuite.compendium.packs import KINDS, PACK_NAME, SLUG, PackStore, search_merged, write_entry
+    from dmsuite.compendium.packs import (KINDS, PACK_NAME, SLUG, PackFileError, PackStore, search_merged,
+                                          validate, write_entry)
     from dmsuite.server.config import REPO_ROOT, is_inside
     from dmsuite.server.routes.campaigns import ANY, require_role
     from dmsuite.storage.models import Campaign
@@ -67,17 +68,18 @@ def build_campaign(app) -> APIRouter:
                cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
                level: int | None = None, school: str | None = None, cls: str | None = Query(None, alias="class"),
                rarity: str | None = None, category: str | None = None, user: User = Depends(current_user)):
-        require_role(app, user, cid, ANY)
+        m = require_role(app, user, cid, ANY)
         ready(cid)
-        return search_merged(app.state.compendium, store, cid, q, limit=limit, kind=kind, cr_min=cr_min,
+        return search_merged(app.state.compendium, store, cid, q, limit=limit, gm=m.role in ("dm", "codm"),
+                             kind=kind, cr_min=cr_min,
                              cr_max=cr_max, type=type, level=level, school=school, cls=cls, rarity=rarity,
                              category=category)
 
     @r.get("/compendium/{kind}/{slug}")
     def entry(cid: int, kind: str, slug: str, user: User = Depends(current_user)):
-        require_role(app, user, cid, ANY)
+        m = require_role(app, user, cid, ANY)
         ready(cid)
-        e = store.index.get(kind, slug, campaign_id=cid) or app.state.compendium.get(kind, slug)
+        e = store.index.get(kind, slug, campaign_id=cid, gm=m.role in ("dm", "codm")) or app.state.compendium.get(kind, slug)
         if e is None:
             raise HTTPException(404, "no such entry")
         return e
@@ -94,11 +96,11 @@ def build_campaign(app) -> APIRouter:
 
     def editable(cid: int, user: User, pack: str, kind: str, slug: str) -> Path:
         require_role(app, user, cid, ("dm", "codm"))
-        if not PACK_NAME.match(pack):
+        if not PACK_NAME.fullmatch(pack):
             raise HTTPException(400, "pack names are lowercase letters, digits, dashes and underscores")
         if kind not in KINDS:
             raise HTTPException(400, f"unknown kind {kind!r}")
-        if not SLUG.match(slug):
+        if not SLUG.fullmatch(slug):
             raise HTTPException(400, "slugs are lowercase letters, digits and dashes")
         folder = folder_of(cid)
         if is_inside(folder, REPO_ROOT):
@@ -108,17 +110,24 @@ def build_campaign(app) -> APIRouter:
     @r.put("/packs/{pack}/entries/{kind}/{slug}")
     def put_entry(cid: int, pack: str, kind: str, slug: str, body: EntryBody, user: User = Depends(current_user)):
         folder = editable(cid, user, pack, kind, slug)
-        name = body.name.strip()
-        if not name:
-            raise HTTPException(422, "an entry needs a name")
-        write_entry(folder, pack, {"kind": kind, "slug": slug, "name": name, "data": body.data}, kind, slug)
+        entry, err = validate({"kind": kind, "slug": slug, "name": body.name, "data": body.data}, "entry")
+        if err:
+            raise HTTPException(422, err)
+        stored = {"kind": kind, "slug": slug, "name": entry["name"], "data": body.data}
+        try:
+            write_entry(store, folder, pack, stored, kind, slug)
+        except PackFileError as e:
+            raise HTTPException(409, str(e))
         store.ensure(cid, folder)
         return {"ok": True}
 
     @r.delete("/packs/{pack}/entries/{kind}/{slug}")
     def delete_entry(cid: int, pack: str, kind: str, slug: str, user: User = Depends(current_user)):
         folder = editable(cid, user, pack, kind, slug)
-        write_entry(folder, pack, None, kind, slug)
+        try:
+            write_entry(store, folder, pack, None, kind, slug)
+        except PackFileError as e:
+            raise HTTPException(409, str(e))
         store.ensure(cid, folder)
         return {"ok": True}
 

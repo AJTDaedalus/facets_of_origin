@@ -4,7 +4,14 @@
   let { d, roll }: { d: Record<string, any>; roll: Roller } = $props();
   const level = $derived(d.level === 0 ? `${d.school?.name ?? ""} cantrip` :
                          `Level ${d.level} ${(d.school?.name ?? "").toLowerCase()}`);
-  const slotDamage = $derived(Object.entries(d.damage?.damage_at_slot_level ?? d.damage?.damage_at_character_level ?? {}));
+  // SRD `damage` is a list of {damage_type, damage_at_slot_level | damage_at_character_level}. Expressions the
+  // roller can't take ("4d6 OR 5d6", "1d8 + MOD") are shown as text without a button.
+  const rollable = (x: string) => /^[0-9d+\- ]+$/i.test(x.trim());
+  const damage = $derived(list(d.damage).map((dm: any) => ({
+    type: dm.damage_type?.name ?? "",
+    rows: Object.entries(dm.damage_at_slot_level ?? dm.damage_at_character_level ?? {}) as [string, string][],
+    byCharLevel: !dm.damage_at_slot_level,
+  })));
 </script>
 
 <article class="card" data-testid="spellcard">
@@ -17,13 +24,19 @@
   {#if list(d.classes).length}<p class="muted"><b>Classes</b> {list(d.classes).map((c: any) => c.name).join(", ")}</p>{/if}
   {#each text(d.desc) as para}<p>{para}</p>{/each}
   {#if text(d.higher_level).length}<p><b><i>At Higher Levels.</i></b> {text(d.higher_level).join(" ")}</p>{/if}
-  {#if slotDamage.length}
+  {#each damage as dm}
+    <p class="muted">{dm.type} damage by {dm.byCharLevel ? "character" : "slot"} level</p>
     <div class="row">
-      {#each slotDamage as [lvl, dice]}
-        <button class="mini" onclick={() => roll(String(dice), `${d.name} (${lvl})`)}>{lvl}: {dice}</button>
+      {#each dm.rows as [lvl, dice]}
+        {#if rollable(String(dice))}
+          <button class="mini" data-testid={`spell-dmg-${lvl}`}
+                  onclick={() => roll(String(dice), `${d.name} (level ${lvl}) ${dm.type}`)}>{lvl}: {dice}</button>
+        {:else}
+          <span class="mini">{lvl}: {dice}</span>
+        {/if}
       {/each}
     </div>
-  {/if}
+  {/each}
 </article>
 
 <style>

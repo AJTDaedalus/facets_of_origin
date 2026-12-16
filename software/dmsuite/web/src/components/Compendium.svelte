@@ -12,10 +12,13 @@
   let licence = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  let latest = 0;
   async function search() {
+    const mine = ++latest;                            // only the newest search's answer is shown
     const params = new URLSearchParams({ q, limit: "60" });
     if (kind) params.set("kind", kind);
-    hits = await api("GET", `/api/campaigns/${campaign}/compendium?${params}`);
+    const result = await api("GET", `/api/campaigns/${campaign}/compendium?${params}`);
+    if (mine === latest) hits = result;
   }
   function later() {
     clearTimeout(timer);

@@ -15,7 +15,7 @@ def setup_two(client, campaigns_root, entries):
     dm = bootstrap(client)
     a = make_campaign(campaigns_root, "a")
     (a / "packs").mkdir()
-    (a / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "entries": entries}))
+    (a / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": entries}))
     b = make_campaign(campaigns_root, "b")
     ca = client.post("/api/campaigns", json={"folder": str(a)}, headers=auth(dm)).json()["id"]
     cb = client.post("/api/campaigns", json={"folder": str(b)}, headers=auth(dm)).json()["id"]
@@ -67,7 +67,7 @@ def test_pack_changes_reload(client, campaigns_root):
     dm, ca, _, folder = setup_two(client, campaigns_root, [])
     assert client.get(f"/api/campaigns/{ca}/compendium?q=mist wraith", headers=auth(dm)).json() == []
     time.sleep(0.01)
-    (folder / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "entries": [WRAITH]}))
+    (folder / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": [WRAITH]}))
     assert client.get(f"/api/campaigns/{ca}/compendium?q=mist wraith", headers=auth(dm)).json()[0]["slug"] == "mist-wraith"
 
 
@@ -79,9 +79,11 @@ def test_gm_writes_and_deletes_entries(world, client, campaigns_root):
     assert client.put(url, json=body, headers=auth(t["codm"])).status_code == 200
     saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text())
     assert saved["entries"][0]["slug"] == "mist-wraith"
-    assert client.get(f"/api/campaigns/{cid}/compendium/monster/mist-wraith", headers=auth(t["player"])).status_code == 200
-    assert client.delete(url, headers=auth(t["dm"])).status_code == 200
+    # a new pack is GM-only by default (review C5): the co-DM sees the entry, a player doesn't
+    assert client.get(f"/api/campaigns/{cid}/compendium/monster/mist-wraith", headers=auth(t["codm"])).status_code == 200
     assert client.get(f"/api/campaigns/{cid}/compendium/monster/mist-wraith", headers=auth(t["player"])).status_code == 404
+    assert client.delete(url, headers=auth(t["dm"])).status_code == 200
+    assert client.get(f"/api/campaigns/{cid}/compendium/monster/mist-wraith", headers=auth(t["codm"])).status_code == 404
 
 
 def test_bad_pack_names_and_kinds_refused(world, client):

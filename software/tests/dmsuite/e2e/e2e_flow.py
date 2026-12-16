@@ -124,6 +124,12 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         for pg in (p1, p2):
             expect(pg.get_by_test_id("log-line")).to_have_count(3)
             expect(pg.get_by_test_id("log-line").last).to_contain_text("Scimitar attack")
+        expect(dm.get_by_test_id("last-roll")).to_contain_text("Scimitar attack")    # the DM stays on the card
+        dm.get_by_test_id("comp-search").fill("fireball")
+        expect(dm.get_by_test_id("comp-hit").first).to_contain_text("Fireball")
+        dm.get_by_test_id("comp-hit").first.click()
+        expect(dm.get_by_test_id("spell-dmg-3")).to_have_text("3: 8d6")
+        dm.get_by_test_id("tab-table").click()
         before = {name: log_texts(pg) for name, pg in (("dm", dm), ("p1", p1), ("p2", p2))}
         assert any("Hello from Aria" in t for t in before["p2"])
         assert not any("1d100" in t for t in before["p1"] + before["p2"])

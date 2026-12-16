@@ -18,6 +18,7 @@
   let error = $state("");
   let inviteRole = $state("player");
   let tab = $state<"table" | "compendium">("table");
+  let lastRoll = $state("");
   let inviteUrl = $state("");
 
   const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
@@ -67,7 +68,7 @@
   // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
   async function rollFrom(e: string, l: string) {
     error = "";
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret }); tab = "table"; }
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret }); lastRoll = l; }
     catch (err) { error = String(err); }
   }
 
@@ -83,6 +84,7 @@
   <h2>{title}</h2><span class="muted">{role}</span>
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
+  {#if lastRoll && tab !== "table"}<span class="muted" data-testid="last-roll">rolled: {lastRoll}</span>{/if}
   <span class="status" data-testid="status">{status}</span>
 </div>
 {#if tab === "compendium"}

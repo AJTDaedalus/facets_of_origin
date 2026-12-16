@@ -41,23 +41,41 @@ def _text(v) -> str:
     return ""
 
 
+def _ref(v) -> str:
+    """An SRD reference ({"index": ...}) or a plain string, lowercased."""
+    if isinstance(v, dict):
+        v = v.get("index") or v.get("name") or ""
+    return str(v or "").lower()
+
+
 def facets(kind: str, d: dict) -> dict:
+    """Filter fields for one entry. Raises ValueError on values it can't read (a pack reports that)."""
     f: dict = {}
-    if kind == "monster":
-        f["cr"] = float(Fraction(str(d.get("challenge_rating", 0))))
-        f["type"] = str(d.get("type", "")).lower()
-        f["size"] = str(d.get("size", "")).lower()
-    elif kind == "spell":
-        f["level"] = int(d.get("level", 0))
-        f["school"] = (d.get("school") or {}).get("index", "")
-        f["classes"] = [c.get("index") for c in d.get("classes", [])]
-        f["concentration"] = bool(d.get("concentration"))
-        f["ritual"] = bool(d.get("ritual"))
-    elif kind in ("equipment", "magic-item"):
-        f["category"] = (d.get("equipment_category") or {}).get("index", "")
-        if kind == "magic-item":
-            f["rarity"] = str((d.get("rarity") or {}).get("name", "")).lower()
+    try:
+        if kind == "monster":
+            cr = float(Fraction(str(d.get("challenge_rating", 0))))
+            if not 0 <= cr <= 30:
+                raise ValueError("challenge_rating must be 0 to 30")
+            f["cr"] = cr
+            f["type"] = str(d.get("type", "")).lower()
+            f["size"] = str(d.get("size", "")).lower()
+        elif kind == "spell":
+            f["level"] = int(d.get("level", 0))
+            f["school"] = _ref(d.get("school"))
+            f["classes"] = [_ref(c) for c in d.get("classes", []) if _ref(c)]
+            f["concentration"] = bool(d.get("concentration"))
+            f["ritual"] = bool(d.get("ritual"))
+        elif kind in ("equipment", "magic-item"):
+            f["category"] = _ref(d.get("equipment_category"))
+            if kind == "magic-item":
+                f["rarity"] = _ref(d.get("rarity"))
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, AttributeError) as e:
+        raise ValueError(f"can't read the {kind}'s fields: {e}") from None
     return f
+
+
+def norm(s: str) -> str:
+    return " ".join(re.findall(r"[\w']+", s.lower()))
 
 
 def _fts_query(q: str) -> str | None:
@@ -73,10 +91,10 @@ def _fts_query(q: str) -> str | None:
 class Compendium:
     def __init__(self):
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()            # re-entrant: a merged search holds it across two reads
         self.db.executescript("""
             CREATE TABLE entry (id INTEGER PRIMARY KEY, campaign_id INTEGER, source TEXT, kind TEXT, slug TEXT,
-                                name TEXT, data TEXT, facets TEXT);
+                                name TEXT, data TEXT, facets TEXT, audience TEXT DEFAULT 'all');
             CREATE INDEX entry_kind_slug ON entry(kind, slug);
             CREATE VIRTUAL TABLE entry_fts USING fts5(name, body, tokenize='unicode61 remove_diacritics 2');
         """)
@@ -89,13 +107,23 @@ class Compendium:
                 c.add(None, "srd5.1", kind, d["index"], d["name"], d)
         return c
 
-    def add(self, campaign_id: int | None, source: str, kind: str, slug: str, name: str, data: dict) -> None:
+    def add(self, campaign_id: int | None, source: str, kind: str, slug: str, name: str, data: dict,
+            audience: str = "all") -> None:
         with self.lock:
             cur = self.db.execute(
-                "INSERT INTO entry (campaign_id, source, kind, slug, name, data, facets) VALUES (?,?,?,?,?,?,?)",
-                (campaign_id, source, kind, slug, name, json.dumps(data), json.dumps(facets(kind, data))))
+                "INSERT INTO entry (campaign_id, source, kind, slug, name, data, facets, audience) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (campaign_id, source, kind, slug, name, json.dumps(data), json.dumps(facets(kind, data)), audience))
             self.db.execute("INSERT INTO entry_fts (rowid, name, body) VALUES (?,?,?)",
                             (cur.lastrowid, name, _text({k: v for k, v in data.items() if k != "name"})))
+
+    def replace_campaign(self, campaign_id: int, rows: list[tuple]) -> None:
+        """Swap a campaign's entries in one locked step, so a reader sees the old set or the new one.
+        Each row is (source, kind, slug, name, data, audience)."""
+        with self.lock:
+            self.drop_campaign(campaign_id)
+            for source, kind, slug, name, data, audience in rows:
+                self.add(campaign_id, source, kind, slug, name, data, audience)
 
     def drop_campaign(self, campaign_id: int) -> None:
         with self.lock:
@@ -110,15 +138,18 @@ class Compendium:
         return dict(rows)
 
     def _summary(self, row) -> dict:
-        _id, cid, source, kind, slug, name, data, fac = row
+        _id, cid, source, kind, slug, name, data, fac, audience = row
         return {"kind": kind, "slug": slug, "name": name, "source": source, **json.loads(fac)}
 
     def search(self, q: str = "", kind: str | None = None, campaign_id: int | None = None, limit: int = 50,
                cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
                level: int | None = None, school: str | None = None, cls: str | None = None,
-               rarity: str | None = None, category: str | None = None) -> list[dict]:
+               rarity: str | None = None, category: str | None = None, gm: bool = True) -> list[dict]:
         limit = max(1, min(int(limit), MAX_LIMIT))
+        school, cls, category, rarity = (x.lower() if x else x for x in (school, cls, category, rarity))
         where, args = ["(e.campaign_id IS NULL OR e.campaign_id = ?)"], [campaign_id]
+        if not gm:
+            where.append("e.audience = 'all'")
         if kind:
             where.append("e.kind = ?")
             args.append(kind)
@@ -128,9 +159,9 @@ class Compendium:
                 sql = (f"SELECT e.* FROM entry_fts f JOIN entry e ON e.id = f.rowid WHERE entry_fts MATCH ? AND "
                        f"{' AND '.join(where)} ORDER BY bm25(entry_fts, 10.0, 1.0)")
                 rows = self.db.execute(sql, [fts] + args).fetchall()
-                wanted = " ".join(re.findall(r"[\w']+", q.lower()))
+                wanted = norm(q)
                 rank = {row[0]: i for i, row in enumerate(rows)}
-                rows.sort(key=lambda row: (row[5].lower() != wanted, KIND_ORDER.get(row[3], 99), rank[row[0]]))
+                rows.sort(key=lambda row: (norm(row[5]) != wanted, KIND_ORDER.get(row[3], 99), rank[row[0]]))
             else:
                 rows = self.db.execute(f"SELECT e.* FROM entry e WHERE {' AND '.join(where)} ORDER BY e.name",
                                        args).fetchall()
@@ -156,11 +187,11 @@ class Compendium:
                 break
         return out[:limit]
 
-    def get(self, kind: str, slug: str, campaign_id: int | None = None) -> dict | None:
+    def get(self, kind: str, slug: str, campaign_id: int | None = None, gm: bool = True) -> dict | None:
         with self.lock:
             rows = self.db.execute("SELECT * FROM entry WHERE kind = ? AND slug = ? AND "
-                                   "(campaign_id IS NULL OR campaign_id = ?) ORDER BY campaign_id IS NULL",
-                                   (kind, slug, campaign_id)).fetchall()
+                                   "(campaign_id IS NULL OR campaign_id = ?) AND (? OR audience = 'all') "
+                                   "ORDER BY campaign_id IS NULL", (kind, slug, campaign_id, gm)).fetchall()
         if not rows:
             return None
         row = rows[0]
