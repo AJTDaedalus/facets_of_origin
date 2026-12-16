@@ -29,6 +29,30 @@
   const s = $derived(c?.sheet);
   const r = (expr: string, label: string) => roll(expr, `${s.name}: ${label}`);
   const skillName = (k: string) => k.replace(/-/g, " ");
+
+  // Level-up: preview from the server, then apply with the sheet's version.
+  let lvlClass = $state("");
+  let preview = $state<any>(null);
+  let subclass = $state("");
+  let classOptions = $state<{ slug: string; name: string }[]>([]);
+  async function startLevel() {
+    classOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=class&limit=50`);
+    lvlClass = s.classes[0].cls;
+    await previewLevel();
+  }
+  async function previewLevel() {
+    error = "";
+    try { preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}`); }
+    catch (err) { preview = null; error = (err as Error).message; }
+  }
+  async function applyLevel() {
+    error = "";
+    try {
+      c = await api("POST", `/api/campaigns/${campaign}/characters/${id}/level-up`,
+                    { cls: lvlClass, version: c.version, subclass: subclass || null });
+      preview = null;
+    } catch (err) { error = (err as Error).message; }
+  }
 </script>
 
 {#if c}
@@ -137,6 +161,30 @@
             onchange={(e) => save((sh) => (sh.currency[coin] = Number((e.target as HTMLInputElement).value)))} /></label>
         {/each}
       </div>
+    </section>
+
+    <section>
+      <h4>Level up</h4>
+      {#if !preview}
+        <button class="small" onclick={startLevel} data-testid="lvl-start">Level up…</button>
+      {:else}
+        <div class="row">
+          <select bind:value={lvlClass} onchange={previewLevel} data-testid="lvl-class">
+            {#each classOptions as o}<option value={o.slug}>{o.name}</option>{/each}
+          </select>
+          <span>→ level {preview.new_level}, +{preview.hp_gain} HP{preview.pb_change ? `, proficiency +${preview.pb_change}` : ""}
+            {preview.asi ? ", ability score improvement" : ""}</span>
+        </div>
+        {#if preview.features.length}<p class="muted">New: {preview.features.map((f: any) => f.name).join(", ")}</p>{/if}
+        {#if preview.needs_subclass}
+          <select bind:value={subclass} data-testid="lvl-subclass"><option value="">choose a subclass</option>
+            {#each preview.subclass_options as o}<option value={o.slug}>{o.name}</option>{/each}</select>
+        {/if}
+        <div class="row">
+          <button class="small" onclick={applyLevel} data-testid="lvl-apply">Apply</button>
+          <button class="small ghost" onclick={() => (preview = null)}>Cancel</button>
+        </div>
+      {/if}
     </section>
 
     <section>

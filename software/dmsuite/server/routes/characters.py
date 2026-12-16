@@ -105,6 +105,73 @@ def build(app) -> APIRouter:
             return ch
         return full(await db.write(save), look)
 
+    class LevelUp(BaseModel):
+        cls: str
+        version: int
+        subclass: str | None = None
+
+    def plan_level(ch: Character, cls: str, look: Lookup) -> dict:
+        from dmsuite.rules5e import levelup as LU
+        sheet = Sheet.model_validate(ch.sheet)
+        if look.get("class", cls) is None:
+            raise HTTPException(422, f"unknown class {cls!r}")
+        before = derive(sheet, look)
+        if before["level"] >= 20:
+            raise HTTPException(422, "already level 20")
+        current = [c.cls for c in sheet.classes]
+        if cls not in current:
+            problems = LU.multiclass_problems(sheet.abilities, current, cls)
+            if problems:
+                raise HTTPException(422, "can't multiclass: " + "; ".join(problems))
+        classes = [c.model_copy() for c in sheet.classes]
+        entry = next((c for c in classes if c.cls == cls), None)
+        if entry is None:
+            entry = type(classes[0])(cls=cls, level=1)
+            classes.append(entry)
+        else:
+            entry.level += 1
+        after_sheet = sheet.model_copy(update={"classes": classes})
+        after = derive(after_sheet, look)
+        sub_at = LU.subclass_level(cls)
+        needs_sub = sub_at is not None and entry.level == sub_at and not entry.subclass
+        return {"sheet": after_sheet, "entry": entry, "new_level": after["level"], "class_level": entry.level,
+                "hp_gain": after["max_hp"] - before["max_hp"], "pb_change": after["pb"] - before["pb"],
+                "slots_before": before["slots"], "slots_after": after["slots"],
+                "asi": LU.asi_at(cls, entry.level),
+                "features": LU.features_at(cls, entry.level, entry.subclass),
+                "needs_subclass": needs_sub, "subclass_options": LU.subclass_options(cls) if needs_sub else []}
+
+    @r.get("/{char_id}/level-up")
+    def preview(cid: int, char_id: int, cls: str, user: User = Depends(current_user)):
+        ch, _ = load(cid, char_id, user)
+        plan = plan_level(ch, cls, lookup(cid))
+        return {k: v for k, v in plan.items() if k not in ("sheet", "entry")}
+
+    @r.post("/{char_id}/level-up")
+    async def apply_level(cid: int, char_id: int, body: LevelUp, user: User = Depends(current_user)):
+        from dmsuite.rules5e import levelup as LU
+        ch, _ = load(cid, char_id, user)
+        look = lookup(cid)
+        plan = plan_level(ch, body.cls, look)
+        if plan["needs_subclass"]:
+            options = {o["slug"] for o in plan["subclass_options"]}
+            pack_sub = look.get("subclass", body.subclass) if body.subclass else None
+            if body.subclass not in options and not pack_sub:
+                raise HTTPException(422, f"pick a subclass for {body.cls}: {', '.join(sorted(options))}")
+            plan["entry"].subclass = body.subclass
+        sheet = plan["sheet"]
+        hp = sheet.hp.model_copy(update={"current": (sheet.hp.current or 0) + plan["hp_gain"]})
+        sheet = sheet.model_copy(update={"hp": hp})
+        sheet = settle(sheet, derive(sheet, look), new=False)
+
+        def save(s):
+            row = s.get(Character, char_id)
+            if row.version != body.version:
+                raise HTTPException(409, "someone else changed this sheet; reload it and try again")
+            row.sheet, row.version = sheet.model_dump(), row.version + 1
+            return row
+        return full(await db.write(save), look)
+
     @r.delete("/{char_id}")
     async def remove(cid: int, char_id: int, user: User = Depends(current_user)):
         load(cid, char_id, user)
