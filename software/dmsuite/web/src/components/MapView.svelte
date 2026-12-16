@@ -6,6 +6,7 @@
   import { api, ApiError } from "../lib/api";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
+  import type { Roller } from "../lib/fmt";
   import TokenPanel from "./TokenPanel.svelte";
   import Initiative from "./Initiative.svelte";
 
@@ -13,9 +14,9 @@
   type Scene = { id: number; name: string; asset: string; width: number; height: number; grid: number;
                  cols: number; rows: number; source?: string };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
-  let { campaign, isGm, members, changes, me, send, point }:
+  let { campaign, isGm, members, changes, me, send, point, roll }:
     { campaign: number; isGm: boolean; members: Member[]; changes: number; me: number;
-      send: (m: Record<string, unknown>) => Promise<void>; point: Point | null } = $props();
+      send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller } = $props();
 
   let tokens = $state<any[]>([]);
   let drawings = $state<any[]>([]);
@@ -91,6 +92,7 @@
       // a reload mid-drag still applies; the dragged token keeps following the pointer, and a drag of a
       // token that has gone (removed, hidden) stops (review K6)
       tokens = t.tokens;
+      settleClaims();
       if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
       if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
       drawings = t.drawings; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
@@ -269,18 +271,27 @@
   async function searchMonsters() {
     mhits = mq.trim() ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=monster&limit=8&q=${encodeURIComponent(mq)}`) : [];
   }
+  // Squares promised to adds still on their way: two quick adds otherwise land on one square, because the
+  // second picks its spot before the reload that shows the first. A claim lasts until a loaded token list
+  // has a token there (a load can return early when a newer one replaces it), or until the add fails.
+  const claimed = new Set<string>();
+  function settleClaims() {
+    for (const t of tokens) claimed.delete(`${Math.floor(t.x)},${Math.floor(t.y)}`);
+  }
   async function addToken(body: Record<string, unknown>) {
     if (!scene) return;
     error = "";
     const cx = Math.floor((vx + vw / 2) / scene.grid), cy = Math.floor((vy + vh / 2) / scene.grid);
-    const taken = new Set<string>();
+    const taken = new Set<string>(claimed);
     for (const t of tokens) for (let i = 0; i < Math.max(1, t.size); i++) for (let j = 0; j < Math.max(1, t.size); j++)
       taken.add(`${Math.floor(t.x) + i},${Math.floor(t.y) + j}`);
     const spot = freeSquare(cx, cy, taken, scene.cols, scene.rows);
+    const key = `${spot.x},${spot.y}`;
+    claimed.add(key);
     try {
       await api("POST", `/api/campaigns/${campaign}/tokens`, { scene: scene.id, x: spot.x, y: spot.y, hidden: addHidden, ...body });
       await load();
-    } catch (e) { error = (e as Error).message; }
+    } catch (e) { error = (e as Error).message; claimed.delete(key); }
   }
   function zoom(f: number) { zoomAt(vx + vw / 2, vy + vh / 2, f); }
 </script>
@@ -433,7 +444,8 @@
         {/each}
       </svg>
       <div class="under">
-        {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} />{/if}
+        {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} {roll}
+                               targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc").map((t) => t.name)} />{/if}
         {#if initiative && (isGm || initiative.entries.length)}
           <Initiative {campaign} state={initiative} {isGm} mine={mineToken} {tokens} changed={load} />{/if}
       </div>

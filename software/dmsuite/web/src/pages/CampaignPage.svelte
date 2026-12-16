@@ -113,9 +113,10 @@
   async function quick(x: string) { expr = x; await sendRoll(); }
 
   // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
-  async function rollFrom(e: string, l: string, kind?: string) {
+  async function rollFrom(e: string, l: string, kind?: string, target?: string) {
     error = "";
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...(kind ? { card: { kind } } : {}) });
+    const card = kind ? { card: { kind, ...(target ? { target } : {}) } } : {};
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card });
           lastRoll = l; }
     catch (err) { error = String(err); }
   }
@@ -175,7 +176,7 @@
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
 <div class:hidden={tab !== "table"}>
-  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} />
+  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom} />
 </div>
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">

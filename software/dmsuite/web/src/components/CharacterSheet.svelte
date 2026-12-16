@@ -118,7 +118,7 @@
           <div class="line">
             <span>{a.name}</span>
             <button class="small" onclick={() => r(`d20${signed(a.to_hit)}`, `${a.name} attack`, "attack")} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
-            <button class="small ghost" onclick={() => r(a.damage, `${a.name} damage`)}>{a.damage} {a.damage_type}</button>
+            <button class="small ghost" onclick={() => r(a.damage, `${a.name} damage`, "damage")} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
           </div>
         {/each}
         {#if Object.keys(d.spellcasting).length}

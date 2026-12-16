@@ -1,11 +1,13 @@
 <script lang="ts">
   // The selected token (TASKS T2.8): HP, conditions and damage for those allowed; a health word otherwise.
   import { api } from "../lib/api";
+  import { signed, type Roller } from "../lib/fmt";
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                       "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
-  let { campaign, token, isGm, me, changed }: { campaign: number; token: any; isGm: boolean; me: number;
-                                                changed: () => void } = $props();
+  let { campaign, token, isGm, me, changed, roll, targets }:
+    { campaign: number; token: any; isGm: boolean; me: number; changed: () => void; roll: Roller;
+      targets: string[] } = $props();
   let amount = $state(0);
   let error = $state("");
   const mine = $derived(token.controllers?.includes(me));
@@ -18,6 +20,21 @@
   }
   const hit = (sign: number) => run(() => api("POST", `${url}/damage`, { amount: sign * Math.abs(amount) }));
   const patch = (body: object) => run(() => api("PATCH", url, body));
+  // Your own character's attacks, rolled from the map against a chosen target (T2.14)
+  let attacks = $state<any[]>([]);
+  let target = $state("");
+  $effect(() => {
+    const cid = token.kind === "pc" && mine ? token.character : null;
+    attacks = [];
+    if (cid == null) return;
+    let live = true;
+    api("GET", `/api/campaigns/${campaign}/characters/${cid}`)
+      .then((c: any) => { if (live) attacks = c.derived?.attacks ?? []; })
+      .catch(() => {});
+    return () => { live = false; };
+  });
+  $effect(() => { if (target && !targets.includes(target)) target = ""; });
+
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
     patch({ conditions: now.includes(c) ? now.filter((x) => x !== c) : [...now, c] });
@@ -57,10 +74,25 @@
               data-testid="tp-init">To initiative</button>
     </div>
   {/if}
+  {#if attacks.length}
+    <div class="stack qa" data-testid="quick-attacks">
+      <label class="row small-text">target
+        <select bind:value={target} data-testid="qa-target"><option value="">none</option>
+          {#each targets as t}<option value={t}>{t}</option>{/each}</select></label>
+      {#each attacks as a}
+        <div class="row"><span class="grow">{a.name}</span>
+          <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", target || undefined)}
+                  data-testid={`qa-atk-${a.slug}`}>{signed(a.to_hit)}</button>
+          <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", target || undefined)}
+                  data-testid={`qa-dmg-${a.slug}`}>{a.damage}</button></div>
+      {/each}
+    </div>
+  {/if}
   {#if error}<p class="error">{error}</p>{/if}
 </div>
 
 <style>
+  .grow { flex: 1; }
   .tp { font-size: 0.9rem; }
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
