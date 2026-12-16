@@ -39,13 +39,18 @@ class Server:
         env = dict(os.environ, DMSUITE_DATA_DIR=str(self.data_dir), DMSUITE_CAMPAIGN_ROOTS=json.dumps([str(self.campaigns)]),
                    DMSUITE_PORT=str(self.port), DMSUITE_BCRYPT_ROUNDS="4")
         self.proc = subprocess.Popen([sys.executable, "-m", "dmsuite", "serve"], cwd=SOFTWARE, env=env)
-        for _ in range(100):
+        # a deadline in time, not tries: refused connections return at once, so 100 tries could be 10 s, less
+        # than a busy machine needs to load the compendium. A server that exits says so straight away.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"server exited with code {self.proc.returncode}")
             try:
                 if httpx.get(f"{self.url}/api/health", timeout=0.5).status_code == 200:
                     return
             except httpx.HTTPError:
                 time.sleep(0.1)
-        raise RuntimeError("server didn't start")
+        raise RuntimeError("server didn't start in 45 s")
 
     def stop(self):
         self.proc.terminate()
@@ -86,33 +91,7 @@ def log_texts(page) -> list[str]:
 def test_dm_and_two_players_play_and_survive_a_restart(server):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        dm, p1, p2 = (browser.new_context().new_page() for _ in range(3))
-
-        # the DM sets up the server and opens the demo campaign
-        dm.goto(server.url)
-        dm.get_by_test_id("username").fill("dungeonmaster")
-        dm.get_by_test_id("password").fill("correct horse")
-        dm.get_by_test_id("submit").click()
-        dm.get_by_test_id("add-lantern-road-demo").click()
-        expect(dm.get_by_test_id("status")).to_have_text("open")
-
-        links = []
-        for _ in range(2):
-            dm.get_by_test_id("invite-make").click()
-            field = dm.get_by_test_id("invite-url")
-            expect(field).to_have_value(re.compile("/#/invite/"))
-            if links:
-                expect(field).not_to_have_value(links[-1])
-            links.append(field.input_value())
-
-        # each player signs up through an invite and opens the campaign
-        for page, name, link in ((p1, "aria", links[0]), (p2, "bram", links[1])):
-            page.goto(link)
-            page.get_by_test_id("username").fill(name)
-            page.get_by_test_id("password").fill("hunter2hunter2")
-            page.get_by_test_id("submit").click()
-            page.get_by_test_id("campaign-link").click()
-            expect(page.get_by_test_id("status")).to_have_text("open")
+        dm, p1, p2 = open_table(browser, server)       # the DM opens the demo; two players join
 
         p1.get_by_test_id("chat-input").fill("Hello from Aria")
         p1.get_by_test_id("chat-send").click()
@@ -338,4 +317,211 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         if os.environ.get("DMSUITE_SHOTS"):                       # for a person to look at the table
             dm.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/dm.png", full_page=True)
             p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/player.png", full_page=True)
+        browser.close()
+
+
+# --- Phase 2 exit (T2.14) ------------------------------------------------------------------------------
+def open_table(browser, server):
+    """A DM opens the demo campaign and two players join through invites."""
+    dm, p1, p2 = (browser.new_context().new_page() for _ in range(3))
+    dm.goto(server.url)
+    dm.get_by_test_id("username").fill("dungeonmaster")
+    dm.get_by_test_id("password").fill("correct horse")
+    dm.get_by_test_id("submit").click()
+    dm.get_by_test_id("add-lantern-road-demo").click()
+    expect(dm.get_by_test_id("status")).to_have_text("open")
+    links = []
+    for _ in range(2):
+        dm.get_by_test_id("invite-make").click()
+        field = dm.get_by_test_id("invite-url")
+        expect(field).to_have_value(re.compile("/#/invite/"))
+        if links:
+            expect(field).not_to_have_value(links[-1])
+        links.append(field.input_value())
+    for page, name, link in ((p1, "aria", links[0]), (p2, "bram", links[1])):
+        page.goto(link)
+        page.get_by_test_id("username").fill(name)
+        page.get_by_test_id("password").fill("hunter2hunter2")
+        page.get_by_test_id("submit").click()
+        page.get_by_test_id("campaign-link").click()
+        expect(page.get_by_test_id("status")).to_have_text("open")
+    return dm, p1, p2
+
+
+def make_fighter(page, name):
+    page.get_by_test_id("tab-characters").click()
+    page.get_by_test_id("char-new").click()
+    page.get_by_test_id("nc-name").fill(name)
+    page.get_by_test_id("nc-class").select_option("fighter")
+    for a, v in (("str", "16"), ("dex", "14"), ("con", "14")):
+        page.get_by_test_id(f"nc-{a}").fill(v)
+    page.get_by_test_id("nc-armor").select_option("chain-mail")
+    page.get_by_test_id("nc-weapons").select_option("longsword")
+    page.get_by_test_id("nc-create").click()
+    expect(page.get_by_test_id("sheet-ac")).to_contain_text("16")
+    page.get_by_test_id("tab-table").click()
+
+
+def token(page, name):
+    return page.locator(f"[data-testid=token][data-name='{name}']")
+
+
+def centres(dm):
+    """Every token's centre in map units, from the DM's view (which includes hidden ones)."""
+    out = {}
+    for name, tf in dm.eval_on_selector_all("[data-testid=token]",
+                                            "els => els.map(e => [e.dataset.name, e.getAttribute('transform')])"):
+        x, y = re.match(r"translate\(([-\d.]+) ([-\d.]+)\)", tf).groups()
+        out[name] = (float(x), float(y))
+    return out
+
+
+def step(page, dm, name):
+    """Drag a token one square to a free neighbour, judged on the DM's map, so it never ends on a token the
+    player can't see (and no click later lands on two stacked tokens)."""
+    grid = float(dm.get_by_test_id("map-image").get_attribute("width")) / 20
+    at = centres(dm)
+    me = at.pop(name)
+    for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+        dest = (me[0] + dx * grid, me[1] + dy * grid)
+        if all(abs(dest[0] - x) > grid / 2 or abs(dest[1] - y) > grid / 2 for x, y in at.values()):
+            break
+    page.get_by_test_id("map-image").scroll_into_view_if_needed()   # the attack buttons below may have scrolled it
+    img = page.get_by_test_id("map-image").bounding_box()
+    square = img["width"] / 20
+    box = token(page, name).bounding_box()
+    cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    page.mouse.move(cx + dx * square / 2, cy + dy * square / 2, steps=3)
+    page.mouse.move(cx + dx * square, cy + dy * square, steps=3)
+    page.mouse.up()
+    expect(token(dm, name)).not_to_have_attribute("transform", f"translate({me[0]:g} {me[1]:g})")
+
+
+def players_never_see_the_hidden_goblin(*pages):
+    for pg in pages:
+        expect(pg.get_by_test_id("token")).to_have_count(3)
+        expect(pg.locator("body")).not_to_contain_text("Goblin 2")
+        expect(pg.locator("body")).not_to_contain_text(re.compile(r"HP \d+ / 7"))   # a goblin's HP, anywhere
+
+
+def attack(pg, dm, who, target):
+    """A player attacks from their token with a card, then rolls damage; the DM applies the rolled damage.
+    Returns the damage."""
+    token(pg, who).click()
+    pg.get_by_test_id("qa-target").select_option(target)
+    pg.get_by_test_id("qa-atk-longsword").click()
+    expect(pg.get_by_test_id("roll-card").last).to_contain_text(f"{who}: Longsword attack vs {target}")
+    pg.get_by_test_id("qa-dmg-longsword").click()
+    card = pg.get_by_test_id("roll-card").last
+    expect(card).to_contain_text(f"{who}: Longsword damage vs {target}")
+    dmg = int(card.locator("strong").inner_text())
+    expect(dm.get_by_test_id("roll-card").last).to_contain_text(f"damage vs {target}")
+    token(dm, target).click()
+    dm.get_by_test_id("tp-amount").fill(str(dmg))
+    dm.get_by_test_id("tp-damage").click()
+    return dmg
+
+
+def test_phase2_exit_two_rounds_of_combat(server):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_fighter(p2, "Kell")
+        players = {"Aria": p1, "Kell": p2}
+
+        # the DM imports and shows the demo map, then adds both PCs, a goblin and a hidden goblin
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("map-image")).to_be_attached()
+        for name in players:
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        goblin = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        goblin.click()
+        dm.get_by_test_id("add-hidden").check()
+        goblin.click()
+        dm.get_by_test_id("add-hidden").uncheck()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        assert len(set(centres(dm).values())) == 4       # quick adds each get their own square
+        players_never_see_the_hidden_goblin(p1, p2)
+
+        # initiative: the DM adds everyone and rolls for the goblins; each player rolls for their own PC
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(4)
+        dm.get_by_test_id("init-roll-monsters").click()
+        for name, pg in players.items():
+            pg.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-roll").click()
+        expect(dm.get_by_test_id("init-roll")).to_have_count(0)
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("init-entry")).to_have_count(3)        # not the hidden goblin
+        dm.get_by_test_id("init-start").click()
+
+        # two full rounds: each PC moves, attacks the goblin with a card and rolls damage, which the DM
+        # applies; a visible goblin's turn hurts a PC; the hidden goblin's turn passes unseen by players
+        hits, dealt, goblin_turns = 0, 0, 0
+        turns = dm.get_by_test_id("log-turn")
+        for _ in range(12):
+            expect(dm.get_by_test_id("init-round")).to_have_text(re.compile(r"round \d"))
+            if dm.get_by_test_id("init-round").inner_text() == "round 3":
+                break
+            n = turns.count()
+            now = dm.locator("[data-testid=init-entry].now .grow").inner_text().strip()
+            if now in players:
+                pg = players[now]
+                expect(pg.get_by_test_id("init-next")).to_have_count(1)      # "End my turn"
+                step(pg, dm, now)
+                if hits == 0:                          # a reload must not rebuild the attack buttons (review X1)
+                    token(pg, now).click()
+                    panel = pg.get_by_test_id("quick-attacks").element_handle()
+                hits += 1
+                dealt += attack(pg, dm, now, "Goblin")
+                expect(dm.get_by_test_id("tp-hp")).to_contain_text(f"HP {max(0, 7 - dealt)} ")
+                if hits == 1:
+                    assert panel.evaluate("e => e.isConnected")
+                pg.get_by_test_id("init-next").click()
+            else:
+                if now == "Goblin":                                    # it hits Aria for 2
+                    goblin_turns += 1
+                    token(dm, "Aria").click()
+                    dm.get_by_test_id("tp-amount").fill("2")
+                    dm.get_by_test_id("tp-damage").click()
+                dm.get_by_test_id("init-next").click()
+            expect(turns).to_have_count(n + 1)
+            players_never_see_the_hidden_goblin(p1, p2)
+            token(p1, "Goblin").click()                               # a health word, never a number
+            expect(p1.get_by_test_id("tp-health")).to_be_visible()
+            expect(p1.get_by_test_id("tp-hp")).to_have_count(0)
+        expect(dm.get_by_test_id("init-round")).to_have_text("round 3")
+        assert hits == 4
+        token(p1, "Goblin").click()
+        expect(p1.get_by_test_id("tp-health")).to_have_text("Looks down")
+        token(p1, "Aria").click()
+        assert goblin_turns == 2
+        expect(p1.get_by_test_id("tp-hp")).to_contain_text(f"HP {12 - 2 * goblin_turns} / 12")   # from her sheet
+
+        # the DM reveals the hidden goblin, the party brings it down, and combat ends
+        token(dm, "Goblin 2").click()
+        dm.get_by_test_id("tp-hide").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("token")).to_have_count(4)
+            expect(pg.get_by_test_id("init-entry")).to_have_count(4)
+        dealt2 = 0
+        for _ in range(10):                                            # Kell's longsword brings it down
+            dealt2 += attack(p2, dm, "Kell", "Goblin 2")
+            if dealt2 >= 7:
+                break
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text("HP 0 ")
+        token(p2, "Goblin 2").click()
+        expect(p2.get_by_test_id("tp-health")).to_have_text("Looks down")
+        expect(p2.get_by_test_id("tp-hp")).to_have_count(0)
+        dm.once("dialog", lambda d: d.accept())
+        dm.get_by_test_id("init-end").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("init-entry")).to_have_count(0)
+        if os.environ.get("DMSUITE_SHOTS"):
+            p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/exit_player.png", full_page=True)
         browser.close()
