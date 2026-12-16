@@ -220,7 +220,7 @@ def build(app) -> APIRouter:
                 out["controllers"] = sorted(set(out["controllers"]) | {ch.owner_id})
         if tok.kind != "pc":                        # players always see their party; fog hides the rest
             sc = s.get(Scene, tok.scene_id)
-            out["fogged"] = not F.visible(sc.fog if sc else None, tok.x + tok.size / 2, tok.y + tok.size / 2)
+            out["fogged"] = not F.token_visible(sc.fog if sc else None, tok.x, tok.y, tok.size)
         return out
 
     def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None) -> list:
@@ -231,9 +231,9 @@ def build(app) -> APIRouter:
             evs.append(as_dict(append(s, cid, actor, "token.changed", {"token": after}, "gm")))
         else:
             evs.append(as_dict(append(s, cid, actor, "token.removed", {"id": tid, "scene": scene}, "gm")))
-        b = project_token(before, gm=False) if before else None
-        a = project_token(after, gm=False) if after else None
-        if a != b:
+        viewers = {None, *(before or {}).get("controllers", []), *(after or {}).get("controllers", [])}
+        if any((project_token(before, False, v) if before else None) != (project_token(after, False, v) if after else None)
+               for v in viewers):
             evs.append(table_notice(s, cid, actor))
         return evs
 
@@ -273,7 +273,7 @@ def build(app) -> APIRouter:
         for e in tr.order():
             if e.get("token") is not None:
                 tok = s.get(Token, e["token"])
-                if tok is None or tok.scene_id != scene or project_token(full_token(s, tok, looks), gm=False) is None:
+                if tok is None or tok.scene_id != scene or project_token(full_token(s, tok, looks), False, uid) is None:
                     continue
             pc = e.get("token") is not None and tok is not None and tok.kind == "pc"
             # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
@@ -347,7 +347,7 @@ def build(app) -> APIRouter:
     def visible_here(s, tok: Token, full: dict, uid: int) -> None:
         """For players: a token that's hidden, on the GM layer or on a scene they aren't shown answers like a
         missing one, so status codes don't tell them apart (review K2)."""
-        if project_token(full, gm=False) is None or shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id:
+        if project_token(full, False, uid) is None or shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id:
             raise HTTPException(404, "no such token")
 
     # --- assets -----------------------------------------------------------------------------------------
@@ -360,9 +360,9 @@ def build(app) -> APIRouter:
             if allowed and m.role not in GM:
                 sid = shown_scene_id(s, cid, user.id)
                 sc = s.get(Scene, sid) if sid is not None else None
-                allowed = sc is not None and (sc.asset == h or s.scalar(
-                    select(Token.id).where(Token.scene_id == sc.id, Token.art == h, Token.hidden.is_(False),
-                                           Token.layer == "token").limit(1)) is not None)
+                allowed = sc is not None and (sc.asset == h or any(       # fog counts too (review F6)
+                    project_token(full_token(s, t, Looks(cid)), False, user.id) is not None
+                    for t in s.scalars(select(Token).where(Token.scene_id == sc.id, Token.art == h))))
         p = store.path(h) if allowed else None
         if p is None:
             raise HTTPException(404, "no such image")
@@ -542,11 +542,14 @@ def build(app) -> APIRouter:
             out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, user.id, cid)
             if sc is not None:
                 for tok in s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id)):
-                    p = project_token(full_token(s, tok, looks), gm)
+                    p = project_token(full_token(s, tok, looks), gm, user.id)
                     if p is not None:
                         tokens.append(p)
-                drawings = [d for d in (sc.drawings or []) if gm or (
-                    d.get("layer") == "token" and any(F.visible(sc.fog, x, y) for x, y in d.get("points", [])))]
+                if gm:
+                    drawings = list(sc.drawings or [])
+                else:                               # the lit part of each table drawing (review F3)
+                    drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
+                                for lit in [F.lit_points(sc.fog, d.get("points", []))] if lit]
                 fog = sc.fog or {}
                 out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
@@ -658,7 +661,7 @@ def build(app) -> APIRouter:
                 tok.hp = tok.hp_max
             s.flush()
             after = full_token(s, tok, looks)
-            return project_token(after, gm), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
+            return project_token(after, gm, user.id), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -697,7 +700,7 @@ def build(app) -> APIRouter:
                 tok.hp, tok.temp_hp = hp, temp
             s.flush()
             after = full_token(s, tok, looks)
-            return project_token(after, gm), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
+            return project_token(after, gm, user.id), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -740,7 +743,7 @@ def build(app) -> APIRouter:
         if tok is None or tok.kind != "pc":
             return False
         full = full_token(s, tok, looks)
-        return uid in full["controllers"] and project_token(full, gm=False) is not None
+        return uid in full["controllers"] and project_token(full, False, uid) is not None
 
     @r.post("/initiative/add")
     async def init_add(cid: int, body: InitAdd, user: User = Depends(current_user)):
@@ -880,9 +883,13 @@ def build(app) -> APIRouter:
     @r.post("/scenes/{sid}/fog")
     async def edit_fog(cid: int, sid: int, body: FogEdit, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
+        if body.model_dump(exclude_none=True) == {}:
+            raise HTTPException(422, "nothing to change")                                         # F8
         for r_ in (body.reveal, body.hide):
             if r_ is not None and not all(math.isfinite(v) and abs(v) < 1e4 for v in r_):
                 raise HTTPException(422, "rectangles are four numbers on the map")
+            if r_ is not None and (r_[0] == r_[2] or r_[1] == r_[3]):
+                raise HTTPException(422, "a rectangle needs some width and height")               # F7
 
         def save(s):
             sc = scene_of(s, cid, sid)
@@ -893,11 +900,14 @@ def build(app) -> APIRouter:
                 f = F.reveal_all(f, sc.cols, sc.rows)
             elif body.all == "hide":
                 f = F.hide_all(f)
-            if body.reveal is not None:
-                f = F.reveal(f, body.reveal)
-            if body.hide is not None:
-                f = F.hide(f, body.hide)
-            sc.fog = {"enabled": bool(f.get("enabled")), "revealed": f.get("revealed")}
+            try:
+                if body.reveal is not None:
+                    f = F.reveal(f, body.reveal)
+                if body.hide is not None:
+                    f = F.hide(f, body.hide)
+            except F.FogTooDetailed as e:
+                raise HTTPException(422, str(e))
+            sc.fog = {"enabled": bool(f.get("enabled")), "revealed": f.get("revealed"), "rev": f.get("rev")}
             evs = [as_dict(append(s, cid, user.id, "fog.changed", {"scene": sid}, "gm")), table_notice(s, cid, user.id)]
             return {"fog": sc.fog}, evs
         out, evs = await db.write(save)
@@ -929,7 +939,7 @@ def build(app) -> APIRouter:
                  "width": body.width, "points": [[round(x, 3), round(y, 3)] for x, y in body.points]}
             sc.drawings = [*(sc.drawings or []), d]
             evs = [as_dict(append(s, cid, user.id, "drawing.added", {"scene": sid, "drawing": d}, "gm"))]
-            if body.layer == "token":
+            if body.layer == "token" and F.lit_points(sc.fog, d["points"]):      # nothing to say about fog (F8)
                 evs.append(table_notice(s, cid, user.id))
             return d, evs
         d, evs = await db.write(save)
@@ -950,7 +960,7 @@ def build(app) -> APIRouter:
                 raise HTTPException(403, "you can erase only your own drawings")
             sc.drawings = [x for x in sc.drawings if x.get("id") != did]
             evs = [as_dict(append(s, cid, user.id, "drawing.removed", {"scene": sid, "id": did}, "gm"))]
-            if d.get("layer") == "token":
+            if d.get("layer") == "token" and F.lit_points(sc.fog, d.get("points", [])):
                 evs.append(table_notice(s, cid, user.id))
             return evs
         await emit(cid, await db.write(save))

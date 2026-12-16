@@ -26,10 +26,12 @@ def health_word(hp, hp_max) -> str | None:
     return "hurt" if hp < hp_max else "unhurt"
 
 
-def project_token(tok: dict, gm: bool) -> dict | None:
+def project_token(tok: dict, gm: bool, viewer: int | None = None) -> dict | None:
+    """What one viewer gets of a token. A fogged token still reaches the players who control it (review F5)."""
     if gm:
         return dict(tok)
-    if tok.get("hidden") or tok.get("layer") != "token" or tok.get("fogged"):
+    fogged = tok.get("fogged") and viewer not in (tok.get("controllers") or [])
+    if tok.get("hidden") or tok.get("layer") != "token" or fogged:
         return None
     out = {k: v for k, v in tok.items() if k not in ("hidden", "layer", "fogged")}
     if tok.get("kind") != "pc":

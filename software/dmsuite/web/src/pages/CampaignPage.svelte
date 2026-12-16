@@ -82,7 +82,7 @@
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
-                          if (/^(scene|token|drawing|table|initiative)/.test(e.type)) tableChanges += 1;
+                          if (/^(scene|token|drawing|table|initiative|fog)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;
@@ -122,12 +122,18 @@
 
   // a handout the DM shows to the table opens for everyone (T2.13)
   let handout = $state<{ title: string; url: string } | null>(null);
+  let handoutSeq = 0;
   async function showHandout(path: string, title: string) {
-    const res = await fetch(`/api/campaigns/${id}/codex-image/${path.split("/").map(encodeURIComponent).join("/")}`,
-                            { headers: { Authorization: `Bearer ${token() ?? ""}` } });
-    if (!res.ok) return;
-    if (handout) URL.revokeObjectURL(handout.url);
-    handout = { title, url: URL.createObjectURL(await res.blob()) };
+    const mine = ++handoutSeq;                  // only the newest handout opens (review F9)
+    try {
+      const res = await fetch(`/api/campaigns/${id}/codex-image/${path.split("/").map(encodeURIComponent).join("/")}`,
+                              { headers: { Authorization: `Bearer ${token() ?? ""}` } });
+      if (!res.ok || mine !== handoutSeq) return;
+      const blob = await res.blob();
+      if (mine !== handoutSeq) return;
+      if (handout) URL.revokeObjectURL(handout.url);
+      handout = { title, url: URL.createObjectURL(blob) };
+    } catch { /* a handout that fails to load just doesn't open */ }
   }
   function closeHandout() { if (handout) URL.revokeObjectURL(handout.url); handout = null; }
 

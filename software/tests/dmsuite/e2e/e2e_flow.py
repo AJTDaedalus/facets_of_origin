@@ -312,6 +312,7 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         dm.get_by_test_id("fog-on").check()
         expect(p1.get_by_test_id("token")).to_have_count(1)
         expect(p1.get_by_test_id("fog")).to_have_count(1)
+        expect(dm.get_by_test_id("fog")).to_have_count(1)        # the DM's own map reloads too (review F1)
         if os.environ.get("DMSUITE_SHOTS"):
             dm.get_by_test_id("tab-table").click()     # already there; keeps the shot steady
             p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/fog_player.png", full_page=True)

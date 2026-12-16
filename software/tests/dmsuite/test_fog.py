@@ -49,8 +49,7 @@ def test_fog_hides_tokens_and_drawings_from_players(table, client):
 
 
 def test_fog_hides_combatants_and_refuses_moves(table, client):
-    gob = add(client, table, kind="monster", monster="goblin", x=6, y=5,
-              controllers=[table["members"]["player_user"]]).json()
+    gob = add(client, table, kind="monster", monster="goblin", x=6, y=5).json()   # not theirs (see F5)
     client.post(f"{table['base']}/initiative/add", json={"tokens": [gob["id"]]}, headers=auth(table["tokens"]["dm"]))
     fog(client, table, enabled=True, reveal=[0, 0, 2, 2])
     assert view(client, table, "player")["initiative"]["entries"] == []

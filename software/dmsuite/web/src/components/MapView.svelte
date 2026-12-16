@@ -119,11 +119,13 @@
   // pings from anyone shown this scene fade after two seconds
   $effect(() => {
     const p = point;
-    if (!p || !scene || p.scene !== scene.id) return;
-    // untracked: otherwise removing the ping re-runs this effect, which adds it back
-    untrack(() => { pings = [...pings, p]; });
-    // by key: the array holds Svelte's proxy of p, never p itself
-    setTimeout(() => (pings = pings.filter((q) => q.at !== p.at)), 2000);
+    // untracked: otherwise removing the ping, or any change of scene, re-runs this and adds it back (F2)
+    untrack(() => {
+      if (!p || !scene || p.scene !== scene.id || pings.some((q) => q.at === p.at)) return;
+      pings = [...pings, p];
+      // by key: the array holds Svelte's proxy of p, never p itself
+      setTimeout(() => (pings = pings.filter((q) => q.at !== p.at)), 2000);
+    });
   });
 
   function fit() {
