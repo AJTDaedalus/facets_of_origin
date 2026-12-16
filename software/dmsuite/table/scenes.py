@@ -17,6 +17,7 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 MAX_SIDE = 8192
+MAX_PIXELS = 36_000_000            # about 6000 x 6000; a 140 x 100 ft map at 140 px a square is 11 Mpx
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_UVTT_BYTES = 60 * 1024 * 1024
 MAX_WALL_ITEMS = 20000
@@ -51,7 +52,10 @@ def clean_image(data: bytes) -> StoredImage:
         w, h = im.size
         if w < 1 or h < 1 or max(w, h) > MAX_SIDE:
             raise SceneFileError(f"images are limited to {MAX_SIDE} px a side")
+        if w * h > MAX_PIXELS:
+            raise SceneFileError(f"images are limited to {MAX_PIXELS // 1_000_000} million pixels")
         fmt = im.format
+        im.seek(0)
         im.load()
     except SceneFileError:
         raise
@@ -62,6 +66,11 @@ def clean_image(data: bytes) -> StoredImage:
         im.convert("RGB").save(out, "JPEG", quality=90)
         mime = "image/jpeg"
     else:
+        if im.mode.startswith("I") or im.mode == "F":       # 16- and 32-bit greys: scale, don't clip (review S3)
+            import numpy as np
+            arr = np.asarray(im, dtype=np.float64)
+            top = 65535.0 if im.mode.startswith("I;16") or arr.max() > 255 else 255.0
+            im = Image.fromarray(np.clip(arr / top * 255.0 + 0.5, 0, 255).astype("uint8"), "L")
         im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info else "RGB")
         im.save(out, "PNG", compress_level=3)
         mime = "image/png"
@@ -103,8 +112,8 @@ def read_dd2vtt(data: bytes) -> SceneFile:
         raise SceneFileError("the file is too large")
     try:
         d = json.loads(data)
-    except (ValueError, UnicodeDecodeError):
-        raise SceneFileError("not a Universal VTT file (it isn't JSON)") from None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise SceneFileError("not a Universal VTT file (it isn't readable JSON)") from None
     if not isinstance(d, dict) or not isinstance(d.get("resolution"), dict):
         raise SceneFileError("not a Universal VTT file (no resolution)")
     res = d["resolution"]
@@ -123,11 +132,54 @@ def read_dd2vtt(data: bytes) -> SceneFile:
     for got, want, axis in ((image.width, cols * grid, "width"), (image.height, rows * grid, "height")):
         if abs(got - want) > max(2, want * 0.01):
             raise SceneFileError(f"the image {axis} ({got} px) doesn't match the grid ({want:g} px)")
-    walls = {}
-    for key in ("line_of_sight", "objects_line_of_sight", "portals", "lights"):
-        v = d.get(key)
-        walls[key] = v if isinstance(v, list) and len(v) <= MAX_WALL_ITEMS else []
-    return SceneFile(image, grid, cols, rows, walls)
+    return SceneFile(image, grid, cols, rows, clean_walls(d))
+
+
+def _pt(v):
+    if isinstance(v, dict):
+        x, y = v.get("x"), v.get("y")
+        if all(isinstance(n, (int, float)) and not isinstance(n, bool) and abs(n) < 1e6 for n in (x, y)):
+            return {"x": x, "y": y}
+    return None
+
+
+def _line(v):
+    if not isinstance(v, list) or len(v) > 10000:
+        return None
+    pts = [p for p in map(_pt, v) if p is not None]
+    return pts if len(pts) >= 2 else None
+
+
+def clean_walls(d: dict) -> dict:
+    """Only the fields Phase 3 reads, as plain numbers, with a cap on the total (review S9)."""
+    budget = [200_000]
+
+    def take(n: int) -> bool:
+        budget[0] -= n
+        return budget[0] >= 0
+    out = {"line_of_sight": [], "objects_line_of_sight": [], "portals": [], "lights": []}
+    for key in ("line_of_sight", "objects_line_of_sight"):
+        for v in (d.get(key) if isinstance(d.get(key), list) else [])[:MAX_WALL_ITEMS]:
+            ln = _line(v)
+            if ln and take(len(ln)):
+                out[key].append(ln)
+    for p in (d.get("portals") if isinstance(d.get("portals"), list) else [])[:MAX_WALL_ITEMS]:
+        if not isinstance(p, dict) or _pt(p.get("position")) is None or _line(p.get("bounds")) is None:
+            continue
+        rot = p.get("rotation")
+        if take(3):
+            out["portals"].append({"position": _pt(p["position"]), "bounds": _line(p["bounds"]),
+                                   "rotation": rot if isinstance(rot, (int, float)) and not isinstance(rot, bool) else 0,
+                                   "closed": p.get("closed") is not False, "freestanding": p.get("freestanding") is True})
+    for l in (d.get("lights") if isinstance(d.get("lights"), list) else [])[:MAX_WALL_ITEMS]:
+        if not isinstance(l, dict) or _pt(l.get("position")) is None:
+            continue
+        num = lambda k, dflt: l.get(k) if isinstance(l.get(k), (int, float)) and not isinstance(l.get(k), bool) else dflt
+        color = l.get("color") if isinstance(l.get("color"), str) and len(l.get("color")) <= 9 else "ffffffff"
+        if take(1):
+            out["lights"].append({"position": _pt(l["position"]), "range": num("range", 0),
+                                  "intensity": num("intensity", 1), "color": color, "shadows": l.get("shadows") is True})
+    return out
 
 
 def read_image_scene(data: bytes, grid) -> SceneFile:
@@ -172,9 +224,11 @@ def map_library(folder: Path, limit: int = 2000) -> list[str]:
                 continue
             p = Path(dirpath) / name
             try:
-                if not p.resolve().is_relative_to(root):
+                real = p.resolve()
+                if not real.is_relative_to(maps.resolve()) or \
+                        any(x.startswith(".") for x in real.relative_to(root).parts):
                     continue
-            except OSError:
+            except (OSError, ValueError):
                 continue
             out.append(p.relative_to(root).as_posix())
             if len(out) >= limit:
@@ -185,14 +239,18 @@ def map_library(folder: Path, limit: int = 2000) -> list[str]:
 def resolve_source(folder: Path, rel: str) -> Path:
     """A map file named relative to the campaign folder; it must sit under `maps/`, outside hidden folders."""
     root = Path(folder).resolve()
-    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\0" in rel:
         raise FileNotFoundError(rel)
     parts = Path(rel).parts
     if not parts or parts[0] != "maps" or any(p.startswith(".") for p in parts):
         raise FileNotFoundError(rel)
-    p = (root / rel).resolve()
-    if not p.is_relative_to(root / "maps") or not p.is_file():
-        raise FileNotFoundError(rel)
+    try:
+        p = (root / rel).resolve()
+        inside = p.relative_to(root)
+        if not p.is_relative_to(root / "maps") or any(x.startswith(".") for x in inside.parts) or not p.is_file():
+            raise FileNotFoundError(rel)
+    except (OSError, ValueError):
+        raise FileNotFoundError(rel) from None
     return p
 
 

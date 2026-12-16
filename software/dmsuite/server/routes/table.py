@@ -20,6 +20,7 @@ from dmsuite.table.scenes import (MAX_IMAGE_BYTES, MAX_UVTT_BYTES, AssetStore, S
 
 GM = ("dm", "codm")
 UVTT = (".dd2vtt", ".uvtt")
+DECODE = asyncio.Semaphore(2)            # at most two images decoded at once (review S4)
 
 
 class ImportBody(BaseModel):
@@ -113,10 +114,11 @@ def build(app) -> APIRouter:
             if len(body) > MAX_IMAGE_BYTES:
                 raise HTTPException(413, f"images are limited to {MAX_IMAGE_BYTES // (1024 * 1024)} MB")
         try:
-            image = await asyncio.to_thread(clean_image, bytes(body))
+            async with DECODE:
+                image = await asyncio.to_thread(clean_image, bytes(body))
         except SceneFileError as e:
             raise HTTPException(422, str(e))
-        h = store.put(image)
+        h = await asyncio.to_thread(store.put, image)
         await db.write(lambda s: remember_asset(s, cid, h, image))
         return {"hash": h, "mime": image.mime, "width": image.width, "height": image.height}
 
@@ -150,13 +152,16 @@ def build(app) -> APIRouter:
             raise HTTPException(422, "the file is too large")
         if suffix not in UVTT and body.grid is None:
             raise HTTPException(422, "an image needs its grid size in pixels")
-        data = p.read_bytes()
         try:
-            sf = await asyncio.to_thread(read_dd2vtt, data) if suffix in UVTT else \
-                await asyncio.to_thread(read_image_scene, data, body.grid)
+            async with DECODE:
+                data = await asyncio.to_thread(p.read_bytes)
+                sf = await asyncio.to_thread(read_dd2vtt, data) if suffix in UVTT else \
+                    await asyncio.to_thread(read_image_scene, data, body.grid)
         except SceneFileError as e:
             raise HTTPException(422, str(e))
-        h = store.put(sf.image)
+        except OSError:
+            raise HTTPException(404, "can't read that map file")
+        h = await asyncio.to_thread(store.put, sf.image)
         name = (body.name or "").strip() or scene_name(body.source)
 
         def save(s):
@@ -220,7 +225,10 @@ def build(app) -> APIRouter:
                 if body.scene is None and st.scene_id is None:
                     return None
                 st.scene_id = body.scene
-                return as_dict(append(s, cid, user.id, "scene.changed", {"scene": body.scene}, "all"))
+                # players with a scene of their own see no change; the log says so for them (review S12)
+                kept = sorted(int(u) for u in (st.overrides or {}))
+                return as_dict(append(s, cid, user.id, "scene.changed",
+                                      {"scene": body.scene, "unchanged_for": kept}, "all"))
             m = membership(s, body.user, cid)
             if m is None:
                 raise HTTPException(404, "no such member")

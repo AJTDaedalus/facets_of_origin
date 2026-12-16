@@ -1,7 +1,7 @@
 <script lang="ts">
   // The table's map (TASKS T2.4), drawn in SVG (DECISIONS P2-D1): the scene image, its grid, pan and zoom.
   // GMs also get the map library and the scene list, and choose what everyone, or one player, is shown.
-  import { api } from "../lib/api";
+  import { api, ApiError } from "../lib/api";
   import { assetUrl } from "../lib/assets";
 
   type Member = { user_id: number; username: string; role: string };
@@ -28,20 +28,36 @@
   const players = $derived(members.filter((m) => m.role === "player" || m.role === "spectator"));
   const sceneName = (id: number | null | undefined) => scenes.find((s) => s.id === id)?.name ?? "nothing";
 
+  // Only the newest load may change what's on screen (review S6). The old image is dropped as soon as the
+  // scene changes, so a new scene never shows the last one's picture (S5).
+  let loadSeq = 0;
   async function load() {
+    const mine = ++loadSeq;
     error = "";
     try {
-      const t = await api("GET", `/api/campaigns/${campaign}/table${isGm && preview !== null ? `?scene=${preview}` : ""}`);
-      const fresh = !scene || !t.scene || scene.id !== t.scene.id;
+      let t;
+      try {
+        t = await api("GET", `/api/campaigns/${campaign}/table${isGm && preview !== null ? `?scene=${preview}` : ""}`);
+      } catch (e) {
+        if (isGm && preview !== null && (e as ApiError).status === 404) { preview = null; return; }   // S7
+        throw e;
+      }
+      if (mine !== loadSeq) return;
+      const fresh = !scene || !t.scene || scene.id !== t.scene.id || scene.asset !== t.scene.asset;
+      if (fresh) image = "";
       scene = t.scene;
       if (isGm) { active = t.active; overrides = t.overrides; }
       if (scene && fresh) fit();
-      image = scene ? await assetUrl(campaign, scene.asset) : "";
-      if (isGm) {
-        scenes = await api("GET", `/api/campaigns/${campaign}/scenes`);
-        library = await api("GET", `/api/campaigns/${campaign}/map-library`);
+      if (scene) {
+        const url = await assetUrl(campaign, scene.asset);
+        if (mine === loadSeq) image = url;
       }
-    } catch (e) { error = (e as Error).message; }
+      if (isGm) {
+        const [sc, lib] = await Promise.all([api("GET", `/api/campaigns/${campaign}/scenes`),
+                                             api("GET", `/api/campaigns/${campaign}/map-library`)]);
+        if (mine === loadSeq) { scenes = sc; library = lib; }
+      }
+    } catch (e) { if (mine === loadSeq) error = (e as Error).message; }
   }
   $effect(() => { changes; preview; load(); });
 
@@ -87,9 +103,14 @@
     ev.preventDefault();
     const p = toMap(ev);
     const f = Math.min(4, Math.max(0.25, Math.exp(ev.deltaY * 0.0015)));
+    zoomAt(p.x, p.y, f);
+  }
+  // zoom by f around a map point, between three squares across and four map widths (review S11)
+  function zoomAt(x: number, y: number, f: number) {
+    if (!scene) return;
     const nw = Math.min(scene.width * 4, Math.max(scene.grid * 3, vw * f));
     const s = nw / vw;
-    vx = p.x - (p.x - vx) * s; vy = p.y - (p.y - vy) * s; vw = nw; vh = vh * s;
+    vx = x - (x - vx) * s; vy = y - (y - vy) * s; vw = nw; vh = vh * s;
   }
   let drag: { x: number; y: number; vx: number; vy: number; k: number } | null = null;
   function down(ev: PointerEvent) {
@@ -104,11 +125,7 @@
     vy = drag.vy - (ev.clientY - drag.y) * drag.k;
   }
   function up() { drag = null; }
-  function zoom(f: number) {
-    if (!scene) return;
-    const cx = vx + vw / 2, cy = vy + vh / 2;
-    vw *= f; vh *= f; vx = cx - vw / 2; vy = cy - vh / 2;
-  }
+  function zoom(f: number) { zoomAt(vx + vw / 2, vy + vh / 2, f); }
 </script>
 
 <div class="mapwrap">

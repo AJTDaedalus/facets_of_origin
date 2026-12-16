@@ -26,7 +26,8 @@
   let tableChanges = $state(0);
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed"]);
-  const logged = $derived(events.filter((e) => LOGGED.has(e.type)));
+  const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
+    !(e.type === "scene.changed" && (e.payload.unchanged_for ?? []).includes(myId))));     // review S12
   let today = $state<{ label: string; weekday: string } | null>(null);
   async function loadDate() {
     try { today = (await api("GET", `/api/campaigns/${id}/calendar`)).today; } catch { today = null; }
