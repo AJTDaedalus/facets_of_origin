@@ -2,6 +2,7 @@
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
   import Compendium from "../components/Compendium.svelte";
+  import Characters from "../components/Characters.svelte";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -17,8 +18,9 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
-  let tab = $state<"table" | "compendium">("table");
+  let tab = $state<"table" | "characters" | "compendium">("table");
   let lastRoll = $state("");
+  let myId = $state(0);
   let inviteUrl = $state("");
 
   const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
@@ -40,7 +42,7 @@
     const t = new Table(cid, token() ?? "", (e) => { events = [...events, e]; },
                         (s, detail) => {
                           status = s;
-                          if (s === "open" && detail) role = detail;
+                          if (s === "open" && detail) { role = detail; myId = t.userId; }
                           if (s === "closed" && detail) error = detail;
                         });
     t.start();
@@ -83,12 +85,15 @@
 <div class="row tabs">
   <h2>{title}</h2><span class="muted">{role}</span>
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
+  <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
   {#if lastRoll && tab !== "table"}<span class="muted" data-testid="last-roll">rolled: {lastRoll}</span>{/if}
   <span class="status" data-testid="status">{status}</span>
 </div>
 {#if tab === "compendium"}
   <Compendium campaign={id} roll={rollFrom} />
+{:else if tab === "characters"}
+  <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">
