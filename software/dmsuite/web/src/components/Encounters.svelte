@@ -23,7 +23,8 @@
   }
   load();
 
-  const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  const slugify = (s: string) =>
+    s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || `encounter-${Date.now()}`;
   async function find() {
     hits = q.trim() ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=monster&limit=12&q=${encodeURIComponent(q)}`) : [];
   }
@@ -38,15 +39,18 @@
       const e = await api("GET", `/api/campaigns/${campaign}/encounters/${s}`);
       slug = s; name = e.name; notes = e.notes; links = e.links;
       picks = e.monsters.map((m: any) => ({ slug: m.slug, count: m.count, name: m.name }));
-      partyText = ""; result = e;
+      partyText = e.party_override ? e.party_override.join(", ") : "";     // keep a saved override (review N4)
+      result = e;
     } catch (err) { error = (err as Error).message; }
   }
   async function save() {
     error = "";
+    const creating = !slug;
     const s = slug || slugify(name);
-    const party = partyText.trim() ? partyText.split(/[ ,]+/).map(Number) : null;
+    const parts = partyText.split(/[ ,]+/).filter((x) => x.trim() !== "");
+    const party = parts.length ? parts.map(Number) : null;
     try {
-      await api("PUT", `/api/campaigns/${campaign}/encounters/${s}`,
+      await api("PUT", `/api/campaigns/${campaign}/encounters/${s}${creating ? "?create=true" : ""}`,
                 { name, monsters: picks.map(({ slug, count }) => ({ slug, count })), party_levels: party, links, notes });
       slug = s;
       result = await api("GET", `/api/campaigns/${campaign}/encounters/${s}`);
@@ -80,12 +84,16 @@
       <div class="row">
         <input type="number" min="1" max="100" bind:value={p.count} style="width:4.5rem" data-testid={`enc-count-${p.slug}`} />
         <span>{p.name ?? p.slug}</span>
+        {#if result?.monsters?.find((m: any) => m.slug === p.slug)?.xp_unknown}<span class="error">XP unknown</span>{/if}
         <button class="small ghost" onclick={() => picks.splice(i, 1)}>remove</button>
       </div>
     {/each}
     <label class="stack">Linked codex entries
       <select multiple bind:value={links} size="4" data-testid="enc-links">
         {#each codex as c}<option value={c.path}>{c.title}</option>{/each}
+        {#each links.filter((l) => !codex.some((c) => c.path === l)) as missing}
+          <option value={missing}>{missing} (not in the book)</option>
+        {/each}
       </select>
     </label>
     <textarea rows="3" placeholder="Notes" bind:value={notes}></textarea>

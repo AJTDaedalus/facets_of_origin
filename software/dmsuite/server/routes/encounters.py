@@ -19,6 +19,39 @@ from dmsuite.server.routes.campaigns import require_role
 from dmsuite.storage.models import Campaign, Character, User
 
 GM = ("dm", "codm")
+
+
+def _xp_by_cr(compendium) -> dict[float, int]:
+    """CR -> XP, read from every SRD monster."""
+    import json
+    from fractions import Fraction
+    out = {}
+    with compendium.lock:
+        rows = compendium.db.execute("SELECT data FROM entry WHERE kind = 'monster' AND campaign_id IS NULL").fetchall()
+    for (raw,) in rows:
+        d = json.loads(raw)
+        try:
+            out[float(Fraction(str(d["challenge_rating"])))] = int(d["xp"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def monster_xp(data: dict, table: dict) -> tuple[int, bool]:
+    """(XP, unknown). A readable non-negative `xp` wins; otherwise the XP for its CR; otherwise unknown."""
+    from fractions import Fraction
+    raw = data.get("xp")
+    try:
+        xp = int(str(raw).replace(",", "").strip()) if raw is not None and not isinstance(raw, (list, dict)) else None
+    except ValueError:
+        xp = None
+    if xp is not None and xp >= 0:
+        return xp, False
+    try:
+        cr = float(Fraction(str(data["challenge_rating"])))
+    except (KeyError, ValueError, ZeroDivisionError, TypeError):
+        return 0, True
+    return (table[cr], False) if cr in table else (0, True)
 SLUG = re.compile(r"[a-z0-9][a-z0-9\-]{0,63}")
 
 
@@ -39,6 +72,7 @@ def build(app) -> APIRouter:
     r = APIRouter(prefix="/api/campaigns/{cid}/encounters")
     db = app.state.db
     write_lock = threading.Lock()
+    xp_table: dict = {}
 
     def folder(cid: int) -> Path:
         with db.session() as s:
@@ -53,22 +87,34 @@ def build(app) -> APIRouter:
         return e["data"] if e else None
 
     def party(cid: int) -> list[int]:
+        """The levels of the campaign's characters; a sheet that doesn't validate is left out."""
         with db.session() as s:
             rows = s.scalars(select(Character).where(Character.campaign_id == cid)).all()
-        return [sum(c.level for c in Sheet.model_validate(ch.sheet).classes) for ch in rows]
+        out = []
+        for ch in rows:
+            try:
+                out.append(sum(c.level for c in Sheet.model_validate(ch.sheet).classes))
+            except Exception:
+                continue
+        return out
 
     def evaluate(cid: int, enc: Encounter) -> dict:
+        if not xp_table:
+            xp_table.update(_xp_by_cr(app.state.compendium))
         monsters, total = [], 0
         for p in enc.monsters:
             d = monster(cid, p.slug) or {}
-            xp = int(d.get("xp", 0) or 0)
+            xp, unknown = monster_xp(d, xp_table)
             total += xp * p.count
             monsters.append({"slug": p.slug, "count": p.count, "name": d.get("name", p.slug),
-                             "cr": d.get("challenge_rating"), "xp": xp, "missing": not d})
+                             "cr": d.get("challenge_rating"), "xp": xp, "xp_unknown": unknown, "missing": not d})
         levels = enc.party_levels if enc.party_levels is not None else party(cid)
-        b = E.budget(levels)
-        return {**enc.model_dump(), "monsters": monsters, "total_xp": total, "party_levels": levels, "budget": b,
-                "rating": E.rating(total, b) if levels else "no party"}
+        try:
+            b = E.budget(levels)
+        except ValueError as e:
+            raise HTTPException(409, f"party levels: {e}")
+        return {**enc.model_dump(), "party_override": enc.party_levels, "monsters": monsters, "total_xp": total,
+                "party_levels": levels, "budget": b, "rating": E.rating(total, b) if levels else "no party"}
 
     def path(cid: int, slug: str) -> Path:
         if not SLUG.fullmatch(slug):
@@ -105,9 +151,11 @@ def build(app) -> APIRouter:
         return {"slug": slug, **evaluate(cid, read(path(cid, slug)))}
 
     @r.put("/{slug}")
-    def put(cid: int, slug: str, enc: Encounter, user: User = Depends(current_user)):
+    def put(cid: int, slug: str, enc: Encounter, create: bool = False, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         p = path(cid, slug)
+        if create and p.exists():
+            raise HTTPException(409, "an encounter with that name already exists; pick another name")
         if is_inside(p, REPO_ROOT):
             raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
         for m in enc.monsters:
