@@ -53,7 +53,10 @@ def test_property_current_is_always_an_entry(specs, ops):
     tr.start()
     for op in ops:
         if op == "delay":
-            tr.delay(tr.current()["id"])
+            try:
+                tr.delay(tr.current()["id"])
+            except ValueError:
+                assert tr.order()[-1]["id"] == tr.cur        # only the last has no one to wait for
         else:
             getattr(tr, op)()
         assert tr.current() in tr.order() and tr.round >= 1

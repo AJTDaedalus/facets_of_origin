@@ -75,17 +75,23 @@ class Tracker:
             self.round -= 1
             self.cur = order[-1]["id"]
 
-    def delay(self, eid: str) -> None:
-        """The combatant waits: it moves to just after the one that follows it, and if it held the turn, the
-        turn passes on."""
+    def delay(self, eid: str, among: set[str] | None = None) -> None:
+        """The combatant waits: it moves to just after the next combatant (the next one in `among`, when
+        given, so a player's delay never takes its place from a combatant they can't see; review N2). If it
+        held the turn, the turn passes on. Raises ValueError when there's no one after it."""
         order = self.order()
         i = next((k for k, e in enumerate(order) if e["id"] == eid), -1)
-        if i < 0 or i + 1 >= len(order):
-            return
-        e, after = self.find(eid), order[i + 1]
-        e["init"], e["dex"], e["tie"] = after.get("init"), after.get("dex", 0), (after.get("tie") or 0) - 1e-9
+        later = [x for x in order[i + 1:] if among is None or x["id"] in among] if i >= 0 else []
+        if not later:
+            raise ValueError("no one acts after this combatant")
+        e, after = self.find(eid), later[0]
+        nxt = order[i + 1]
+        # Renumber the tiebreaks to match the current order, then slot in just after `after` (review N7).
+        for k, x in enumerate(order):
+            self.find(x["id"])["tie"] = float(len(order) - k)
+        e["init"], e["dex"], e["tie"] = after.get("init"), after.get("dex", 0), self.find(after["id"])["tie"] - 0.5
         if self.cur == eid:
-            self.cur = after["id"]
+            self.cur = nxt["id"]
 
     def remove(self, eid: str) -> None:
         order = self.order()
@@ -94,7 +100,12 @@ class Tracker:
             return
         if self.cur == eid:
             rest = [e for e in order if e["id"] != eid]
-            self.cur = (order[i + 1]["id"] if i + 1 < len(order) else rest[0]["id"]) if rest else None
+            if i + 1 < len(order):
+                self.cur = order[i + 1]["id"]
+            elif rest:                              # the last one's turn: the top of the order, a new round (N6)
+                self.cur, self.round = rest[0]["id"], self.round + 1
+            else:
+                self.cur = None
         self.entries = [e for e in self.entries if e["id"] != eid]
         if not self.entries:
             self.active, self.round, self.cur = False, 0, None

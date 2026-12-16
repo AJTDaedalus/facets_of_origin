@@ -113,6 +113,10 @@ class InitEntry(BaseModel):
     entry: str = Field(max_length=40)
 
 
+class InitNext(BaseModel):
+    from_: str | None = Field(None, alias="from", max_length=40)   # the turn the caller saw (review N10)
+
+
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
 MAX_COMBATANTS = 60
@@ -259,7 +263,10 @@ def build(app) -> APIRouter:
                 tok = s.get(Token, e["token"])
                 if tok is None or tok.scene_id != scene or project_token(full_token(s, tok, looks), gm=False) is None:
                     continue
-            shown.append({"id": e["id"], "name": e["name"], "init": e.get("init"), "token": e.get("token")})
+            pc = e.get("token") is not None and tok is not None and tok.kind == "pc"
+            # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
+            shown.append({"id": e["id"], "name": e["name"], "init": e.get("init") if pc else None,
+                          "rolled": e.get("init") is not None, "pc": pc, "token": e.get("token")})
         cur = tr.cur if any(e["id"] == tr.cur for e in shown) else None
         return {"active": tr.active, "round": tr.round, "current": cur, "entries": shown}
 
@@ -450,6 +457,17 @@ def build(app) -> APIRouter:
                 for u in moved:
                     events.append(as_dict(append(s, cid, user.id, "scene.changed",
                                                  {"scene": st.scene_id, "user": int(u)}, f"gm+{u}")))
+            gone = set(s.scalars(select(Token.id).where(Token.scene_id == sid)))
+            tr = Tracker(st.initiative)
+            if gone and any(e.get("token") in gone for e in tr.entries):    # its combatants leave the tracker (N9)
+                looks = Looks(cid)
+                before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
+                for e in [e for e in tr.order() if e.get("token") in gone]:
+                    tr.remove(e["id"])
+                st.initiative = tr.to_dict()
+                s.delete(sc)
+                s.flush()
+                return events + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
             s.delete(sc)
             return events
         events = await db.write(remove)
@@ -751,6 +769,8 @@ def build(app) -> APIRouter:
                 e = entry_or_404(tr, body.who)
                 if not gm and not controls(s, e, user.id, looks):
                     raise HTTPException(403, "you roll initiative only for your own character")
+                if not gm and e.get("init") is not None:
+                    raise HTTPException(409, "you've rolled initiative already; ask the GM to change it")   # N3
                 todo = [e]
             evs = []
             for e in todo:
@@ -760,7 +780,10 @@ def build(app) -> APIRouter:
                 card = {"kind": "initiative", "nat": r.parts[0]["dice"][0]["v"]}
                 payload = {"expr": r.expr, "label": f"{e['name']}: initiative", "total": r.total, "text": r.text,
                            "secret": gm, "parts": r.parts, "card": card}
-                evs.append(as_dict(append(s, cid, user.id, "roll", payload, "gm" if gm and body.who == "monsters" else "all")))
+                tok = s.get(Token, e["token"]) if e.get("token") is not None else None
+                public = not gm or (tok is not None and tok.kind == "pc")    # a GM's roll for anyone else is secret (N1)
+                payload["secret"] = not public
+                evs.append(as_dict(append(s, cid, user.id, "roll", payload, "all" if public else "gm")))
             return evs
         return await change_initiative(cid, user, gm, fn)
 
@@ -788,11 +811,14 @@ def build(app) -> APIRouter:
         def fn(s, tr):
             if not tr.entries:
                 raise HTTPException(422, "add combatants first")
+            waiting = [e["name"] for e in tr.entries if e.get("init") is None]
+            if waiting:
+                raise HTTPException(422, f"still to roll initiative: {', '.join(waiting[:6])}")      # N8
             tr.start()
         return await change_initiative(cid, user, True, fn)
 
     @r.post("/initiative/next")
-    async def init_next(cid: int, user: User = Depends(current_user)):
+    async def init_next(cid: int, body: InitNext | None = None, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ("dm", "codm", "player"))
         gm = m.role in GM
         looks = Looks(cid)
@@ -803,6 +829,8 @@ def build(app) -> APIRouter:
             cur = tr.current()
             if not gm and (cur is None or not controls(s, cur, user.id, looks)):
                 raise HTTPException(403, "only the GM, or the player whose turn it is, ends a turn")
+            if body is not None and body.from_ is not None and body.from_ != tr.cur:
+                raise HTTPException(409, "the turn has already moved on")                          # N10
             tr.next()
         return await change_initiative(cid, user, gm, fn)
 
@@ -821,7 +849,11 @@ def build(app) -> APIRouter:
             e = entry_or_404(tr, body.entry)
             if not gm and (tr.cur != e["id"] or not controls(s, e, user.id, looks)):
                 raise HTTPException(403, "you can delay only your own character, on its turn")
-            tr.delay(e["id"])
+            among = None if gm else {x["id"] for x in tracker_view(s, tr, False, looks, user.id, cid)["entries"]}
+            try:
+                tr.delay(e["id"], among)
+            except ValueError as err:
+                raise HTTPException(409, str(err))
         return await change_initiative(cid, user, gm, fn)
 
     @r.post("/initiative/end")

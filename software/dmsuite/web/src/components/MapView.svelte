@@ -27,7 +27,11 @@
   let art = $state<Record<string, string>>({});
   let initiative = $state<any>(null);
   const turnToken = $derived(initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current)?.token ?? null : null);
-  const mineToken = (id: number | null) => id !== null && (tokens.find((t) => t.id === id)?.controllers ?? []).includes(me);
+  // the turn buttons follow the server: a player acts for their own PC token (review N12)
+  const mineToken = (id: number | null) => {
+    const t = id === null ? undefined : tokens.find((x) => x.id === id);
+    return !!t && t.kind === "pc" && (t.controllers ?? []).includes(me);
+  };
   const sel = $derived(tokens.find((t) => t.id === selected) ?? null);
 
   let scene = $state<Scene | null>(null);

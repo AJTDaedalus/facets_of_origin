@@ -1561,3 +1561,9 @@ and `docs/DESIGN_dm_suite.md`.
   initiative tracker covers the whole campaign, but each player may be shown a different scene, so each
   player whose view changed gets their own copy, cut to the combatants on their scene. Phase 3's
   per-player vision will use the same audience.
+- **P2-D7. What players see of initiative.** Players see every visible combatant's place in the order,
+  their party's initiative numbers, and whether a monster has rolled, but not a monster's number (review
+  N4). A GM's roll for anyone but a PC is secret. When a combatant a player can't see holds the turn,
+  the player sees that combat is running but no current turn (review N5). That tells them something is
+  acting, which most tables say out loud anyway. Name-only entries (a lair action) are visible to everyone.
+  A hidden ambusher needs a hidden token.

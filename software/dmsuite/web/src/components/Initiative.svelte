@@ -22,7 +22,7 @@
     {#if tr?.active}<span class="muted" data-testid="init-round">round {tr.round}</span>{/if}</div>
   {#each tr?.entries ?? [] as e (e.id)}
     <div class="row entry" class:now={e.id === tr.current} data-testid="init-entry">
-      <b class="num">{e.init ?? "–"}</b><span class="grow">{e.name}</span>
+      <b class="num">{e.init ?? (e.rolled ? "·" : "–")}</b><span class="grow">{e.name}</span>
       {#if e.init === null && (isGm || mine(e.token))}
         <button class="small" onclick={() => post("roll", { who: e.id })} data-testid="init-roll">Roll</button>{/if}
       {#if isGm}<button class="ghost small" onclick={() => post("remove", { entry: e.id })} title="Remove">✕</button>{/if}
@@ -32,7 +32,7 @@
   {#if tr?.active && (isGm || myTurn)}
     <div class="row">
       {#if isGm}<button class="ghost small" onclick={() => post("prev")}>Back</button>{/if}
-      <button class="small" onclick={() => post("next")} data-testid="init-next">{isGm ? "Next turn" : "End my turn"}</button>
+      <button class="small" onclick={() => post("next", { from: tr.current })} data-testid="init-next">{isGm ? "Next turn" : "End my turn"}</button>
       {#if current && (isGm || myTurn)}<button class="ghost small" onclick={() => post("delay", { entry: current.id })}>Delay</button>{/if}
     </div>
   {/if}

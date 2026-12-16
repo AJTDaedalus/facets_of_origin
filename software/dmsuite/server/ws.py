@@ -22,6 +22,7 @@ once ({"type": "closed", "reason"} is sent before a forced close), and tokens ex
 import asyncio
 import json
 import math
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -44,9 +45,24 @@ ROLL_DETAIL_MAX = 30       # above this many dice, a roll event keeps its text a
 CARD_KINDS = ("attack", "damage", "save", "check", "initiative", "spell")
 
 
-def roll_card(card, parts: list) -> dict | None:
-    """A roll's card (TASKS T2.11), checked. A d20 card notes the first d20 kept, and an attack card whether
-    it's a natural 20 or 1."""
+D20_TERM = re.compile(r"^\d*d20(k[hl]1|r[<>]?\d+|ro[<>]?\d+)*$")
+
+
+def natural(parts: list, expr: str = "") -> int | None:
+    """The natural d20 of a roll, when there is exactly one: one d20 term that keeps one die, and nothing that
+    scales the total. Two d20 terms, 2d20 kept whole, exploding dice or a multiplier have none (review N11)."""
+    if "*" in expr or "/" in expr:
+        return None
+    d20s = [p for p in parts if "d20" in p["expr"]]
+    if len(d20s) != 1 or not D20_TERM.match(d20s[0]["expr"]):
+        return None
+    kept = [d["v"] for d in d20s[0].get("dice", []) if d.get("kept", True)]
+    return kept[0] if len(kept) == 1 else None
+
+
+def roll_card(card, parts: list, expr: str = "") -> dict | None:
+    """A roll's card (TASKS T2.11), checked. A d20 card notes the natural d20, when the roll has one, and an
+    attack card whether it's a natural 20 or 1."""
     if card is None:
         return None
     if not isinstance(card, dict) or card.get("kind") not in CARD_KINDS:
@@ -58,12 +74,11 @@ def roll_card(card, parts: list) -> dict | None:
             raise CommandError("a card's target is a name of at most 80 characters")
         out["target"] = target
     if card["kind"] in ("attack", "save", "check", "initiative"):
-        d20 = next((p for p in parts if p["expr"].split("k")[0].split("d")[-1] == "20"), None)
-        kept = [d["v"] for d in (d20 or {}).get("dice", []) if d.get("kept", True)]
-        if kept:
-            out["nat"] = kept[0]
+        nat = natural(parts, expr)
+        if nat is not None:
+            out["nat"] = nat
             if card["kind"] == "attack":
-                out["crit"], out["fumble"] = kept[0] == 20, kept[0] == 1
+                out["crit"], out["fumble"] = nat == 20, nat == 1
     return out
 
 
@@ -233,7 +248,7 @@ class Hub:
                 result = roll(str(msg.get("expr", ""))[:300])
             except DiceError as e:
                 raise CommandError(str(e)) from None
-            card = roll_card(msg.get("card"), result.parts)
+            card = roll_card(msg.get("card"), result.parts, result.expr)
             secret = bool(msg.get("secret"))
             audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
             dice = sum(len(p["dice"]) for p in result.parts)
