@@ -38,7 +38,7 @@ def test_demo_book_indexes_with_links_and_backlinks():
 def test_broken_links_and_change_detection(tmp_path):
     (tmp_path / "a.md").write_text("# A\nSee [[b]] and [[nowhere]].\n")
     (tmp_path / "b.md").write_text("# B\n")
-    b = Book(tmp_path)
+    b = Book(tmp_path, min_interval=0)
     b.refresh()
     assert b.broken_links() == [("a", "nowhere")]
     (tmp_path / "b.md").unlink()
@@ -107,9 +107,9 @@ def test_reveal_makes_a_table_event(codex, client):
 def test_player_search_and_backlinks_only_over_revealed(codex, client):
     t, cid = codex["tokens"], codex["cid"]
     client.post(f"/api/campaigns/{cid}/codex/keeper/reveal", json={}, headers=auth(t["dm"]))
-    assert client.get(f"/api/campaigns/{cid}/codex/search?q=tunnel", headers=auth(t["player"])).json() == []
-    assert client.get(f"/api/campaigns/{cid}/codex/search?q=warm", headers=auth(t["player"])).json() == []
-    assert [h["path"] for h in client.get(f"/api/campaigns/{cid}/codex/search?q=tunnel", headers=auth(t["dm"])).json()] == ["inn"]
+    assert client.get(f"/api/campaigns/{cid}/codex-search?q=tunnel", headers=auth(t["player"])).json() == []
+    assert client.get(f"/api/campaigns/{cid}/codex-search?q=warm", headers=auth(t["player"])).json() == []
+    assert [h["path"] for h in client.get(f"/api/campaigns/{cid}/codex-search?q=tunnel", headers=auth(t["dm"])).json()] == ["inn"]
     keeper = client.get(f"/api/campaigns/{cid}/codex/keeper", headers=auth(t["player"])).json()
     assert keeper["backlinks"] == []                                   # the inn links here but is hidden
 
@@ -118,9 +118,9 @@ def test_status_reports_broken_links_and_orphaned_reveals(codex, client, campaig
     t, cid = codex["tokens"], codex["cid"]
     client.post(f"/api/campaigns/{cid}/codex/keeper/reveal", json={}, headers=auth(t["dm"]))
     (campaigns_root / "vale" / "book" / "keeper.md").unlink()
-    st = client.get(f"/api/campaigns/{cid}/codex/status", headers=auth(t["dm"])).json()
-    assert ["inn", "keeper"] in st["broken_links"] and "keeper" in st["orphaned_reveals"]
-    assert client.get(f"/api/campaigns/{cid}/codex/status", headers=auth(t["player"])).status_code == 403
+    st = client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"])).json()
+    assert ["inn", "keeper"] in st["broken_links"] and "keeper" in st["cleared_reveals"]
+    assert client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["player"])).status_code == 403
 
 
 def test_book_path_cannot_point_into_the_public_repo(world, client, campaigns_root):

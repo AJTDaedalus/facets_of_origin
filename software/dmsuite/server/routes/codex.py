@@ -23,12 +23,13 @@ class RevealBody(BaseModel):
 
 
 def build(app) -> APIRouter:
-    r = APIRouter(prefix="/api/campaigns/{cid}/codex")
+    r = APIRouter(prefix="/api/campaigns/{cid}")
     db = app.state.db
     books: dict[int, Book] = {}
+    cleared: dict[int, list[str]] = {}
     lock = threading.Lock()
 
-    def book(cid: int) -> Book:
+    def book(cid: int, force: bool = False) -> Book:
         with db.session() as s:
             c = s.get(Campaign, cid)
         if c is None:
@@ -44,10 +45,26 @@ def build(app) -> APIRouter:
             raise HTTPException(409, "this campaign's book path points inside the public repo")
         with lock:
             b = books.get(cid)
-            if b is None or b.root != root:
+            if b is None or b.root != (root or folder / "__no_book__"):
                 b = books[cid] = Book(root if root else folder / "__no_book__")
-            b.refresh()
+        if b.refresh(force=force):
+            forget_vanished(cid, b)
         return b
+
+    def forget_vanished(cid: int, b: Book) -> None:
+        """A reveal whose entry has left the book is cleared, so a different file later created at that path
+        doesn't inherit it (review X10). The DM sees the cleared paths on the status page."""
+        present = set(b.entries)
+
+        def clear(s):
+            gone = sorted({p for p in s.scalars(select(Reveal.path).where(Reveal.campaign_id == cid))
+                           if p not in present})
+            if gone:
+                s.execute(delete(Reveal).where(Reveal.campaign_id == cid, Reveal.path.in_(gone)))
+            return gone
+        gone = db.write_sync(clear)
+        if gone:
+            cleared[cid] = sorted(set(cleared.get(cid, [])) | set(gone))
 
     def reveals(cid: int) -> dict[str, set]:
         """path -> revealed secret ids, for every revealed entry."""
@@ -68,54 +85,58 @@ def build(app) -> APIRouter:
             d["revealed"] = revealed
         return d
 
-    @r.get("")
+    @r.get("/codex")
     def listing(cid: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
-        b, vis = book(cid), reveals(cid)
+        snap, vis = book(cid).snap, reveals(cid)
         if m.role in GM:
-            return [summary(e, e.path in vis) for e in sorted(b.entries.values(), key=lambda e: e.path)]
-        return [summary(b.entries[p]) for p in sorted(vis) if p in b.entries]
+            return [summary(e, e.path in vis) for e in sorted(snap.entries.values(), key=lambda e: e.path)]
+        return [summary(snap.entries[p]) for p in sorted(vis) if p in snap.entries]
 
-    @r.get("/search")
+    @r.get("/codex-search")
     def search(cid: int, q: str = Query("", max_length=200), user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
-        return book(cid).search(q, gm=m.role in GM, visible=reveals(cid))
+        b = book(cid)
+        return b.search(q, gm=m.role in GM, visible=reveals(cid), snap=b.snap)
 
-    @r.get("/status")
-    def status(cid: int, user: User = Depends(current_user)):
+    @r.get("/codex-status")
+    def status(cid: int, refresh: bool = False, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
-        b, vis = book(cid), reveals(cid)
-        with db.session() as s:
-            revealed_paths = set(s.scalars(select(Reveal.path).where(Reveal.campaign_id == cid)))
-        return {"book": str(b.root), "entries": len(b.entries),
-                "broken_links": [list(x) for x in b.broken_links()],
-                "orphaned_reveals": sorted(p for p in revealed_paths if p not in b.entries),
-                "problems": b.problems + [f"{p}: {err}" for p, e in b.entries.items() for err in e.errors]}
+        b = book(cid, force=refresh)
+        snap = b.snap
+        return {"book": str(b.root), "entries": len(snap.entries),
+                "broken_links": [list(x) for x in b.broken_links(snap)],
+                "cleared_reveals": cleared.get(cid, []),
+                "problems": snap.problems + [f"{p}: {err}" for p, e in snap.entries.items() for err in e.errors]}
 
     def entry_or_404(b: Book, path: str):
-        e = b.entries.get(path)
+        e = b.snap.entries.get(path)
         if e is None:
             raise HTTPException(404, "no such entry")
         return e
 
-    @r.get("/{path:path}")
+    @r.get("/codex/{path:path}")
     def read(cid: int, path: str, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
         b, vis = book(cid), reveals(cid)
-        e = entry_or_404(b, path)
+        snap = b.snap
+        e = snap.entries.get(path)
+        if e is None:
+            raise HTTPException(404, "no such entry")
         if not gm and path not in vis:
             raise HTTPException(404, "no such entry")
         mine = vis.get(path, set())
 
         def target(t: str):
-            p = b.resolve(t)
+            p = b.resolve(t, snap)
             return p if p and (gm or p in vis) else None
 
         out = {**summary(e), "text": e.render(mine, gm=gm),
                "links": [{"target": l.target, "label": l.label, "resolved": target(l.target)}
                          for l in e.visible_links(mine, gm)],
-               "backlinks": [p for p in b.backlinks(path) if gm or (p in vis and _links_visibly(b, p, path, vis))],
+               "backlinks": [p for p in b.backlinks(path, snap)
+                             if gm or (p in vis and _links_visibly(b, snap, p, path, vis))],
                "secrets": [{"id": s.id, "revealed": s.id in mine} for s in e.secrets] if gm else []}
         if gm:
             out["revealed"] = path in vis
@@ -127,6 +148,8 @@ def build(app) -> APIRouter:
         e = entry_or_404(book(cid), path)
         if body.secret is not None and body.secret not in {s.id for s in e.secrets}:
             raise HTTPException(404, "no such secret in this entry")
+        if on and body.secret is not None and path not in reveals(cid):
+            raise HTTPException(409, "reveal the entry before its secrets")       # review X3: no title leak
 
         def change(s):
             where = (Reveal.campaign_id == cid, Reveal.path == path,
@@ -145,18 +168,19 @@ def build(app) -> APIRouter:
         await app.state.hub.broadcast(cid, ev)
         return {"ok": True}
 
-    @r.post("/{path:path}/reveal")
+    @r.post("/codex/{path:path}/reveal")
     async def reveal(cid: int, path: str, body: RevealBody, user: User = Depends(current_user)):
         return await set_reveal(cid, path, body, user, True)
 
-    @r.post("/{path:path}/hide")
+    @r.post("/codex/{path:path}/hide")
     async def hide(cid: int, path: str, body: RevealBody, user: User = Depends(current_user)):
         return await set_reveal(cid, path, body, user, False)
 
     return r
 
 
-def _links_visibly(b: Book, src: str, target: str, vis: dict) -> bool:
+def _links_visibly(b: Book, snap, src: str, target: str, vis: dict) -> bool:
     """Whether the revealed text of `src` (minus its hidden secrets) links to `target`."""
-    e = b.entries[src]
-    return any(b.resolve(l.target) == target for l in e.visible_links(vis.get(src, set()), gm=False))
+    e = snap.entries.get(src)
+    return e is not None and any(b.resolve(l.target, snap) == target
+                                 for l in e.visible_links(vis.get(src, set()), gm=False))

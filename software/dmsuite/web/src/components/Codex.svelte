@@ -14,20 +14,21 @@
   async function load() {
     rows = await api("GET", `/api/campaigns/${campaign}/codex`);
     if (entry) await open(entry.path, false);
-    if (isGm) status = await api("GET", `/api/campaigns/${campaign}/codex/status`);
+    if (isGm) status = await api("GET", `/api/campaigns/${campaign}/codex-status`);
   }
   $effect(() => { changes; load(); });
 
   async function search() {
-    hits = q.trim() ? await api("GET", `/api/campaigns/${campaign}/codex/search?q=${encodeURIComponent(q)}`) : null;
+    hits = q.trim() ? await api("GET", `/api/campaigns/${campaign}/codex-search?q=${encodeURIComponent(q)}`) : null;
   }
+  const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
   async function open(path: string, report = true) {
     error = "";
-    try { entry = await api("GET", `/api/campaigns/${campaign}/codex/${path.split("/").map(encodeURIComponent).join("/")}`); }
+    try { entry = await api("GET", `/api/campaigns/${campaign}/codex/${enc(path)}`); }
     catch (err) { entry = null; if (report) error = (err as Error).message; }
   }
   async function toggle(on: boolean, secret: string | null = null) {
-    await api("POST", `/api/campaigns/${campaign}/codex/${entry.path}/${on ? "reveal" : "hide"}`, { secret });
+    await api("POST", `/api/campaigns/${campaign}/codex/${enc(entry.path)}/${on ? "reveal" : "hide"}`, { secret });
     await load();
   }
   function follow(e: MouseEvent) {
@@ -51,10 +52,10 @@
       </button>
     {/each}
     {#if !rows.length}<p class="muted">{isGm ? "No entries in this campaign's book." : "Nothing revealed yet."}</p>{/if}
-    {#if isGm && status && (status.broken_links.length || status.orphaned_reveals.length || status.problems.length)}
+    {#if isGm && status && (status.broken_links.length || status.cleared_reveals.length || status.problems.length)}
       <div class="panel warn">
         {#each status.broken_links as [src, t]}<p>Broken link in {src}: [[{t}]]</p>{/each}
-        {#each status.orphaned_reveals as p}<p>Revealed entry missing from the book: {p}</p>{/each}
+        {#each status.cleared_reveals as p}<p>An entry left the book, so its reveal was cleared: {p}</p>{/each}
         {#each status.problems as p}<p>{p}</p>{/each}
       </div>
     {/if}

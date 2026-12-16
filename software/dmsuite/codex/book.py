@@ -1,18 +1,27 @@
-"""The codex (TASKS T1.9, T1.10): the setting book's Markdown, read in place (DESIGN D-S12).
+"""The codex (TASKS T1.9, T1.10; hardened after docs/REVIEW_dmsuite_p1_codex.md): the setting book's Markdown,
+read in place (DESIGN D-S12).
 
 Each `.md` file under the book folder is an entry, identified by its path without the extension
-(`people/mira`). Front matter (YAML between `---` lines) gives `kind`, `tags`, `aliases`, `title`,
-`status`, `date`. The title is the front matter's `title`, else the first `# heading`, else the file name.
+(`people/mira`). Hidden files and folders (a name starting with ".") and symlinks leading out of the book are
+skipped. Front matter (YAML between `---` lines) gives `kind`, `tags`, `aliases`, `title`, `status`, `date`.
+The title is the front matter's `title`, else the first `# heading` outside any secret, else the file name.
 
     [[target]]  [[target|label]]  [[target#Heading]]     links, resolved by path, file name, title or alias
-    :::secret id=name                                     a DM-only block; the id is optional (without one,
-    ...                                                   it's a hash of the text, so editing the text
-    :::                                                   hides it again)
+    :::secret id=name                                     a DM-only block; the id is optional
+    ...
+    :::
 
-Nothing here writes to the book. Reveal state is live table state, kept in the database.
+Secret blocks fail closed. Any line that looks like an opener starts one, whatever its indent, case, quote or
+list marker or attributes, even inside a code fence; a block with no closer runs to the end of the file; a
+`:::` inside a code fence that started within the block doesn't close it; a nested opener belongs to the
+outer block. Odd openers and unclosed blocks are reported to the DM. Without an id, a block's id is a hash of
+its text, so editing the text hides it again. Nothing here writes to the book.
 """
 import hashlib
+import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,7 +30,10 @@ import yaml
 MAX_FILES = 5000
 MAX_BYTES = 2 * 1024 * 1024
 LINK = re.compile(r"\[\[([^\]|#\n]+)(?:#([^\]|\n]+))?(?:\|([^\]\n]+))?\]\]")
-SECRET = re.compile(r"^:::secret(?:[ \t]+id=([A-Za-z0-9_\-]{1,48}))?[ \t]*\n(.*?)^:::[ \t]*$\n?", re.M | re.S)
+PREFIX = re.compile(r"^(?:\s*(?:>|[-*+]\s|\d+[.)]\s))*\s*")
+OPENER = re.compile(r"^:{3,}\s*secret\b(.*)$", re.I)
+CANONICAL_ID = re.compile(r"^\s+id=([A-Za-z0-9_\-]{1,48})\s*$")
+FENCE = re.compile(r"^(```|~~~)")
 
 
 @dataclass
@@ -37,39 +49,9 @@ class Link:
     label: str
 
 
-@dataclass
-class Entry:
-    path: str
-    title: str
-    kind: str = ""
-    tags: list = field(default_factory=list)
-    aliases: list = field(default_factory=list)
-    front: dict = field(default_factory=dict)
-    body: str = ""
-    secrets: list = field(default_factory=list)
-    links: list = field(default_factory=list)
-    errors: list = field(default_factory=list)
-
-    @property
-    def full_text(self) -> str:
-        return f"{self.title}\n{self.body}"
-
-    @property
-    def public_text(self) -> str:
-        return f"{self.title}\n{SECRET.sub('', self.body)}"
-
-    def render(self, revealed: set[str], gm: bool) -> str:
-        """The body for one viewer: unrevealed secret blocks removed (for a GM, every block is shown, marked)."""
-        def keep(m):
-            sid = m.group(1) or _secret_id(m.group(2))
-            if gm:
-                return f"> **Secret ({sid}{', revealed' if sid in revealed else ''})**\n>\n" + \
-                       "\n".join("> " + line for line in m.group(2).rstrip("\n").split("\n")) + "\n\n"
-            return m.group(2) + "\n" if sid in revealed else ""
-        return SECRET.sub(keep, self.body)
-
-    def visible_links(self, revealed: set[str], gm: bool) -> list[Link]:
-        return [Link(t, a, lab) for t, a, lab in _links(self.render(revealed, gm))]
+def _core(line: str) -> str:
+    """A line without indent and quote or list markers, for recognising block markers."""
+    return PREFIX.sub("", line, count=1).rstrip()
 
 
 def _secret_id(text: str) -> str:
@@ -81,6 +63,99 @@ def _links(text: str) -> list[tuple[str, str | None, str]]:
             for m in LINK.finditer(text)]
 
 
+def split_secrets(body: str) -> tuple[list, list[str]]:
+    """Body -> segments, each ("text", str) or ("secret", raw_id_or_None, inner_text), and problems."""
+    lines = body.split("\n")
+    segs, problems, buf = [], [], []
+    i = 0
+    while i < len(lines):
+        core = _core(lines[i])
+        m = OPENER.match(core)
+        if not m:
+            buf.append(lines[i])
+            i += 1
+            continue
+        if buf:
+            segs.append(("text", "\n".join(buf) + "\n"))
+            buf = []
+        attrs = m.group(1)
+        idm = CANONICAL_ID.match(attrs) if attrs.strip() else None
+        if attrs.strip() and not idm:
+            problems.append(f"line {i + 1}: unusual secret opener {lines[i].strip()!r}; it was treated as a secret")
+        elif core != lines[i].rstrip():
+            problems.append(f"line {i + 1}: a secret opener inside a quote, list or indent; it was treated as a secret")
+        depth, fence, inner, start = 1, False, [], i
+        i += 1
+        while i < len(lines):
+            c = _core(lines[i])
+            if FENCE.match(c):
+                fence = not fence
+            elif not fence and OPENER.match(c):
+                depth += 1
+                problems.append(f"line {i + 1}: a secret inside a secret; it reveals with the outer block")
+                i += 1
+                continue
+            elif not fence and c == ":::":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+                i += 1
+                continue
+            inner.append(lines[i])
+            i += 1
+        else:
+            if depth > 0:
+                problems.append(f"line {start + 1}: a secret block is never closed; it hides everything to the end")
+        segs.append(("secret", idm.group(1) if idm else None, "\n".join(inner) + "\n"))
+    if buf:
+        segs.append(("text", "\n".join(buf)))
+    return segs, problems
+
+
+@dataclass
+class Entry:
+    path: str
+    title: str
+    kind: str = ""
+    tags: list = field(default_factory=list)
+    aliases: list = field(default_factory=list)
+    front: dict = field(default_factory=dict)
+    body: str = ""
+    segments: list = field(default_factory=list)
+    secrets: list = field(default_factory=list)
+    links: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+
+    @property
+    def full_text(self) -> str:
+        return f"{self.title}\n{self.body}"
+
+    @property
+    def public_text(self) -> str:
+        return f"{self.title}\n{self.render(set(), gm=False)}"
+
+    def render(self, revealed: set[str], gm: bool) -> str:
+        """The body for one viewer. Players get revealed secret blocks as plain text and nothing of the rest;
+        GMs get every block, quoted and labelled."""
+        out, k = [], 0
+        for seg in self.segments:
+            if seg[0] == "text":
+                out.append(seg[1])
+                continue
+            sid, text = self.secrets[k].id, seg[2]
+            k += 1
+            if gm:
+                label = f"> **Secret ({sid}{', revealed' if sid in revealed else ''})**\n>\n"
+                out.append(label + "\n".join("> " + line for line in text.rstrip("\n").split("\n")) + "\n\n")
+            elif sid in revealed:
+                out.append(text)
+        return "".join(out)
+
+    def visible_links(self, revealed: set[str], gm: bool) -> list[Link]:
+        return [Link(*x) for x in _links(self.render(revealed, gm))]
+
+
 def _strings(v) -> list[str]:
     if isinstance(v, str):
         return [v]
@@ -88,6 +163,7 @@ def _strings(v) -> list[str]:
 
 
 def parse_entry(path: str, text: str) -> Entry:
+    text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
     front, body, errors = {}, text, []
     if text.startswith("---\n"):
         end = text.find("\n---", 4)
@@ -101,84 +177,135 @@ def parse_entry(path: str, text: str) -> Entry:
             except yaml.YAMLError as e:
                 errors.append(f"front matter isn't valid YAML: {str(e).splitlines()[0]}")
                 front = {}
-    heading = re.search(r"^#\s+(.+)$", body, re.M)
+    segs, problems = split_secrets(body)
+    errors += problems
+    secrets, seen = [], {}
+    for seg in segs:
+        if seg[0] == "secret":
+            sid = seg[1] or _secret_id(seg[2])
+            seen[sid] = seen.get(sid, 0) + 1
+            if seen[sid] > 1:
+                sid = f"{sid}-{seen[sid]}"
+            secrets.append(Secret(sid, seg[2]))
+    public = "".join(s[1] for s in segs if s[0] == "text")
+    heading = re.search(r"^#\s+(.+)$", public, re.M)
     title = str(front.get("title") or (heading.group(1).strip() if heading else Path(path).name))
-    secrets = [Secret(m.group(1) or _secret_id(m.group(2)), m.group(2)) for m in SECRET.finditer(body)]
     return Entry(path=path, title=title, kind=str(front.get("kind", "")), tags=_strings(front.get("tags")),
                  aliases=_strings(front.get("aliases")), front={k: v for k, v in front.items() if isinstance(k, str)},
-                 body=body, secrets=secrets, links=[Link(*x) for x in _links(body)], errors=errors)
+                 body=body, segments=segs, secrets=secrets, links=[Link(*x) for x in _links(body)], errors=errors)
 
 
 def _words(s: str) -> list[str]:
     return re.findall(r"[\w']+", s.lower())
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """One consistent view of the book, swapped in as a single reference."""
+    entries: dict
+    names: dict
+    problems: list
+    signature: tuple | None
+
+
 class Book:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, min_interval: float = 2.0):
         self.root = Path(root)
-        self.entries: dict[str, Entry] = {}
-        self.signature: tuple | None = None
-        self.problems: list[str] = []
-        self._names: dict[str, str] = {}
+        self.min_interval = min_interval
+        self.snap = Snapshot({}, {}, [], None)
+        self.lock = threading.Lock()
+        self._checked = 0.0
 
-    def _scan(self) -> list[tuple[Path, str, tuple]]:
-        out = []
+    @property
+    def entries(self) -> dict:
+        return self.snap.entries
+
+    @property
+    def problems(self) -> list:
+        return self.snap.problems
+
+    def _scan(self) -> tuple[list, list[str]]:
+        out, problems = [], []
         if not self.root.is_dir():
-            return out
-        for p in sorted(self.root.rglob("*.md")):
-            if len(out) >= MAX_FILES:
-                break
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            if not p.is_file():
-                continue
-            key = p.relative_to(self.root).with_suffix("").as_posix()
-            out.append((p, key, (key, st.st_size, st.st_mtime_ns)))
-        return out
+            return out, problems
+        real_root = self.root.resolve()
+        for dirpath, dirs, files in os.walk(self.root):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(files):
+                if name.startswith(".") or not name.endswith(".md"):
+                    continue
+                p = Path(dirpath) / name
+                try:
+                    if not p.resolve().is_relative_to(real_root):
+                        problems.append(f"{p.relative_to(self.root).as_posix()}: a link out of the book, skipped")
+                        continue
+                    st = p.stat()
+                except OSError:
+                    continue
+                key = p.relative_to(self.root).with_suffix("").as_posix()
+                out.append((p, key, (key, st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns)))
+        out.sort(key=lambda x: x[1])
+        if len(out) > MAX_FILES:
+            problems.append(f"the book has {len(out)} files; only the first {MAX_FILES} are read")
+            out = out[:MAX_FILES]
+        return out, problems
 
-    def refresh(self) -> bool:
-        """Re-read the book if any file changed. Returns whether anything did."""
-        files = self._scan()
-        sig = tuple(s for _, _, s in files)
-        if sig == self.signature:
-            return False
-        entries, problems = {}, []
-        for p, key, (_, size, _) in files:
-            if size > MAX_BYTES:
-                problems.append(f"{key}: larger than {MAX_BYTES // (1024 * 1024)} MB, skipped")
-                continue
-            try:
-                text = p.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as e:
-                problems.append(f"{key}: can't read it ({type(e).__name__})")
-                continue
-            entries[key] = parse_entry(key, text)
-        names = {}
-        for key, e in entries.items():                     # later rules don't override earlier ones
-            for name in (key, Path(key).name, e.title, *e.aliases):
-                names.setdefault(name.lower(), key)
-        self.entries, self._names, self.problems, self.signature = entries, names, problems, sig
-        return True
+    def refresh(self, force: bool = False) -> bool:
+        """Re-read the book if any file changed, at most once per `min_interval` seconds unless forced.
+        Returns whether anything changed."""
+        with self.lock:
+            now = time.monotonic()
+            if not force and now - self._checked < self.min_interval and self.snap.signature is not None:
+                return False
+            self._checked = now
+            files, problems = self._scan()
+            sig = tuple(s for _, _, s in files)
+            if sig == self.snap.signature:
+                return False
+            entries = {}
+            for p, key, s in files:
+                if s[1] > MAX_BYTES:
+                    problems.append(f"{key}: larger than {MAX_BYTES // (1024 * 1024)} MB, skipped")
+                    continue
+                try:
+                    text = p.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as e:
+                    problems.append(f"{key}: can't read it ({type(e).__name__})")
+                    continue
+                entries[key] = parse_entry(key, text)
+            names = {}
+            for key in sorted(entries, key=lambda k: (k.count("/"), k)):       # shallower paths win collisions
+                e = entries[key]
+                names.setdefault(key.lower(), key)
+            for key in sorted(entries, key=lambda k: (k.count("/"), k)):
+                e = entries[key]
+                for name in (Path(key).name, e.title, *e.aliases):
+                    names.setdefault(name.lower(), key)
+            self.snap = Snapshot(entries, names, problems, sig)
+            return True
 
-    def resolve(self, target: str) -> str | None:
-        return self._names.get(target.strip().lower())
+    def resolve(self, target: str, snap: Snapshot | None = None) -> str | None:
+        return (snap or self.snap).names.get(target.strip().lower())
 
-    def backlinks(self, path: str) -> list[str]:
-        return sorted(src for src, e in self.entries.items()
-                      if src != path and any(self.resolve(l.target) == path for l in e.links))
+    def backlinks(self, path: str, snap: Snapshot | None = None) -> list[str]:
+        snap = snap or self.snap
+        return sorted(src for src, e in snap.entries.items()
+                      if src != path and any(self.resolve(l.target, snap) == path for l in e.links))
 
-    def broken_links(self) -> list[tuple[str, str]]:
-        return sorted((src, l.target) for src, e in self.entries.items() for l in e.links if not self.resolve(l.target))
+    def broken_links(self, snap: Snapshot | None = None) -> list[tuple[str, str]]:
+        snap = snap or self.snap
+        return sorted((src, l.target) for src, e in snap.entries.items() for l in e.links
+                      if not self.resolve(l.target, snap))
 
-    def search(self, q: str, gm: bool, visible: dict[str, set] | None = None, limit: int = 50) -> list[dict]:
+    def search(self, q: str, gm: bool, visible: dict[str, set] | None = None, limit: int = 50,
+               snap: Snapshot | None = None) -> list[dict]:
         """GMs search every entry's full text; others search revealed entries, minus unrevealed secrets."""
+        snap = snap or self.snap
         words = _words(q)[:12]
         if not words:
             return []
         hits = []
-        for path, e in self.entries.items():
+        for path, e in snap.entries.items():
             if gm:
                 text = e.full_text
             elif visible is not None and path in visible:
