@@ -1,7 +1,7 @@
 """SQLAlchemy models. Live state only: authored campaign content stays in files (DESIGN D-S2)."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -141,3 +141,30 @@ class TableState(Base):
     scene_id: Mapped[int | None] = mapped_column(ForeignKey("scene.id", ondelete="SET NULL"), default=None)
     overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     initiative: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Token(Base):
+    """A token on a scene. Position and size are in squares. A PC token reads its name, HP, AC and conditions
+    from its character's sheet; other tokens keep their own."""
+    __tablename__ = "token"
+    __table_args__ = (Index("ix_token_scene", "scene_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    scene_id: Mapped[int] = mapped_column(ForeignKey("scene.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(10))
+    name: Mapped[str] = mapped_column(String(80))
+    character_id: Mapped[int | None] = mapped_column(ForeignKey("character.id", ondelete="CASCADE"), default=None)
+    monster: Mapped[str | None] = mapped_column(String(80), default=None)
+    x: Mapped[float] = mapped_column(default=0)
+    y: Mapped[float] = mapped_column(default=0)
+    size: Mapped[float] = mapped_column(default=1)
+    layer: Mapped[str] = mapped_column(String(8), default="token")
+    hidden: Mapped[bool] = mapped_column(default=False)
+    hp: Mapped[int | None] = mapped_column(Integer, default=None)
+    hp_max: Mapped[int | None] = mapped_column(Integer, default=None)
+    temp_hp: Mapped[int] = mapped_column(Integer, default=0)
+    ac: Mapped[int | None] = mapped_column(Integer, default=None)
+    conditions: Mapped[list] = mapped_column(JSON, default=list)
+    controllers: Mapped[list] = mapped_column(JSON, default=list)
+    art: Mapped[str | None] = mapped_column(String(64), default=None)
+    color: Mapped[str] = mapped_column(String(7), default="#8a5a2b")

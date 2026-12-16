@@ -15,6 +15,7 @@ type StatusListener = (s: "connecting" | "open" | "closed", detail?: string) => 
 export class Table {
   private ws: WebSocket | null = null;
   private lastSeq = 0;
+  private seen = new Set<number>();
   private stopped = false;
   private retry = 500;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -22,6 +23,8 @@ export class Table {
   private counter = 0;
   role = "";
   userId = 0;
+  /** Messages that aren't stored events, such as map pings. */
+  onTransient: ((msg: any) => void) | null = null;
 
   constructor(private campaign: number, private token: string, private onEvent: Listener,
               private onStatus: StatusListener) {}
@@ -69,6 +72,8 @@ export class Table {
       for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
       this.accept(msg.event);
+    } else if (msg.type === "point") {
+      this.onTransient?.(msg);
     } else if (msg.type === "closed") {
       this.stopped = true;                        // removed, logged out or expired: don't reconnect
       this.onStatus("closed", msg.reason);
@@ -84,9 +89,13 @@ export class Table {
     }
   }
 
+  // Two requests can finish in either order, so a live event may arrive after a later one. Each is taken
+  // once, by its sequence number (review K8); a resync overlapping live pushes is dropped the same way.
   private accept(e: TableEvent): void {
-    if (e.seq <= this.lastSeq) return;           // already seen (a resync can overlap a live push)
-    this.lastSeq = e.seq;
+    if (this.seen.has(e.seq) || (e.seq <= this.lastSeq - 1000)) return;
+    this.seen.add(e.seq);
+    if (this.seen.size > 2000) for (const s of [...this.seen].slice(0, 1000)) this.seen.delete(s);
+    this.lastSeq = Math.max(this.lastSeq, e.seq);
     this.onEvent(e);
   }
 
