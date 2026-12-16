@@ -1557,3 +1557,7 @@ and `docs/DESIGN_dm_suite.md`.
 - **P2-D5. Assets live in the data folder by hash.** Imported maps and token art are copied out of the
   campaign folder into `<data>/assets/<sha256>`, so a scene keeps working if its source file moves, and
   the browser caches each image for good.
+- **P2-D6. A per-user audience, "u:<id>".** It reaches one user and no one else, GMs included. The
+  initiative tracker covers the whole campaign, but each player may be shown a different scene, so each
+  player whose view changed gets their own copy, cut to the combatants on their scene. Phase 3's
+  per-player vision will use the same audience.

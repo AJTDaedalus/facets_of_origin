@@ -264,7 +264,8 @@ def test_points_go_to_those_shown_the_scene_and_are_not_stored(table, client, ca
 
 
 @hsettings(max_examples=20, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(auds=st.lists(st.sampled_from(["all", "gm", "players", "gm+1", "gm+2", "gm+3", "gm+4"]), min_size=1, max_size=15),
+@given(auds=st.lists(st.sampled_from(["all", "gm", "players", "gm+1", "gm+2", "gm+3", "gm+4", "u:1", "u:2", "u:3"]),
+                    min_size=1, max_size=15),
        role=st.sampled_from(["dm", "codm", "player", "spectator"]), uid=st.integers(1, 4))
 def test_property_sql_filter_matches_can_see(world, app, auds, role, uid):
     from dmsuite.table.events import Viewer, append, can_see, visible_since
@@ -272,7 +273,9 @@ def test_property_sql_filter_matches_can_see(world, app, auds, role, uid):
     app.state.db.write_sync(lambda s: [append(s, cid, None, "x", {}, a) for a in auds])
     v = Viewer(uid, role)
     with app.state.db.session() as s:
-        everything = visible_since(s, cid, 0, Viewer(0, "dm"), limit=100000) + \
-            [e for e in visible_since(s, cid, 0, Viewer(-1, "player"), limit=100000) if e["audience"] == "players"]
+        from sqlalchemy import select
+        from dmsuite.storage.models import Event
+        from dmsuite.table.events import as_dict
+        everything = [as_dict(e) for e in s.scalars(select(Event).where(Event.campaign_id == cid))]
         got = [e["seq"] for e in visible_since(s, cid, 0, v, limit=100000)]
     assert got == sorted(e["seq"] for e in everything if can_see(e["audience"], v))

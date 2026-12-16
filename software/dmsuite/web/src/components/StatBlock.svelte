@@ -27,7 +27,7 @@
   <div class="abilities">
     {#each abilities as a}
       {#if typeof d[a] === "number"}
-        <button class="ability" onclick={() => roll(`d20${signed(mod(d[a]))}`, `${d.name} ${a.slice(0, 3).toUpperCase()} check`)}>
+        <button class="ability" onclick={() => roll(`d20${signed(mod(d[a]))}`, `${d.name} ${a.slice(0, 3).toUpperCase()} check`, "check")}>
           <span>{a.slice(0, 3).toUpperCase()}</span><span>{d[a]} ({signed(mod(d[a]))})</span>
         </button>
       {/if}
@@ -54,12 +54,12 @@
           <div class="row">
             {#if typeof a.attack_bonus === "number"}
               <button class="mini" data-testid={`attack-${a.name}`}
-                      onclick={() => roll(`d20${signed(a.attack_bonus)}`, `${d.name}: ${a.name} attack`)}>
+                      onclick={() => roll(`d20${signed(a.attack_bonus)}`, `${d.name}: ${a.name} attack`, "attack")}>
                 attack {signed(a.attack_bonus)}</button>
             {/if}
             {#each list(a.damage) as dmg}
               {#if dmg.damage_dice}
-                <button class="mini" onclick={() => roll(dmg.damage_dice, `${d.name}: ${a.name} ${dmg.damage_type?.name ?? ""} damage`)}>
+                <button class="mini" onclick={() => roll(dmg.damage_dice, `${d.name}: ${a.name} ${dmg.damage_type?.name ?? ""} damage`, "damage")}>
                   {dmg.damage_dice} {dmg.damage_type?.name ?? ""}</button>
               {/if}
             {/each}

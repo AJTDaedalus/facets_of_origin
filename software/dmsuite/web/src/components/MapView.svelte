@@ -6,6 +6,7 @@
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
   import TokenPanel from "./TokenPanel.svelte";
+  import Initiative from "./Initiative.svelte";
 
   type Member = { user_id: number; username: string; role: string };
   type Scene = { id: number; name: string; asset: string; width: number; height: number; grid: number;
@@ -24,6 +25,9 @@
   let gmLayer = $state(false);
   let pings = $state<Point[]>([]);
   let art = $state<Record<string, string>>({});
+  let initiative = $state<any>(null);
+  const turnToken = $derived(initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current)?.token ?? null : null);
+  const mineToken = (id: number | null) => id !== null && (tokens.find((t) => t.id === id)?.controllers ?? []).includes(me);
   const sel = $derived(tokens.find((t) => t.id === selected) ?? null);
 
   let scene = $state<Scene | null>(null);
@@ -69,7 +73,7 @@
       tokens = t.tokens;
       if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
       if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
-      drawings = t.drawings; diagonals = t.diagonals;
+      drawings = t.drawings; diagonals = t.diagonals; initiative = t.initiative;
       for (const tk of t.tokens) if (tk.art && !art[tk.art])
         assetUrl(campaign, tk.art).then((u) => (art = { ...art, [tk.art]: u })).catch(() => {});
       if (scene && fresh) fit();
@@ -350,6 +354,8 @@
               <circle r={r * 0.92} fill={t.color} />
               <text text-anchor="middle" dominant-baseline="central" font-size={r * 0.8} fill="#fff">{tokenLabel(t.name)}</text>
             {/if}
+            {#if t.id === turnToken}<circle r={r * 1.12} fill="none" stroke="#ffd84a" stroke-width={g * 0.1}
+                                            stroke-dasharray={`${g / 6} ${g / 10}`} data-testid="turn-ring" />{/if}
             <circle r={r * 0.92} fill="none" stroke={t.id === selected ? "#ffd84a" : "#111"} stroke-width={t.id === selected ? g * 0.08 : g * 0.04} />
             {#if t.hp !== undefined && t.hp !== null && t.hp_max}
               <rect x={-r * 0.8} y={r * 0.78} width={r * 1.6} height={g * 0.12} fill="#300" />
@@ -372,7 +378,11 @@
                   stroke="#ffd84a" stroke-width={scene.grid * 0.08} data-testid="ping" />
         {/each}
       </svg>
-      {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} />{/if}
+      <div class="under">
+        {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} />{/if}
+        {#if initiative && (isGm || initiative.entries.length)}
+          <Initiative {campaign} state={initiative} {isGm} mine={mineToken} {tokens} changed={load} />{/if}
+      </div>
     {:else}
       <p class="muted empty" data-testid="no-scene">{isGm ? "No scene is shown. Import a map and show it to the table." : "The DM hasn't put a map on the table."}</p>
     {/if}
@@ -394,6 +404,8 @@
   .empty { padding: 3rem 1rem; text-align: center; border: 1px dashed var(--line); border-radius: 6px; }
   input[type="number"] { width: 4.5rem; }
   .feet { font-weight: 600; color: var(--accent); }
+  .under { display: flex; gap: 0.75rem; align-items: flex-start; flex-wrap: wrap; }
+  .under > :global(*) { flex: 1; min-width: 240px; }
   .tok { cursor: pointer; }
   .hidden-tok { opacity: 0.45; }
   .gm-tok circle { stroke-dasharray: 4 3; }

@@ -27,8 +27,17 @@
   let lastPoint = $state<any>(null);
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
-  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed"]);
+  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed"]);
+  // the log follows new lines, unless someone has scrolled up to read
+  let logEl: HTMLDivElement | undefined = $state();
+  let stick = true;
+  $effect(() => {
+    logged.length;
+    if (logEl && stick) queueMicrotask(() => logEl && (logEl.scrollTop = logEl.scrollHeight));
+  });
+  const onLogScroll = () => { if (logEl) stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40; };
   const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
+    !(e.type === "initiative.changed" && !e.payload.turn) &&
     !(e.type === "scene.changed" && (e.payload.unchanged_for ?? []).includes(myId))));     // review S12
   let today = $state<{ label: string; weekday: string } | null>(null);
   async function loadDate() {
@@ -72,7 +81,7 @@
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
-                          if (/^(scene|token|drawing|table)/.test(e.type)) tableChanges += 1;
+                          if (/^(scene|token|drawing|table|initiative)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;
@@ -103,9 +112,10 @@
   async function quick(x: string) { expr = x; await sendRoll(); }
 
   // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
-  async function rollFrom(e: string, l: string) {
+  async function rollFrom(e: string, l: string, kind?: string) {
     error = "";
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret }); lastRoll = l; }
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...(kind ? { card: { kind } } : {}) });
+          lastRoll = l; }
     catch (err) { error = String(err); }
   }
 
@@ -143,7 +153,7 @@
 </div>
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">
-    <div class="panel log" data-testid="log">
+    <div class="panel log" data-testid="log" bind:this={logEl} onscroll={onLogScroll}>
       {#each logged as e (e.seq)}
         <div class="line" class:private={e.audience !== "all"} data-testid="log-line">
           <span class="who">{who(e)}</span>
@@ -155,6 +165,16 @@
             <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
           {:else if e.type === "time.advanced"}
             <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
+          {:else if e.type === "initiative.changed"}
+            <span class="turn" data-testid="log-turn">round {e.payload.round}: {e.payload.turn}'s turn</span>
+          {:else if e.type === "roll" && e.payload.card}
+            {@const c = e.payload.card}
+            <span class="card" class:crit={c.crit} class:fumble={c.fumble} data-testid="roll-card">
+              <span class="kind">{c.kind}</span>
+              {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}:
+              <strong>{e.payload.total}</strong>
+              {#if c.crit}<span class="tag hit">natural 20</span>{:else if c.fumble}<span class="tag">natural 1</span>{/if}
+              <span class="muted">{e.payload.text}</span></span>
           {:else if e.type === "roll"}
             <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>
               <span class="muted">{e.payload.text}</span></span>
@@ -219,4 +239,10 @@
   .date { font-size: 0.85rem; color: var(--accent); }
   .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .hidden { display: none; }
+  .card { border-left: 3px solid var(--accent); padding-left: 0.4rem; }
+  .card.crit { border-color: #3b3; }
+  .card.fumble { border-color: #d33; }
+  .kind { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-right: 0.3rem; }
+  .hit { border-color: #3b3; color: #3b3; }
+  .turn { color: var(--accent); font-weight: 600; }
 </style>

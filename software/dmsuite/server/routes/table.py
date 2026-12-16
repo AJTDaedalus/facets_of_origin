@@ -21,6 +21,8 @@ from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
 from dmsuite.storage.models import Asset, Campaign, Character, Membership, Scene, TableState, Token, User
+from dmsuite.rules5e.dice import roll as roll_dice
+from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
 from dmsuite.table.events import append, as_dict
 from dmsuite.table.scenes import (MAX_IMAGE_BYTES, MAX_UVTT_BYTES, AssetStore, SceneFileError, clean_image,
@@ -93,8 +95,27 @@ class NewDrawing(BaseModel):
     layer: Literal["token", "gm"] = "token"
 
 
+class InitAdd(BaseModel):
+    tokens: list[int] = Field(default=[], max_length=50)
+    names: list[str] = Field(default=[], max_length=10)
+
+
+class InitRoll(BaseModel):
+    who: str = Field(max_length=40)          # an entry id, or "monsters"
+
+
+class InitSet(BaseModel):
+    entry: str = Field(max_length=40)
+    init: int = Field(ge=-20, le=60)
+
+
+class InitEntry(BaseModel):
+    entry: str = Field(max_length=40)
+
+
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
+MAX_COMBATANTS = 60
 SIZES_OK = (0.5, 1, 2, 3, 4)
 
 
@@ -224,6 +245,79 @@ def build(app) -> APIRouter:
         if bad:
             raise HTTPException(422, f"unknown conditions: {', '.join(bad)}")
         return sorted(set(conds))
+
+    # --- initiative helpers ----------------------------------------------------------------------------
+    def tracker_view(s, tr: Tracker, gm: bool, looks, uid: int | None = None, cid: int | None = None) -> dict:
+        """GMs get everything. A player doesn't see entries for tokens they can't see or that are on a scene
+        they aren't shown, the dex and tiebreak, or whose turn it is while such a combatant has it."""
+        if gm:
+            return tr.to_dict()
+        scene = shown_scene_id(s, cid, uid) if cid is not None else None
+        shown = []
+        for e in tr.order():
+            if e.get("token") is not None:
+                tok = s.get(Token, e["token"])
+                if tok is None or tok.scene_id != scene or project_token(full_token(s, tok, looks), gm=False) is None:
+                    continue
+            shown.append({"id": e["id"], "name": e["name"], "init": e.get("init"), "token": e.get("token")})
+        cur = tr.cur if any(e["id"] == tr.cur for e in shown) else None
+        return {"active": tr.active, "round": tr.round, "current": cur, "entries": shown}
+
+    def announce(view: dict, before: dict) -> dict:
+        """The state, plus whose turn it now is when the turn or round moved (the log shows it)."""
+        turn = next((e["name"] for e in view["entries"] if e["id"] == view["current"]), None)
+        moved = (view["current"], view["round"]) != (before.get("current"), before.get("round"))
+        return {"state": view, **({"turn": turn, "round": view["round"]} if view["active"] and moved and turn else {})}
+
+    def player_ids(s, cid: int) -> list[int]:
+        return sorted(s.scalars(select(Membership.user_id).where(Membership.campaign_id == cid,
+                                                                 Membership.role.in_(("player", "spectator")))))
+
+    def player_views(s, cid: int, tr: Tracker, looks) -> dict:
+        return {u: tracker_view(s, tr, False, looks, u, cid) for u in player_ids(s, cid)}
+
+    def initiative_events(s, cid: int, actor: int, before_players: dict, tr: Tracker, looks,
+                          before_gm: dict | None = None) -> list:
+        """The GM copy, and for each player whose view changed, their own copy (DECISIONS P2-D6)."""
+        evs = [as_dict(append(s, cid, actor, "initiative.changed", announce(tr.to_dict(), before_gm or {}), "gm"))]
+        for u, view in player_views(s, cid, tr, looks).items():
+            before = before_players.get(u, {})
+            if view != before:
+                evs.append(as_dict(append(s, cid, actor, "initiative.changed", announce(view, before), f"u:{u}")))
+        return evs
+
+    def dex_mod(s, tok: Token, looks) -> int:
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                return derive(Sheet.model_validate(ch.sheet), looks.get())["mods"]["dex"]
+            except Exception:
+                return 0
+        if tok.kind == "monster" and tok.monster:
+            looks.get()
+            e = app.state.packs.index.get("monster", tok.monster, campaign_id=tok.campaign_id) or \
+                app.state.compendium.get("monster", tok.monster)
+            dex = (e or {}).get("data", {}).get("dexterity")
+            if isinstance(dex, int) and not isinstance(dex, bool):
+                return (dex - 10) // 2
+        return 0
+
+    async def change_initiative(cid: int, user: User, gm: bool, fn) -> dict:
+        """Run `fn(s, tracker)` inside one write, then announce the change."""
+        looks = Looks(cid)
+
+        def save(s):
+            st = state(s, cid)
+            tr = Tracker(st.initiative)
+            uid = user.id
+            before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
+            extra = fn(s, tr) or []
+            st.initiative = tr.to_dict()
+            evs = list(extra) + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
+            return tracker_view(s, tr, gm, looks, uid, cid), evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
 
     def token_of(s, cid: int, tid: int) -> Token:
         tok = s.get(Token, tid)
@@ -415,6 +509,7 @@ def build(app) -> APIRouter:
                 sc = sc if sc is not None and sc.campaign_id == cid else None
                 out = {"scene": scene_for_player(sc) if sc else None}
             tokens, drawings = [], []
+            out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, user.id, cid)
             if sc is not None:
                 for tok in s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id)):
                     p = project_token(full_token(s, tok, looks), gm)
@@ -583,10 +678,156 @@ def build(app) -> APIRouter:
             tok = token_of(s, cid, tid)
             before = full_token(s, tok, looks)
             evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, None)
+            st = s.get(TableState, cid)
+            if st is not None and any(e.get("token") == tid for e in (st.initiative or {}).get("entries", [])):
+                tr = Tracker(st.initiative)
+                p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
+                for e in [e for e in tr.entries if e.get("token") == tid]:
+                    tr.remove(e["id"])
+                st.initiative = tr.to_dict()
+                s.delete(tok)
+                s.flush()
+                return evs + initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
             s.delete(tok)
             return evs
         await emit(cid, await db.write(save))
         return {"ok": True}
+
+    # --- initiative ---------------------------------------------------------------------------------
+    def entry_or_404(tr: Tracker, eid: str) -> dict:
+        e = tr.find(eid)
+        if e is None:
+            raise HTTPException(404, "no such combatant")
+        return e
+
+    def controls(s, e: dict, uid: int, looks) -> bool:
+        if e.get("token") is None:
+            return False
+        tok = s.get(Token, e["token"])
+        if tok is None or tok.kind != "pc":
+            return False
+        full = full_token(s, tok, looks)
+        return uid in full["controllers"] and project_token(full, gm=False) is not None
+
+    @r.post("/initiative/add")
+    async def init_add(cid: int, body: InitAdd, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+
+        def fn(s, tr: Tracker):
+            have = {e.get("token") for e in tr.entries}
+            for tid in body.tokens:
+                tok = token_of(s, cid, tid)
+                if tid in have:
+                    continue
+                if len(tr.entries) >= MAX_COMBATANTS:
+                    raise HTTPException(422, f"at most {MAX_COMBATANTS} combatants")
+                tr.add({"name": full_token(s, tok, looks)["name"], "token": tid, "dex": dex_mod(s, tok, looks)})
+                have.add(tid)
+            for name in body.names:
+                name = name.strip()[:80]
+                if name:
+                    if len(tr.entries) >= MAX_COMBATANTS:
+                        raise HTTPException(422, f"at most {MAX_COMBATANTS} combatants")
+                    tr.add({"name": name})
+        return await change_initiative(cid, user, True, fn)
+
+    @r.post("/initiative/roll")
+    async def init_roll(cid: int, body: InitRoll, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def fn(s, tr: Tracker):
+            if body.who == "monsters":
+                if not gm:
+                    raise HTTPException(403, "only GMs roll for monsters")
+                todo = []
+                for e in tr.entries:
+                    tok = s.get(Token, e["token"]) if e.get("token") is not None else None
+                    if e.get("init") is None and (tok is None or tok.kind != "pc"):
+                        todo.append(e)
+            else:
+                e = entry_or_404(tr, body.who)
+                if not gm and not controls(s, e, user.id, looks):
+                    raise HTTPException(403, "you roll initiative only for your own character")
+                todo = [e]
+            evs = []
+            for e in todo:
+                dex = e.get("dex") or 0
+                r = roll_dice(f"d20{dex:+d}" if dex else "d20")
+                e["init"] = r.total
+                card = {"kind": "initiative", "nat": r.parts[0]["dice"][0]["v"]}
+                payload = {"expr": r.expr, "label": f"{e['name']}: initiative", "total": r.total, "text": r.text,
+                           "secret": gm, "parts": r.parts, "card": card}
+                evs.append(as_dict(append(s, cid, user.id, "roll", payload, "gm" if gm and body.who == "monsters" else "all")))
+            return evs
+        return await change_initiative(cid, user, gm, fn)
+
+    @r.post("/initiative/set")
+    async def init_set(cid: int, body: InitSet, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+
+        def fn(s, tr):
+            entry_or_404(tr, body.entry)["init"] = body.init
+        return await change_initiative(cid, user, True, fn)
+
+    @r.post("/initiative/remove")
+    async def init_remove(cid: int, body: InitEntry, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+
+        def fn(s, tr):
+            entry_or_404(tr, body.entry)
+            tr.remove(body.entry)
+        return await change_initiative(cid, user, True, fn)
+
+    @r.post("/initiative/start")
+    async def init_start(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+
+        def fn(s, tr):
+            if not tr.entries:
+                raise HTTPException(422, "add combatants first")
+            tr.start()
+        return await change_initiative(cid, user, True, fn)
+
+    @r.post("/initiative/next")
+    async def init_next(cid: int, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def fn(s, tr):
+            if not tr.active:
+                raise HTTPException(422, "combat hasn't started")
+            cur = tr.current()
+            if not gm and (cur is None or not controls(s, cur, user.id, looks)):
+                raise HTTPException(403, "only the GM, or the player whose turn it is, ends a turn")
+            tr.next()
+        return await change_initiative(cid, user, gm, fn)
+
+    @r.post("/initiative/prev")
+    async def init_prev(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        return await change_initiative(cid, user, True, lambda s, tr: tr.prev())
+
+    @r.post("/initiative/delay")
+    async def init_delay(cid: int, body: InitEntry, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def fn(s, tr):
+            e = entry_or_404(tr, body.entry)
+            if not gm and (tr.cur != e["id"] or not controls(s, e, user.id, looks)):
+                raise HTTPException(403, "you can delay only your own character, on its turn")
+            tr.delay(e["id"])
+        return await change_initiative(cid, user, gm, fn)
+
+    @r.post("/initiative/end")
+    async def init_end(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        return await change_initiative(cid, user, True, lambda s, tr: tr.end())
 
     # --- drawings -------------------------------------------------------------------------------------
     @r.post("/scenes/{sid}/drawings")
