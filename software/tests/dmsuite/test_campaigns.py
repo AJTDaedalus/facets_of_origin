@@ -120,6 +120,10 @@ ROUTES = [
     ("GET", "/api/campaigns/available", None, {"dm"}),          # the admin is the bootstrap DM here
     ("GET", "/api/campaigns", None, {"dm", "codm", "player", "spectator", "outsider"}),
     ("GET", "/api/me", None, {"dm", "codm", "player", "spectator", "outsider"}),
+    ("GET", "/api/campaigns/{cid}/table", None, {"dm", "codm", "player", "spectator"}),
+    ("GET", "/api/campaigns/{cid}/scenes", None, {"dm", "codm"}),
+    ("GET", "/api/campaigns/{cid}/map-library", None, {"dm", "codm"}),
+    ("POST", "/api/campaigns/{cid}/table/activate", {"scene": None}, {"dm", "codm"}),
 ]
 
 

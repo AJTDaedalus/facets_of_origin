@@ -62,3 +62,26 @@ All fourteen Phase 1 tasks are done, in five reviewed PRs into `feat/lean-facets
 
 Every slice was reviewed by an independent agent and every finding fixed. The browser flow covers the
 exit scenario.
+
+# TASKS: DM suite, Phase 2 (the table)
+
+From `docs/DESIGN_dm_suite.md` §4 and the Phase 2 decisions P2-D1 to P2-D5 in `docs/DECISIONS.md`. Four
+PRs, each reviewed and merged on its own: scenes (T2.1–T2.4), tokens (T2.5–T2.8), initiative and roll
+cards (T2.9–T2.11), fog, handouts and the exit (T2.12–T2.14).
+
+| # | Task | Done when |
+|---|---|---|
+| T2.1 | Assets | Images are stored by SHA-256 under the data folder, never in the repo or the campaign folder. Uploads are checked and re-encoded with Pillow (PNG, JPEG or WebP in; at most 20 MB and 8192 px a side). `GET /api/campaigns/{cid}/assets/{hash}` serves one with an immutable cache header, only to members who may see it (GMs always; players only the map of a scene they're shown, and token art on it) |
+| T2.2 | Scenes | A `scene` table (name, map asset, size in pixels, grid pixels, columns and rows, walls and portals and lights kept for Phase 3, drawings, fog). GMs import a scene from the campaign folder's `.dd2vtt` files (the image is inside) or a PNG with a grid size, list, rename and delete scenes. The map library lists importable files under `maps/`. Tests cover a mapgen `.dd2vtt`, a bad file, a path out of the folder, and roles |
+| T2.3 | Active scene | Campaign table state holds the scene shown to everyone and per-player overrides. Changes are events (`scene.changed` to all, or to one player and the GMs). `GET /api/campaigns/{cid}/table` returns what this viewer sees: their scene and nothing about scenes they aren't shown |
+| T2.4 | Map view | A Table tab draws the scene in SVG: map image, grid, pan and zoom. GMs get a scene list with Activate, and Show to one player. The browser flow imports the demo map, activates it, and both players see it |
+| T2.5 | Tokens | A `token` table: kind (pc, npc, monster, marker), name, link to a character or a compendium monster, position in squares, size, layer (`token` or `gm`), hidden flag, HP, temp HP, max HP, AC, conditions, art asset, controllers. GMs add tokens from characters, compendium monsters (HP, AC and size from the stat block) and as plain markers. Server projection for players drops hidden and GM-layer tokens, and shows monster and NPC health only as `unhurt`, `hurt`, `bloodied` or `down`. A property test checks no player message carries a hidden token's id or a monster's HP |
+| T2.6 | Moving tokens | WebSocket commands to move, update and remove. GMs move any token; players move tokens they control (their character's PC token, or a token naming them as a controller). Moves stay on the map. Snap to grid by default, with Alt to move freely. A move is one event when the token is dropped |
+| T2.7 | Ruler, pings and drawings | A ruler measuring in feet with the 5e diagonal rule from `campaign.yaml` (`diagonals: five` by default, or `alternating` for 5-10-5). Pings are broadcast but not stored. Freehand drawings are stored on the scene, on the table layer or the GM layer; their authors and GMs erase them |
+| T2.8 | Token panel | HP bar, temp HP, conditions as badges, a damage and healing box, and an Open sheet or Open stat block link. Players see their own PC's numbers and a health word for monsters |
+| T2.9 | Initiative | Table state holds the tracker: combatants (token or name), initiative, Dex for ties, a stored tiebreak, the round, and whose turn it is. GMs add combatants, roll for monsters (d20 + Dex mod from the stat block), and start, advance, go back and end combat. Players roll for their own PCs. Delay moves a combatant after the current one. Hidden tokens' entries are GM-only. The current turn's token is highlighted on the map |
+| T2.10 | Initiative in the browser | A tracker panel beside the map, with the round, turn order, and Next turn for the GM and for the player whose turn it is |
+| T2.11 | Roll cards | A roll may carry a card: `attack` (with natural 20 and natural 1 marked), `damage`, `save`, `check`, the source, and an optional target. The chat log draws cards. Sheet and stat block roll buttons send cards |
+| T2.12 | Manual fog | A scene's fog is a revealed area (shapely polygons, in squares). GMs reveal and hide rectangles and turn fog on or off. Players get the revealed area, and tokens outside it are dropped from their projection. The map art under fog is still sent whole (P2-D3) |
+| T2.13 | Shown handouts | A GM shows a revealed codex handout to the table, which opens for everyone as a pop-up. Unrevealed handouts can't be shown (409) |
+| T2.14 | Phase 2 exit in the browser flow | DM and two players: import and activate the demo map, add two PC tokens and two goblins (one hidden), roll initiative, run two rounds with moves, attacks as cards and damage, reveal the hidden goblin, bring it to 0 HP, and end combat. Players never see the hidden goblin before it's revealed, or any goblin's HP number |

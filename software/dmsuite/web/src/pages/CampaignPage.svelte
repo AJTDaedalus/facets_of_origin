@@ -5,6 +5,7 @@
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
   import Encounters from "../components/Encounters.svelte";
+  import MapView from "../components/MapView.svelte";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -22,6 +23,11 @@
   let inviteRole = $state("player");
   let tab = $state<"table" | "characters" | "codex" | "encounters" | "compendium">("table");
   let codexChanges = $state(0);
+  let tableChanges = $state(0);
+  // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
+  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed"]);
+  const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
+    !(e.type === "scene.changed" && (e.payload.unchanged_for ?? []).includes(myId))));     // review S12
   let today = $state<{ label: string; weekday: string } | null>(null);
   async function loadDate() {
     try { today = (await api("GET", `/api/campaigns/${id}/calendar`)).today; } catch { today = null; }
@@ -54,10 +60,11 @@
                           events = [...events, e];
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
+                          if (e.type.startsWith("scene.")) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;
-                          if (s === "open" && detail) { role = detail; myId = t.userId; }
+                          if (s === "open" && detail) { role = detail; myId = t.userId; tableChanges += 1; }
                           if (s === "closed" && detail) error = detail;
                         });
     t.start();
@@ -118,16 +125,21 @@
 {:else if tab === "characters"}
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
+<div class:hidden={tab !== "table"}>
+  <MapView campaign={id} {isGm} {members} changes={tableChanges} />
+</div>
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">
     <div class="panel log" data-testid="log">
-      {#each events as e (e.seq)}
+      {#each logged as e (e.seq)}
         <div class="line" class:private={e.audience !== "all"} data-testid="log-line">
           <span class="who">{who(e)}</span>
           {#if e.type === "chat"}
             <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
           {:else if e.type === "codex.revealed"}
             <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex</span>
+          {:else if e.type === "scene.changed"}
+            <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
           {:else if e.type === "time.advanced"}
             <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
           {:else if e.type === "roll"}
@@ -183,7 +195,7 @@
 <style>
   .layout { display: grid; grid-template-columns: 1fr 280px; gap: 1rem; }
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
-  .log { height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; }
+  .log { height: 30vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; }
   .line { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
   .line.private { color: var(--gm); }
   .who { font-weight: 600; min-width: 6rem; }
