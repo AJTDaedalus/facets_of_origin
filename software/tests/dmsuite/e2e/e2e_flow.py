@@ -169,6 +169,13 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         expect(p2.get_by_test_id("codex-entry")).not_to_contain_text("owed money")
         dm.locator("[data-testid^='codex-secret-']").first.click()
         expect(p2.get_by_test_id("codex-entry")).to_contain_text("owed money")
+        # T1.12: the DM's quest view lists the book's quest; a day passes and the table hears of it
+        dm.get_by_test_id("codex-view-quests").click()
+        expect(dm.get_by_test_id("quest")).to_contain_text("The Missing Wagon")
+        start = dm.get_by_test_id("today").inner_text()
+        dm.get_by_test_id("day-plus").click()
+        expect(dm.get_by_test_id("today")).not_to_have_text(start)
+        expect(p2.get_by_test_id("log-line").last).to_contain_text("time passes")
 
         # Phase 1 exit (T1.14): the DM builds an encounter that links to the book's entries and sees its
         # difficulty against the party (Aria, now a level-2 fighter)
@@ -204,5 +211,5 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
 
         # a fresh page load replays the same history from the database
         p2.reload()
-        expect(p2.get_by_test_id("log-line")).to_have_count(7)          # two reveal notices joined the log
+        expect(p2.get_by_test_id("log-line")).to_have_count(8)          # two reveal notices and a day passing
         browser.close()

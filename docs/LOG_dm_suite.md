@@ -83,3 +83,19 @@
 - Verified by `python -m dmsuite check`: svelte-check clean, the build, 240 pytest tests, and the browser
   flow. The flow now has a player create a fighter (AC 18 from chain mail and a shield), roll Athletics,
   which another player sees, and level up to gain Action Surge.
+
+## 2026-12-15 — Phase 1 completed
+
+- Characters merged as PR #45, after review H1–H16. Sheets use only content the whole table can see (the
+  SRD and `audience: all` packs). Players change classes only through Level up.
+- Codex merged as PR #46, after review X1–X14. Secret blocks fail closed. A reveal is cleared when its
+  entry leaves the book.
+- Encounters merged as PR #47, after review N1–N9. XP comes from the 2024 budget per character (SRD
+  5.2.1, CC BY 4.0), checked against the free rules page.
+- T1.12 on `feat/dmsuite-p1-quests`:
+  - quests with their clues
+  - handout images (only from inside the book, only when revealed)
+  - a configurable calendar with GM time advance announced at the table
+  - a timeline of dated entries
+- Verified on each slice's head commit with `python -m dmsuite check`. The last run had 319 pytest tests
+  and the browser flow through the Phase 1 exit.
