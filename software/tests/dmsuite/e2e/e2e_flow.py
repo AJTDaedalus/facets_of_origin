@@ -230,4 +230,52 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         size = p1.evaluate("""() => { const i = document.querySelector('[data-testid=map-image]');
                                      return [i.getAttribute('width'), i.getAttribute('height')]; }""")
         assert size == ["700", "490"], size                              # 100 x 70 ft; a draft renders at 35 px a square
+
+        # T2.5-T2.8: tokens. The DM adds Aria's token, a goblin, and a hidden goblin
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        goblin = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        goblin.click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("add-hidden").check()
+        goblin.click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        expect(p1.get_by_test_id("token")).to_have_count(2)              # the hidden goblin never reaches players
+        assert p1.locator("[data-testid=token][data-name='Goblin 2']").count() == 0
+
+        # Aria's player drags her token two squares east; the DM sees it move
+        aria_dm = dm.locator("[data-testid=token][data-name='Aria']")
+        before_move = aria_dm.get_attribute("transform")
+        img = p1.get_by_test_id("map-image").bounding_box()
+        square = img["width"] / 20
+        box = p1.locator("[data-testid=token][data-name='Aria']").bounding_box()
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        p1.mouse.move(cx, cy)
+        p1.mouse.down()
+        p1.mouse.move(cx + square, cy, steps=4)
+        p1.mouse.move(cx + 2 * square, cy, steps=4)
+        expect(p1.get_by_test_id("drag-feet")).to_have_text("10 ft")
+        p1.mouse.up()
+        expect(aria_dm).not_to_have_attribute("transform", before_move)
+
+        # the DM hurts the visible goblin; players see a health word, never its numbers
+        dm.locator("[data-testid=token][data-name='Goblin']").click()
+        dm.get_by_test_id("tp-amount").fill("4")
+        dm.get_by_test_id("tp-damage").click()
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text("3")
+        p1.locator("[data-testid=token][data-name='Goblin']").click()
+        expect(p1.get_by_test_id("tp-health")).to_have_text("Looks bloodied")
+        expect(p1.get_by_test_id("tp-hp")).to_have_count(0)
+
+        # a ping reaches the DM; then the DM reveals the hidden goblin
+        p1.get_by_test_id("tool-ping").click()
+        p1.mouse.click(img["x"] + 5 * square, img["y"] + 5 * square)
+        expect(dm.get_by_test_id("ping")).to_have_count(1)
+        dm.locator("[data-testid=token][data-name='Goblin 2']").click()
+        dm.get_by_test_id("tp-hide").click()
+        expect(p1.get_by_test_id("token")).to_have_count(3)
+        expect(p1.get_by_test_id("log")).not_to_contain_text("user ")   # everyone shows by name
+        if os.environ.get("DMSUITE_SHOTS"):                       # for a person to look at the table
+            dm.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/dm.png", full_page=True)
+            p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/player.png", full_page=True)
         browser.close()

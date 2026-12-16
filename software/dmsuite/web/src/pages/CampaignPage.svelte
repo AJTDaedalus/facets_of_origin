@@ -24,6 +24,8 @@
   let tab = $state<"table" | "characters" | "codex" | "encounters" | "compendium">("table");
   let codexChanges = $state(0);
   let tableChanges = $state(0);
+  let lastPoint = $state<any>(null);
+  const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed"]);
   const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
@@ -42,6 +44,14 @@
   const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
   const isGm = $derived(role === "dm" || role === "codm");
 
+  // someone who joined after the page loaded: fetch the member list again, at most every few seconds
+  let membersPending = false;
+  function refreshMembers() {
+    if (membersPending) return;
+    membersPending = true;
+    setTimeout(async () => { try { await load(id); } finally { membersPending = false; } }, 500);
+  }
+
   async function load(cid: number) {
     const c = await api("GET", `/api/campaigns/${cid}`);
     title = c.title;
@@ -58,15 +68,17 @@
     loadDate();
     const t = new Table(cid, token() ?? "", (e) => {
                           events = [...events, e];
+                          if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
-                          if (e.type.startsWith("scene.")) tableChanges += 1;
+                          if (/^(scene|token|drawing)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;
                           if (s === "open" && detail) { role = detail; myId = t.userId; tableChanges += 1; }
                           if (s === "closed" && detail) error = detail;
                         });
+    t.onTransient = (m) => { if (m.type === "point") lastPoint = { ...m, at: performance.now() }; };
     t.start();
     table = t;
     return () => t.stop();
@@ -126,7 +138,7 @@
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
 <div class:hidden={tab !== "table"}>
-  <MapView campaign={id} {isGm} {members} changes={tableChanges} />
+  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} />
 </div>
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">

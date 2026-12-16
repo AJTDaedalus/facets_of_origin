@@ -4,6 +4,8 @@ Audience strings:
   "all"          everyone in the campaign
   "gm"           the DM and co-DMs only
   "gm+<id>"      the DMs plus one user (whispers, a player's own secret roll)
+  "players"      everyone except the DMs: the cut-down copy of an event whose full copy went to "gm"
+                 (DECISIONS P2-D3)
 """
 from dataclasses import dataclass
 
@@ -25,6 +27,8 @@ class Viewer:
 
 
 def can_see(audience: str, viewer: Viewer) -> bool:
+    if audience == "players":
+        return not viewer.is_gm
     if audience == "all" or viewer.is_gm:
         return True
     if audience.startswith("gm+"):
@@ -58,8 +62,8 @@ def clamp_seq(n: int) -> int:
 def _visible(stmt, viewer: Viewer):
     """Filter by audience in SQL, so paging never cuts away events a viewer could see."""
     if viewer.is_gm:
-        return stmt
-    return stmt.where(Event.audience.in_(("all", f"gm+{viewer.user_id}")))
+        return stmt.where(Event.audience != "players")
+    return stmt.where(Event.audience.in_(("all", "players", f"gm+{viewer.user_id}")))
 
 
 def visible_since(s, campaign_id: int, since: int, viewer: Viewer, limit: int = PAGE) -> list[dict]:

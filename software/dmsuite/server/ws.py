@@ -10,6 +10,8 @@ or {"type": "error", "cid", "message"}:
   {"type": "chat", "text", "to": "all" | "gm"}
   {"type": "roll", "expr", "label"?, "secret"?}
   {"type": "ping"}
+  {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
+                                           as {"type": "point", "scene", "x", "y", "user"}, and never stored
 
 Every connection has its own bounded outgoing queue and sender task, so one slow client can't hold up
 the rest of the table; a client that falls too far behind is disconnected and resyncs on reconnect.
@@ -18,6 +20,7 @@ once ({"type": "closed", "reason"} is sent before a forced close), and tokens ex
 """
 import asyncio
 import json
+import math
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -27,6 +30,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from dmsuite.rules5e.dice import DiceError, roll
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
+from dmsuite.storage.models import TableState
 from dmsuite.table.events import PAGE, Viewer, append, as_dict, backlog, can_see, clamp_seq
 
 HELLO_TIMEOUT = 10
@@ -213,6 +217,24 @@ class Hub:
             if dice <= ROLL_DETAIL_MAX:
                 payload["parts"] = result.parts
             return await self.record(conn, "roll", payload, audience)
+        if kind == "point":
+            try:
+                sid, x, y = int(msg["scene"]), float(msg["x"]), float(msg["y"])
+            except (KeyError, TypeError, ValueError):
+                raise CommandError("a point needs scene, x and y") from None
+            if not (math.isfinite(x) and math.isfinite(y)) or abs(x) > 1e4 or abs(y) > 1e4:
+                raise CommandError("a point must be on the map")
+            with self.app.state.db.session() as s:
+                st = s.get(TableState, conn.campaign_id)
+                active, overrides = (st.scene_id, dict(st.overrides or {})) if st else (None, {})
+            shown = lambda u: overrides.get(str(u), active)
+            if not viewer.is_gm and shown(viewer.user_id) != sid:
+                raise CommandError("you can only point at the scene you're shown")
+            out = {"type": "point", "scene": sid, "x": x, "y": y, "user": viewer.user_id}
+            for c in list(self.rooms.get(conn.campaign_id, ())):
+                if c.viewer.is_gm or shown(c.viewer.user_id) == sid:
+                    self.push(c, out)
+            return None
         raise CommandError(f"unknown command {kind!r}")
 
 
