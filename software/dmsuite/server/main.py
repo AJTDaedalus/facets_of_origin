@@ -56,6 +56,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(compendium.build_campaign(app))
     from dmsuite.server.routes import characters
     app.include_router(characters.build(app))
+    from dmsuite.server.routes import codex
+    app.include_router(codex.build(app))
     from dmsuite.server import ws
     ws.mount(app)
 

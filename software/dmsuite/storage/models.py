@@ -87,3 +87,15 @@ class Character(Base):
     sheet: Mapped[dict] = mapped_column(JSON, default=dict)
     version: Mapped[int] = mapped_column(Integer, default=1)
     updated: Mapped[datetime] = mapped_column(default=now)
+
+
+class Reveal(Base):
+    """A codex entry (secret is None) or one of its secret blocks, revealed to the table."""
+    __tablename__ = "reveal"
+    __table_args__ = (UniqueConstraint("campaign_id", "path", "secret"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(String(300))
+    secret: Mapped[str | None] = mapped_column(String(60), default=None)
+    by: Mapped[int | None] = mapped_column(ForeignKey("user.id"), default=None)
+    ts: Mapped[datetime] = mapped_column(default=now)

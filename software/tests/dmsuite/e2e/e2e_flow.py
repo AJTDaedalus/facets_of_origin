@@ -151,6 +151,22 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         p1.get_by_test_id("lvl-apply").click()
         expect(p1.get_by_test_id("sheet")).to_contain_text("Fighter 2")
         p1.get_by_test_id("tab-table").click()
+
+        # Phase 1 (T1.11): the DM reveals an NPC from the book; a player sees it without its secret,
+        # then with it once the DM reveals that too
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="Mira Holloway").click()
+        expect(dm.get_by_test_id("codex-entry")).to_contain_text("owed money")      # the DM sees every secret
+        dm.get_by_test_id("codex-toggle").click()
+        p2.get_by_test_id("tab-codex").click()
+        expect(p2.get_by_test_id("codex-row")).to_have_count(1)
+        p2.get_by_test_id("codex-row").first.click()
+        expect(p2.get_by_test_id("codex-entry")).to_contain_text("Brisk, kind")
+        expect(p2.get_by_test_id("codex-entry")).not_to_contain_text("owed money")
+        dm.locator("[data-testid^='codex-secret-']").first.click()
+        expect(p2.get_by_test_id("codex-entry")).to_contain_text("owed money")
+        for pg in (dm, p2):
+            pg.get_by_test_id("tab-table").click()
         before = {name: log_texts(pg) for name, pg in (("dm", dm), ("p1", p1), ("p2", p2))}
         assert any("Hello from Aria" in t for t in before["p2"])
         assert not any("1d100" in t for t in before["p1"] + before["p2"])
@@ -170,5 +186,5 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
 
         # a fresh page load replays the same history from the database
         p2.reload()
-        expect(p2.get_by_test_id("log-line")).to_have_count(5)
+        expect(p2.get_by_test_id("log-line")).to_have_count(7)          # two reveal notices joined the log
         browser.close()

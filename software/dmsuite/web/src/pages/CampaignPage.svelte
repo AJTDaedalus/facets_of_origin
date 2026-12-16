@@ -3,6 +3,7 @@
   import { Table, type TableEvent } from "../lib/table";
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
+  import Codex from "../components/Codex.svelte";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -18,7 +19,8 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
-  let tab = $state<"table" | "characters" | "compendium">("table");
+  let tab = $state<"table" | "characters" | "codex" | "compendium">("table");
+  let codexChanges = $state(0);
   let lastRoll = $state("");
   let myId = $state(0);
   let inviteUrl = $state("");
@@ -39,7 +41,10 @@
     const cid = id;
     events = [];
     load(cid);
-    const t = new Table(cid, token() ?? "", (e) => { events = [...events, e]; },
+    const t = new Table(cid, token() ?? "", (e) => {
+                          events = [...events, e];
+                          if (e.type.startsWith("codex.")) codexChanges += 1;
+                        },
                         (s, detail) => {
                           status = s;
                           if (s === "open" && detail) { role = detail; myId = t.userId; }
@@ -86,12 +91,15 @@
   <h2>{title}</h2><span class="muted">{role}</span>
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
+  <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
   {#if lastRoll && tab !== "table"}<span class="muted" data-testid="last-roll">rolled: {lastRoll}</span>{/if}
   <span class="status" data-testid="status">{status}</span>
 </div>
 {#if tab === "compendium"}
   <Compendium campaign={id} roll={rollFrom} />
+{:else if tab === "codex"}
+  <Codex campaign={id} {isGm} changes={codexChanges} />
 {:else if tab === "characters"}
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
@@ -103,6 +111,8 @@
           <span class="who">{who(e)}</span>
           {#if e.type === "chat"}
             <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
+          {:else if e.type === "codex.revealed"}
+            <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex</span>
           {:else if e.type === "roll"}
             <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>
               <span class="muted">{e.payload.text}</span></span>
