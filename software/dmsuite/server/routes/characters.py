@@ -185,7 +185,19 @@ def build(app) -> APIRouter:
     @r.delete("/{char_id}")
     async def remove(cid: int, char_id: int, user: User = Depends(current_user)):
         load(cid, char_id, user, write=True)
-        await db.write(lambda s: s.delete(s.get(Character, char_id)))
+
+        def remove_with_tokens(s):
+            """Its tokens go with it (the database cascades); say so at the table (review K5)."""
+            from dmsuite.storage.models import Token
+            from dmsuite.table.events import append, as_dict
+            evs = [as_dict(append(s, cid, user.id, "token.removed", {"id": t.id, "scene": t.scene_id}, "gm"))
+                   for t in s.scalars(select(Token).where(Token.character_id == char_id))]
+            if evs:
+                evs.append(as_dict(append(s, cid, user.id, "table.changed", {}, "players")))
+            s.delete(s.get(Character, char_id))
+            return evs
+        for ev in await db.write(remove_with_tokens):
+            await app.state.hub.broadcast(cid, ev)
         return {"ok": True}
 
     return r

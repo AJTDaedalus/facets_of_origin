@@ -1545,9 +1545,12 @@ and `docs/DESIGN_dm_suite.md`.
   On reconnect it fetches again, since that's simpler and safer than replaying table events from the
   log. Table events still go in the log, for the session record.
 - **P2-D3. A new audience, "players".** Some events need one version for GMs and a cut-down one for
-  everyone else (a monster's HP for GMs, its health word for players). They're sent as two events, to
-  "gm" and to "players" (every non-GM member). Phase 2 projection is the same for every player. Per-player
-  vision comes with Phase 3.
+  everyone else. They're sent as two events, to "gm" and to "players" (every non-GM member). For anything
+  tied to a scene (tokens, drawings), the players' copy is a bare `table.changed` notice with no content,
+  and each player fetches their own projected table. That way nothing from a scene a player isn't shown
+  reaches them (amended 2026-12-16 after review K1, which found token names and positions from other
+  scenes in players' events). Initiative isn't tied to a scene, so its players' copy carries the
+  projected tracker.
 - **P2-D4. Map art under manual fog is sent whole.** Fog hides it on screen only, as in most VTTs.
   Tokens, drawings and handouts under fog are filtered on the server. Masking the image per player can
   come with Phase 3's vision if the owner wants it.

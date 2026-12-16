@@ -64,7 +64,11 @@
       if (fresh) image = "";
       scene = t.scene;
       if (isGm) { active = t.active; overrides = t.overrides; }
-      if (!dragTok) tokens = t.tokens;
+      // a reload mid-drag still applies; the dragged token keeps following the pointer, and a drag of a
+      // token that has gone (removed, hidden) stops (review K6)
+      tokens = t.tokens;
+      if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
+      if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
       drawings = t.drawings; diagonals = t.diagonals;
       for (const tk of t.tokens) if (tk.art && !art[tk.art])
         assetUrl(campaign, tk.art).then((u) => (art = { ...art, [tk.art]: u })).catch(() => {});
@@ -160,7 +164,7 @@
     const at = sq(ev);
     (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
     if (tool === "ruler") { ruler = { x1: at.x, y1: at.y, x2: at.x, y2: at.y }; return; }
-    if (tool === "draw") { pen = [[at.x, at.y]]; return; }
+    if (tool === "draw") { pen = [[Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))]]; return; }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
     if (hit) {
@@ -174,7 +178,9 @@
   }
   function move(ev: PointerEvent) {
     if (ruler) { const at = sq(ev); ruler = { ...ruler, x2: at.x, y2: at.y }; return; }
-    if (pen) { const at = sq(ev); const last = pen[pen.length - 1];
+    if (pen) { const raw = sq(ev);                // keep the stroke on the map (review K7)
+               const at = { x: Math.min(scene!.cols, Math.max(0, raw.x)), y: Math.min(scene!.rows, Math.max(0, raw.y)) };
+               const last = pen[pen.length - 1];
                if (Math.hypot(at.x - last[0], at.y - last[1]) > 0.08 && pen.length < 1999) pen = [...pen, [at.x, at.y]]; return; }
     if (dragTok) { const at = sq(ev); dragTok = { ...dragTok, cx: at.x, cy: at.y }; return; }
     if (!drag) return;

@@ -94,6 +94,7 @@ class NewDrawing(BaseModel):
 
 
 MAX_DRAWINGS = 500
+MAX_DRAWINGS_EACH = 100
 SIZES_OK = (0.5, 1, 2, 3, 4)
 
 
@@ -186,7 +187,8 @@ def build(app) -> APIRouter:
         return out
 
     def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None) -> list:
-        """The GM copy, and the players' copy if what players see changed (DECISIONS P2-D3)."""
+        """The GM copy, and for players a bare notice if what players could see changed. Players then fetch
+        their own projected table, so nothing from a scene they aren't shown reaches them (review K1)."""
         evs = []
         if after is not None:
             evs.append(as_dict(append(s, cid, actor, "token.changed", {"token": after}, "gm")))
@@ -195,11 +197,11 @@ def build(app) -> APIRouter:
         b = project_token(before, gm=False) if before else None
         a = project_token(after, gm=False) if after else None
         if a != b:
-            if a is None:
-                evs.append(as_dict(append(s, cid, actor, "token.removed", {"id": tid, "scene": scene}, "players")))
-            else:
-                evs.append(as_dict(append(s, cid, actor, "token.changed", {"token": a}, "players")))
+            evs.append(table_notice(s, cid, actor))
         return evs
+
+    def table_notice(s, cid: int, actor: int | None) -> dict:
+        return as_dict(append(s, cid, actor, "table.changed", {}, "players"))
 
     def check_place(sc: Scene, x: float, y: float, size: float) -> None:
         for v, n, what in ((x, sc.cols, "x"), (y, sc.rows, "y")):
@@ -228,6 +230,12 @@ def build(app) -> APIRouter:
         if tok is None or tok.campaign_id != cid:
             raise HTTPException(404, "no such token")
         return tok
+
+    def visible_here(s, tok: Token, full: dict, uid: int) -> None:
+        """For players: a token that's hidden, on the GM layer or on a scene they aren't shown answers like a
+        missing one, so status codes don't tell them apart (review K2)."""
+        if project_token(full, gm=False) is None or shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id:
+            raise HTTPException(404, "no such token")
 
     # --- assets -----------------------------------------------------------------------------------------
     @r.get("/assets/{h}")
@@ -500,13 +508,9 @@ def build(app) -> APIRouter:
             tok = token_of(s, cid, tid)
             before = full_token(s, tok, looks)
             if not gm:
-                if project_token(before, gm=False) is None:
-                    raise HTTPException(404, "no such token")
+                visible_here(s, tok, before, user.id)
                 if user.id not in before["controllers"]:
                     raise HTTPException(403, "you don't control that token")
-                st = s.get(TableState, cid)
-                if shown_scene_id(s, cid, user.id) != tok.scene_id:
-                    raise HTTPException(404, "no such token")
             if tok.kind == "pc" and set(fields) & {"hp", "hp_max", "temp_hp", "ac", "conditions", "name"}:
                 raise HTTPException(422, "change a PC's numbers on their character sheet")
             sc = s.get(Scene, tok.scene_id)
@@ -549,9 +553,10 @@ def build(app) -> APIRouter:
         def save(s):
             tok = token_of(s, cid, tid)
             before = full_token(s, tok, looks)
-            if not gm and (tok.kind != "pc" or user.id not in before["controllers"]
-                           or project_token(before, gm=False) is None):
-                raise HTTPException(403, "players can only change their own character's HP")
+            if not gm:
+                visible_here(s, tok, before, user.id)
+                if tok.kind != "pc" or user.id not in before["controllers"]:
+                    raise HTTPException(403, "players can only change their own character's HP")
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
             hp, temp = apply(before["hp"], before["temp_hp"] or 0, before["hp_max"])
@@ -602,14 +607,17 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, "points must be on the map")
             if len(sc.drawings or []) >= MAX_DRAWINGS:
                 raise HTTPException(422, f"a scene holds at most {MAX_DRAWINGS} drawings; clear some first")
+            if not gm and sum(1 for x in (sc.drawings or []) if x.get("by") == user.id) >= MAX_DRAWINGS_EACH:
+                raise HTTPException(422, f"you have {MAX_DRAWINGS_EACH} drawings here; erase some first")   # K4
             d = {"id": secrets.token_hex(4), "by": user.id, "layer": body.layer, "color": body.color,
                  "width": body.width, "points": [[round(x, 3), round(y, 3)] for x, y in body.points]}
             sc.drawings = [*(sc.drawings or []), d]
-            ev = as_dict(append(s, cid, user.id, "drawing.added", {"scene": sid, "drawing": d},
-                                "all" if body.layer == "token" else "gm"))
-            return d, ev
-        d, ev = await db.write(save)
-        await emit(cid, [ev])
+            evs = [as_dict(append(s, cid, user.id, "drawing.added", {"scene": sid, "drawing": d}, "gm"))]
+            if body.layer == "token":
+                evs.append(table_notice(s, cid, user.id))
+            return d, evs
+        d, evs = await db.write(save)
+        await emit(cid, evs)
         return d
 
     @r.delete("/scenes/{sid}/drawings/{did}")
@@ -625,9 +633,11 @@ def build(app) -> APIRouter:
             if not gm and d.get("by") != user.id:
                 raise HTTPException(403, "you can erase only your own drawings")
             sc.drawings = [x for x in sc.drawings if x.get("id") != did]
-            return as_dict(append(s, cid, user.id, "drawing.removed", {"scene": sid, "id": did},
-                                  "all" if d.get("layer") == "token" else "gm"))
-        await emit(cid, [await db.write(save)])
+            evs = [as_dict(append(s, cid, user.id, "drawing.removed", {"scene": sid, "id": did}, "gm"))]
+            if d.get("layer") == "token":
+                evs.append(table_notice(s, cid, user.id))
+            return evs
+        await emit(cid, await db.write(save))
         return {"ok": True}
 
     @r.delete("/scenes/{sid}/drawings")
@@ -637,8 +647,9 @@ def build(app) -> APIRouter:
         def save(s):
             sc = scene_of(s, cid, sid)
             sc.drawings = []
-            return as_dict(append(s, cid, user.id, "drawings.cleared", {"scene": sid}, "all"))
-        await emit(cid, [await db.write(save)])
+            return [as_dict(append(s, cid, user.id, "drawings.cleared", {"scene": sid}, "gm")),
+                    table_notice(s, cid, user.id)]
+        await emit(cid, await db.write(save))
         return {"ok": True}
 
     return r

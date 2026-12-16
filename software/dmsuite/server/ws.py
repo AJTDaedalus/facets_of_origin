@@ -218,6 +218,8 @@ class Hub:
                 payload["parts"] = result.parts
             return await self.record(conn, "roll", payload, audience)
         if kind == "point":
+            if viewer.role == "spectator":
+                raise CommandError("spectators can't ping the map")         # review K3
             try:
                 sid, x, y = int(msg["scene"]), float(msg["x"]), float(msg["y"])
             except (KeyError, TypeError, ValueError):

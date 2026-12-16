@@ -67,11 +67,12 @@
     load(cid);
     loadDate();
     const t = new Table(cid, token() ?? "", (e) => {
-                          events = [...events, e];
+                          events = events.length && e.seq < events[events.length - 1].seq
+                            ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
-                          if (/^(scene|token|drawing)/.test(e.type)) tableChanges += 1;
+                          if (/^(scene|token|drawing|table)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;

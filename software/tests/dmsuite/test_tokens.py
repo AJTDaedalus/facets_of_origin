@@ -100,7 +100,8 @@ def test_hidden_and_gm_layer_tokens_never_reach_players(table, client):
     events = client.get(f"{table['base']}/events", headers=auth(table["tokens"]["player"])).json()
     text = json.dumps(events)
     assert f'"id": {g["id"]}' not in text and f'"id": {trap["id"]}' not in text and "Pit trap" not in text
-    assert '"hp"' not in text and '"bloodied"' in text
+    assert '"hp"' not in text and '"bloodied"' not in text           # players get notices, then fetch (K1)
+    assert any(e["type"] == "table.changed" for e in events)
     client.patch(f"{table['base']}/tokens/{g['id']}", json={"hidden": False}, headers=auth(table["tokens"]["dm"]))
     assert g["id"] in [x["id"] for x in view(client, table, "player")["tokens"]]
     gm_events = client.get(f"{table['base']}/events", headers=auth(table["tokens"]["dm"])).json()
@@ -212,7 +213,7 @@ def test_delete_token(table, client):
     assert client.delete(f"{table['base']}/tokens/{g['id']}", headers=auth(table["tokens"]["dm"])).status_code == 200
     assert view(client, table, "player")["tokens"] == []
     ev = client.get(f"{table['base']}/events", headers=auth(table["tokens"]["player"])).json()[-1]
-    assert ev["type"] == "token.removed" and ev["payload"] == {"id": g["id"], "scene": table["sid"]}
+    assert ev["type"] == "table.changed" and ev["payload"] == {}
 
 
 # --- drawings ------------------------------------------------------------------------------------------
