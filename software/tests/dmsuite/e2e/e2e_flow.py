@@ -67,6 +67,11 @@ def server(tmp_path):
     from mapgen.export import render_recipe
     recipe = campaigns / "lantern_road" / "maps" / "ruined_cottages.map.yaml"
     render_recipe(recipe, recipe.parent / "mapgen", draft=True)
+    # a handout with a picture, for T2.13 (a plain image made here, so the demo book stays text only)
+    from PIL import Image
+    book = campaigns / "lantern_road" / "book"
+    Image.new("RGB", (120, 80), (200, 180, 140)).save(book / "notice.png")
+    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n")
     srv = Server(tmp_path / "data", free_port(), campaigns)
     srv.start()
     yield srv
@@ -272,6 +277,7 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         p1.get_by_test_id("tool-ping").click()
         p1.mouse.click(img["x"] + 5 * square, img["y"] + 5 * square)
         expect(dm.get_by_test_id("ping")).to_have_count(1)
+        expect(dm.get_by_test_id("ping")).to_have_count(0)                # and fades (it once stayed forever)
         dm.locator("[data-testid=token][data-name='Goblin 2']").click()
         dm.get_by_test_id("tp-hide").click()
         expect(p1.get_by_test_id("token")).to_have_count(3)
@@ -288,16 +294,46 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         expect(p1.get_by_test_id("log-turn").last).to_contain_text("round 1")
         expect(dm.get_by_test_id("turn-ring")).to_have_count(1)
         for _ in range(3):                                         # the DM runs the goblins until Aria is up
-            if p1.get_by_test_id("init-next").count():
+            # judged from the log line, which has arrived; the tracker reloads a moment later
+            if "Aria's turn" in p1.get_by_test_id("log-turn").last.inner_text():
                 break
             n = p1.get_by_test_id("log-turn").count()
             dm.get_by_test_id("init-next").click()
             expect(p1.get_by_test_id("log-turn")).to_have_count(n + 1)
         expect(p1.get_by_test_id("log-turn").last).to_contain_text("Aria's turn")
+        expect(p1.get_by_test_id("init-next")).to_have_count(1)
         n = p1.get_by_test_id("log-turn").count()
         p1.get_by_test_id("init-next").click()                    # "End my turn"
         expect(p1.get_by_test_id("log-turn")).to_have_count(n + 1)
         expect(p1.get_by_test_id("init-next")).to_have_count(0)
+
+        # T2.12: fog. With nothing revealed a player sees only the party; the DM drags a reveal over the map
+        dm.get_by_test_id("tool-fog").click()
+        dm.get_by_test_id("fog-on").check()
+        expect(p1.get_by_test_id("token")).to_have_count(1)
+        expect(p1.get_by_test_id("fog")).to_have_count(1)
+        if os.environ.get("DMSUITE_SHOTS"):
+            dm.get_by_test_id("tab-table").click()     # already there; keeps the shot steady
+            p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/fog_player.png", full_page=True)
+        dm_img = dm.get_by_test_id("map-image").bounding_box()
+        dm.mouse.move(dm_img["x"] + 2, dm_img["y"] + 2)
+        dm.mouse.down()
+        dm.mouse.move(dm_img["x"] + dm_img["width"] - 2, dm_img["y"] + dm_img["height"] - 2, steps=5)
+        dm.mouse.up()
+        expect(p1.get_by_test_id("token")).to_have_count(3)
+        if os.environ.get("DMSUITE_SHOTS"):
+            dm.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/fog_dm.png", full_page=True)
+
+        # T2.13: the DM reveals a handout and shows it; it opens for the players
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="A Posted Notice").click()
+        dm.get_by_test_id("codex-toggle").click()
+        dm.get_by_test_id("codex-show").click()
+        expect(p1.get_by_test_id("handout-modal")).to_contain_text("A Posted Notice")
+        expect(p2.get_by_test_id("handout-modal")).to_be_visible()
+        expect(dm.get_by_test_id("handout-modal")).to_have_count(0)        # not for the one who showed it
+        p1.get_by_test_id("handout-close").click()
+        expect(p1.get_by_test_id("handout-modal")).to_have_count(0)
         if os.environ.get("DMSUITE_SHOTS"):                       # for a person to look at the table
             dm.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/dm.png", full_page=True)
             p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/player.png", full_page=True)

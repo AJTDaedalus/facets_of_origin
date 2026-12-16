@@ -22,6 +22,7 @@ from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
 from dmsuite.storage.models import Asset, Campaign, Character, Membership, Scene, TableState, Token, User
 from dmsuite.rules5e.dice import roll as roll_dice
+from dmsuite.table import fog as F
 from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
 from dmsuite.table.events import append, as_dict
@@ -82,6 +83,14 @@ class TokenEdit(BaseModel):
     controllers: list[int] | None = Field(default=None, max_length=10)
     art: str | None = None
     color: str | None = None
+
+
+class FogEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    enabled: bool | None = None
+    reveal: tuple[float, float, float, float] | None = None
+    hide: tuple[float, float, float, float] | None = None
+    all: Literal["reveal", "hide"] | None = None
 
 
 class Damage(BaseModel):
@@ -209,6 +218,9 @@ def build(app) -> APIRouter:
                 except Exception:
                     pass
                 out["controllers"] = sorted(set(out["controllers"]) | {ch.owner_id})
+        if tok.kind != "pc":                        # players always see their party; fog hides the rest
+            sc = s.get(Scene, tok.scene_id)
+            out["fogged"] = not F.visible(sc.fog if sc else None, tok.x + tok.size / 2, tok.y + tok.size / 2)
         return out
 
     def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None) -> list:
@@ -533,7 +545,10 @@ def build(app) -> APIRouter:
                     p = project_token(full_token(s, tok, looks), gm)
                     if p is not None:
                         tokens.append(p)
-                drawings = [d for d in (sc.drawings or []) if gm or d.get("layer") == "token"]
+                drawings = [d for d in (sc.drawings or []) if gm or (
+                    d.get("layer") == "token" and any(F.visible(sc.fog, x, y) for x, y in d.get("points", [])))]
+                fog = sc.fog or {}
+                out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
 
     # --- tokens ---------------------------------------------------------------------------------------
@@ -860,6 +875,34 @@ def build(app) -> APIRouter:
     async def init_end(cid: int, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         return await change_initiative(cid, user, True, lambda s, tr: tr.end())
+
+    # --- fog ------------------------------------------------------------------------------------------
+    @r.post("/scenes/{sid}/fog")
+    async def edit_fog(cid: int, sid: int, body: FogEdit, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        for r_ in (body.reveal, body.hide):
+            if r_ is not None and not all(math.isfinite(v) and abs(v) < 1e4 for v in r_):
+                raise HTTPException(422, "rectangles are four numbers on the map")
+
+        def save(s):
+            sc = scene_of(s, cid, sid)
+            f = dict(sc.fog or F.empty())
+            if body.enabled is not None:
+                f["enabled"] = body.enabled
+            if body.all == "reveal":
+                f = F.reveal_all(f, sc.cols, sc.rows)
+            elif body.all == "hide":
+                f = F.hide_all(f)
+            if body.reveal is not None:
+                f = F.reveal(f, body.reveal)
+            if body.hide is not None:
+                f = F.hide(f, body.hide)
+            sc.fog = {"enabled": bool(f.get("enabled")), "revealed": f.get("revealed")}
+            evs = [as_dict(append(s, cid, user.id, "fog.changed", {"scene": sid}, "gm")), table_notice(s, cid, user.id)]
+            return {"fog": sc.fog}, evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
 
     # --- drawings -------------------------------------------------------------------------------------
     @r.post("/scenes/{sid}/drawings")

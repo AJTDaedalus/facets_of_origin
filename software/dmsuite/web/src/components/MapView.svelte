@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   // The table's map (TASKS T2.4-T2.8), drawn in SVG (DECISIONS P2-D1): the scene image and grid, tokens,
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
   // choose what everyone, or one player, is shown. Positions from the server are in squares.
@@ -19,13 +20,28 @@
   let tokens = $state<any[]>([]);
   let drawings = $state<any[]>([]);
   let diagonals = $state<Rule>("five");
-  let tool = $state<"move" | "ruler" | "draw" | "ping">("move");
+  let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog">("move");
   let selected = $state<number | null>(null);
   let penColor = $state("#d03030");
   let gmLayer = $state(false);
   let pings = $state<Point[]>([]);
   let art = $state<Record<string, string>>({});
   let initiative = $state<any>(null);
+  let fog = $state<{ enabled: boolean; revealed: any } | null>(null);
+  let fogBox = $state<{ x1: number; y1: number; x2: number; y2: number; hide: boolean } | null>(null);
+  // GeoJSON polygons in squares, as one SVG path in map pixels; even-odd filling keeps holes open
+  function fogPath(g: any, px: number): string {
+    if (!g) return "";
+    const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates
+      : g.type === "GeometryCollection" ? g.geometries.flatMap((x: any) => x.type === "Polygon" ? [x.coordinates] : x.type === "MultiPolygon" ? x.coordinates : []) : [];
+    return polys.map((rings: number[][][]) => rings.map((ring) =>
+      "M" + ring.map(([x, y]) => `${x * px},${y * px}`).join("L") + "Z").join("")).join("");
+  }
+  async function setFog(body: object) {
+    error = "";
+    try { await api("POST", `/api/campaigns/${campaign}/scenes/${scene!.id}/fog`, body); }
+    catch (e) { error = (e as Error).message; }
+  }
   const turnToken = $derived(initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current)?.token ?? null : null);
   // the turn buttons follow the server: a player acts for their own PC token (review N12)
   const mineToken = (id: number | null) => {
@@ -77,7 +93,7 @@
       tokens = t.tokens;
       if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
       if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
-      drawings = t.drawings; diagonals = t.diagonals; initiative = t.initiative;
+      drawings = t.drawings; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
       for (const tk of t.tokens) if (tk.art && !art[tk.art])
         assetUrl(campaign, tk.art).then((u) => (art = { ...art, [tk.art]: u })).catch(() => {});
       if (scene && fresh) fit();
@@ -104,8 +120,10 @@
   $effect(() => {
     const p = point;
     if (!p || !scene || p.scene !== scene.id) return;
-    pings = [...pings, p];
-    setTimeout(() => (pings = pings.filter((q) => q !== p)), 2000);
+    // untracked: otherwise removing the ping re-runs this effect, which adds it back
+    untrack(() => { pings = [...pings, p]; });
+    // by key: the array holds Svelte's proxy of p, never p itself
+    setTimeout(() => (pings = pings.filter((q) => q.at !== p.at)), 2000);
   });
 
   function fit() {
@@ -173,6 +191,7 @@
     (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
     if (tool === "ruler") { ruler = { x1: at.x, y1: at.y, x2: at.x, y2: at.y }; return; }
     if (tool === "draw") { pen = [[Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))]]; return; }
+    if (tool === "fog" && isGm) { fogBox = { x1: at.x, y1: at.y, x2: at.x, y2: at.y, hide: ev.shiftKey }; return; }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
     if (hit) {
@@ -186,6 +205,7 @@
   }
   function move(ev: PointerEvent) {
     if (ruler) { const at = sq(ev); ruler = { ...ruler, x2: at.x, y2: at.y }; return; }
+    if (fogBox) { const at = sq(ev); fogBox = { ...fogBox, x2: at.x, y2: at.y }; return; }
     if (pen) { const raw = sq(ev);                // keep the stroke on the map (review K7)
                const at = { x: Math.min(scene!.cols, Math.max(0, raw.x)), y: Math.min(scene!.rows, Math.max(0, raw.y)) };
                const last = pen[pen.length - 1];
@@ -198,6 +218,14 @@
   async function up(ev: PointerEvent) {
     drag = null;
     ruler = null;
+    if (fogBox) {
+      const b = fogBox; fogBox = null;
+      // whole squares, so revealed areas line up with the grid
+      const r = [Math.floor(Math.min(b.x1, b.x2)), Math.floor(Math.min(b.y1, b.y2)),
+                 Math.ceil(Math.max(b.x1, b.x2)), Math.ceil(Math.max(b.y1, b.y2))];
+      if (r[2] > r[0] && r[3] > r[1]) await setFog(b.hide ? { hide: r } : { reveal: r });
+      return;
+    }
     if (pen) {
       const pts = pen; pen = null;
       if (pts.length >= 2) {
@@ -317,7 +345,7 @@
         <button class="ghost small" onclick={() => zoom(0.8)}>+</button>
         <button class="ghost small" onclick={() => zoom(1.25)}>−</button>
         <button class="ghost small" onclick={fit}>Fit</button>
-        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"]] as [k, l]}
+        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(isGm ? [["fog", "Fog"]] : [])] as [k, l]}
           <button class="small" class:ghost={tool !== k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
         {/each}
         {#if tool === "draw"}
@@ -325,6 +353,13 @@
           {#if isGm}<label class="row small-text"><input type="checkbox" bind:checked={gmLayer} /> GM layer</label>{/if}
           <button class="ghost small" onclick={eraseMine}>Undo my last</button>
           {#if isGm}<button class="ghost small" onclick={clearAll}>Clear all</button>{/if}
+        {/if}
+        {#if tool === "fog" && isGm}
+          <label class="row small-text"><input type="checkbox" checked={fog?.enabled ?? false}
+                 onchange={(e) => setFog({ enabled: (e.target as HTMLInputElement).checked })} data-testid="fog-on" /> fog on</label>
+          <button class="ghost small" onclick={() => setFog({ all: "reveal" })}>Reveal all</button>
+          <button class="ghost small" onclick={() => setFog({ all: "hide" })}>Hide all</button>
+          <span class="muted small-text">drag to reveal, Shift-drag to hide</span>
         {/if}
         {#if ruler}<span class="feet" data-testid="ruler-feet">{feetBetween(ruler.x1, ruler.y1, ruler.x2, ruler.y2, diagonals)} ft</span>{/if}
         {#if dragTok}<span class="feet" data-testid="drag-feet">{dragFeet} ft</span>{/if}
@@ -337,6 +372,14 @@
           </pattern>
         </defs>
         {#if image}<image href={image} x="0" y="0" width={scene.width} height={scene.height} data-testid="map-image" />{/if}
+        {#if fog?.enabled}
+          <mask id={`fogmask-${campaign}`}>
+            <rect x="0" y="0" width={scene.width} height={scene.height} fill="white" />
+            <path d={fogPath(fog.revealed, scene.grid)} fill="black" fill-rule="evenodd" />
+          </mask>
+          <rect x="0" y="0" width={scene.width} height={scene.height} fill="#0b0b10" opacity={isGm ? 0.5 : 1}
+                mask={`url(#fogmask-${campaign})`} pointer-events="none" data-testid="fog" />
+        {/if}
         <rect x="0" y="0" width={scene.width} height={scene.height} fill={`url(#grid-${campaign})`} pointer-events="none" />
         {#each drawings as d (d.id)}
           <polyline points={d.points.map((p: number[]) => `${p[0] * scene!.grid},${p[1] * scene!.grid}`).join(" ")}
@@ -373,6 +416,11 @@
             <title>{t.name}{t.health ? ` (${t.health})` : ""}</title>
           </g>
         {/each}
+        {#if fogBox}
+          <rect x={Math.min(fogBox.x1, fogBox.x2) * scene.grid} y={Math.min(fogBox.y1, fogBox.y2) * scene.grid}
+                width={Math.abs(fogBox.x2 - fogBox.x1) * scene.grid} height={Math.abs(fogBox.y2 - fogBox.y1) * scene.grid}
+                fill={fogBox.hide ? "rgba(0,0,0,0.4)" : "rgba(255,216,74,0.25)"} stroke="#ffd84a" />
+        {/if}
         {#if ruler}
           <line x1={ruler.x1 * scene.grid} y1={ruler.y1 * scene.grid} x2={ruler.x2 * scene.grid} y2={ruler.y2 * scene.grid}
                 stroke="#ffd84a" stroke-width={scene.grid * 0.06} stroke-dasharray={`${scene.grid / 5}`} />

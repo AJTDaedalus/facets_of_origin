@@ -29,9 +29,9 @@ def health_word(hp, hp_max) -> str | None:
 def project_token(tok: dict, gm: bool) -> dict | None:
     if gm:
         return dict(tok)
-    if tok.get("hidden") or tok.get("layer") != "token":
+    if tok.get("hidden") or tok.get("layer") != "token" or tok.get("fogged"):
         return None
-    out = {k: v for k, v in tok.items() if k not in ("hidden", "layer")}
+    out = {k: v for k, v in tok.items() if k not in ("hidden", "layer", "fogged")}
     if tok.get("kind") != "pc":
         for k in HIDDEN_FROM_PLAYERS:
             out.pop(k, None)

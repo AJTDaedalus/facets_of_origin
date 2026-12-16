@@ -75,7 +75,8 @@
     events = [];
     load(cid);
     loadDate();
-    const t = new Table(cid, token() ?? "", (e) => {
+    const t = new Table(cid, token() ?? "", (e, live) => {
+                          if (live && e.type === "handout.shown" && e.actor !== myId) showHandout(e.payload.path, e.payload.title);
                           events = events.length && e.seq < events[events.length - 1].seq
                             ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
@@ -119,6 +120,17 @@
     catch (err) { error = String(err); }
   }
 
+  // a handout the DM shows to the table opens for everyone (T2.13)
+  let handout = $state<{ title: string; url: string } | null>(null);
+  async function showHandout(path: string, title: string) {
+    const res = await fetch(`/api/campaigns/${id}/codex-image/${path.split("/").map(encodeURIComponent).join("/")}`,
+                            { headers: { Authorization: `Bearer ${token() ?? ""}` } });
+    if (!res.ok) return;
+    if (handout) URL.revokeObjectURL(handout.url);
+    handout = { title, url: URL.createObjectURL(await res.blob()) };
+  }
+  function closeHandout() { if (handout) URL.revokeObjectURL(handout.url); handout = null; }
+
   async function makeInvite() {
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
     inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
@@ -127,6 +139,14 @@
   const who = (e: TableEvent) => (e.actor ? names.get(e.actor) ?? `user ${e.actor}` : "server");
 </script>
 
+{#if handout}
+  <div class="modal" role="dialog" aria-label={handout.title} data-testid="handout-modal">
+    <div class="panel stack">
+      <div class="row"><h3>{handout.title}</h3><button class="ghost" onclick={closeHandout} data-testid="handout-close">Close</button></div>
+      <img src={handout.url} alt={handout.title} />
+    </div>
+  </div>
+{/if}
 <div class="row tabs">
   <h2>{title}</h2><span class="muted">{role}</span>
   {#if today}<span class="date" data-testid="today">{today.weekday}, {today.label}</span>{/if}
@@ -239,6 +259,9 @@
   .date { font-size: 0.85rem; color: var(--accent); }
   .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .hidden { display: none; }
+  .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: grid; place-items: center; z-index: 10; }
+  .modal .panel { max-width: 90vw; max-height: 90vh; overflow: auto; }
+  .modal img { max-width: 85vw; max-height: 75vh; }
   .card { border-left: 3px solid var(--accent); padding-left: 0.4rem; }
   .card.crit { border-color: #3b3; }
   .card.fumble { border-color: #d33; }
