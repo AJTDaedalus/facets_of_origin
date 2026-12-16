@@ -35,7 +35,11 @@
     events = [];
     load(cid);
     const t = new Table(cid, token() ?? "", (e) => { events = [...events, e]; },
-                        (s, r) => { status = s; if (r) role = r; });
+                        (s, detail) => {
+                          status = s;
+                          if (s === "open" && detail) role = detail;
+                          if (s === "closed" && detail) error = detail;
+                        });
     t.start();
     table = t;
     return () => t.stop();

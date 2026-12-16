@@ -147,12 +147,14 @@ def test_gm_only_events_never_reach_a_player_socket(world, client):
     wsp.__exit__(None, None, None)
 
 
-def test_removed_member_is_refused_on_next_message(world, client):
+def test_removed_member_is_told_and_disconnected(world, client):
+    """Removal takes effect on an open socket at once (review R1), not on the member's next message."""
     t, cid = world["tokens"], world["cid"]
     ws, pl, _ = connect(client, t["player"], cid)
     me = client.get("/api/me", headers=auth(t["player"])).json()["id"]
     client.delete(f"/api/campaigns/{cid}/members/{me}", headers=auth(t["dm"]))
-    assert send(pl, {"type": "chat", "text": "still here?", "cid": "x"})["type"] == "error"
+    msg = pl.receive_json()
+    assert msg["type"] == "closed" and "no longer a member" in msg["reason"]
     ws.__exit__(None, None, None)
 
 

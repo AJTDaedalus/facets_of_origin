@@ -10,13 +10,14 @@ export interface TableEvent {
 }
 
 type Listener = (e: TableEvent) => void;
-type StatusListener = (s: "connecting" | "open" | "closed", role?: string) => void;
+type StatusListener = (s: "connecting" | "open" | "closed", detail?: string) => void;
 
 export class Table {
   private ws: WebSocket | null = null;
   private lastSeq = 0;
   private stopped = false;
   private retry = 500;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private pending = new Map<string, { ok: () => void; fail: (m: string) => void }>();
   private counter = 0;
   role = "";
@@ -32,10 +33,13 @@ export class Table {
 
   stop(): void {
     this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.ws?.close();
   }
 
   private open(): void {
+    if (this.stopped) return;
     this.onStatus("connecting");
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -48,7 +52,7 @@ export class Table {
       for (const p of this.pending.values()) p.fail("connection lost");
       this.pending.clear();
       if (!this.stopped) {
-        setTimeout(() => this.open(), this.retry);
+        this.timer = setTimeout(() => this.open(), this.retry);
         this.retry = Math.min(this.retry * 2, 8000);
       }
     };
@@ -61,8 +65,13 @@ export class Table {
       this.userId = msg.user_id;
       this.onStatus("open", msg.role);
       for (const e of msg.events as TableEvent[]) this.accept(e);
+    } else if (msg.type === "backlog") {
+      for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
       this.accept(msg.event);
+    } else if (msg.type === "closed") {
+      this.stopped = true;                        // removed, logged out or expired: don't reconnect
+      this.onStatus("closed", msg.reason);
     } else if (msg.type === "ack" || msg.type === "error") {
       const p = msg.cid ? this.pending.get(msg.cid) : undefined;
       if (p) {

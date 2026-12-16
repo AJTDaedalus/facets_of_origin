@@ -48,11 +48,18 @@ def make_token(app, user_id: int, epoch: int, hours: float | None = None) -> str
     return jwt.encode({"sub": str(user_id), "ep": epoch, "exp": exp}, signing_secret(app), algorithm=ALGO)
 
 
-def user_from_token(app, token: str) -> User | None:
+def token_claims(app, token: str) -> dict | None:
     try:
-        claims = jwt.decode(token, signing_secret(app), algorithms=[ALGO])
+        return jwt.decode(token, signing_secret(app), algorithms=[ALGO])
+    except JWTError:
+        return None
+
+
+def user_from_token(app, token: str) -> User | None:
+    claims = token_claims(app, token)
+    try:
         uid, ep = int(claims["sub"]), int(claims["ep"])
-    except (JWTError, KeyError, ValueError):
+    except (TypeError, KeyError, ValueError):
         return None
     with app.state.db.session() as s:
         user = s.get(User, uid)
@@ -77,8 +84,24 @@ def admin_user(user: User = Depends(current_user)) -> User:
     return user
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+# A bcrypt hash of a random string, checked on unknown usernames so a miss takes as long as a hit.
+DUMMY_HASH = bcrypt.hashpw(secrets.token_bytes(16), bcrypt.gensalt(4)).decode()
+
+
+def client_key(request: Request) -> str:
+    """The real client address. Behind a Cloudflare Tunnel every request arrives from cloudflared on this
+    machine, and the visitor's address is in CF-Connecting-IP; it's trusted only from a loopback peer."""
+    peer = request.client.host if request.client else "?"
+    forwarded = request.headers.get("cf-connecting-ip", "").strip()
+    if peer in LOOPBACK and forwarded:
+        return forwarded[:64]
+    return peer
+
+
 class RateLimiter:
-    """A sliding window per client address, e.g. "5/minute"."""
+    """Sliding windows per key, e.g. "5/minute". `blocked` checks without counting; `hit` counts."""
 
     UNITS = {"second": 1, "minute": 60, "hour": 3600}
 
@@ -87,11 +110,25 @@ class RateLimiter:
         self.limit, self.window = int(n), self.UNITS[unit.strip().rstrip("s")]
         self.hits: dict[str, deque] = defaultdict(deque)
 
-    def check(self, key: str) -> None:
+    def _trim(self, key: str) -> deque:
         now = time.monotonic()
         q = self.hits[key]
         while q and now - q[0] > self.window:
             q.popleft()
-        if len(q) >= self.limit:
+        if not q:
+            del self.hits[key]
+            q = self.hits[key]
+        return q
+
+    def blocked(self, *keys: str) -> bool:
+        return any(len(self._trim(k)) >= self.limit for k in keys)
+
+    def hit(self, *keys: str) -> None:
+        for k in keys:
+            self._trim(k).append(time.monotonic())
+
+    def check(self, key: str) -> None:
+        """Count an attempt and refuse when over the limit (used where every attempt counts)."""
+        if self.blocked(key):
             raise HTTPException(429, "too many attempts; wait a minute")
-        q.append(now)
+        self.hit(key)

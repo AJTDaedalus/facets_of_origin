@@ -33,3 +33,15 @@
   rolls, a secret roll hidden from players, a server restart with automatic reconnect, unchanged history,
   and a page reload replaying it.
 - Not verified yet: a real Cloudflare Tunnel connection, and play from a second machine.
+
+## 2026-12-15 — Phase 0 review and fixes
+
+- An independent review (Sonnet, briefed only with the design intent) found 12 issues, 6 of them
+  Important. Details are in `docs/REVIEW_dmsuite_p0.md`. The worst were these: a removed or demoted co-DM's
+  open socket kept getting GM-only events; one stalled client could block a whole campaign; behind the
+  tunnel every visitor shared one rate-limit bucket.
+- All twelve are fixed, with regression tests in `test_review_p0.py`.
+- Verified on the commit being merged with `python -m dmsuite check`: svelte-check clean, the build, 155
+  pytest tests, and the browser flow on three consecutive runs. The whole repo suite (2716 tests) passed
+  before the review fixes. The fixes touch only `software/dmsuite`, and the shared canon guard is
+  unchanged since that run.

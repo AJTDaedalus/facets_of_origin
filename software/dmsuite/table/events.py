@@ -47,10 +47,42 @@ def append(s, campaign_id: int, actor_id: int | None, type_: str, payload: dict,
     return e
 
 
-def visible_since(s, campaign_id: int, since: int, viewer: Viewer, limit: int = 5000) -> list[dict]:
-    rows = s.scalars(select(Event).where(Event.campaign_id == campaign_id, Event.seq > since)
-                     .order_by(Event.seq).limit(limit))
-    return [as_dict(e) for e in rows if can_see(e.audience, viewer)]
+MAX_SEQ = 2 ** 62
+PAGE = 500
+
+
+def clamp_seq(n: int) -> int:
+    return max(0, min(int(n), MAX_SEQ))
+
+
+def _visible(stmt, viewer: Viewer):
+    """Filter by audience in SQL, so paging never cuts away events a viewer could see."""
+    if viewer.is_gm:
+        return stmt
+    return stmt.where(Event.audience.in_(("all", f"gm+{viewer.user_id}")))
+
+
+def visible_since(s, campaign_id: int, since: int, viewer: Viewer, limit: int = PAGE) -> list[dict]:
+    stmt = select(Event).where(Event.campaign_id == campaign_id, Event.seq > clamp_seq(since))
+    rows = s.scalars(_visible(stmt, viewer).order_by(Event.seq).limit(limit))
+    return [as_dict(e) for e in rows]
+
+
+def backlog(s, campaign_id: int, since: int, viewer: Viewer, page: int = PAGE) -> tuple[list[list[dict]], int]:
+    """Every event after `since` this viewer may see, in pages, plus the last sequence number, read in one
+    session so the two agree."""
+    last = last_seq(s, campaign_id)
+    pages, cursor = [], clamp_seq(since)
+    while True:
+        chunk = visible_since(s, campaign_id, cursor, viewer, page)
+        chunk = [e for e in chunk if e["seq"] <= last]
+        if not chunk:
+            break
+        pages.append(chunk)
+        cursor = chunk[-1]["seq"]
+        if len(chunk) < page:
+            break
+    return pages, last
 
 
 def last_seq(s, campaign_id: int) -> int:

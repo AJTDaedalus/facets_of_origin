@@ -26,6 +26,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.db = db
 
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "
+                                    "style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; "
+                                    "frame-ancestors 'none'")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
     @app.get("/api/health")
     def health():
         return {"status": "ok"}

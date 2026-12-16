@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from dmsuite.server.auth import admin_user, current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.storage.models import Campaign, Invite, Membership, User
-from dmsuite.table.events import Viewer, last_seq, visible_since
+from dmsuite.table.events import PAGE, Viewer, clamp_seq, last_seq, visible_since
 
 INVITE_DAYS = 7
 
@@ -31,7 +31,10 @@ def read_campaign_yaml(folder: Path) -> dict:
 
 
 def check_folder(app, folder: str) -> tuple[Path, dict]:
-    path = Path(folder).expanduser().resolve()
+    try:
+        path = Path(folder).expanduser().resolve()
+    except (ValueError, OSError):
+        raise HTTPException(400, "that isn't a usable folder path") from None
     roots = app.state.settings.campaign_roots
     if not any(is_inside(path, r) for r in roots):
         raise HTTPException(400, f"{path} is not under a configured campaign root")
@@ -88,6 +91,8 @@ def build(app) -> APIRouter:
             if not root.is_dir():
                 continue
             for f in sorted(root.iterdir()):
+                if not is_inside(f, root):                  # a symlink leading out of the root
+                    continue
                 if (f / "campaign.yaml").is_file() and str(f.resolve()) not in taken:
                     try:
                         data = read_campaign_yaml(f)
@@ -124,10 +129,14 @@ def build(app) -> APIRouter:
                 "members": [{"user_id": uid, "username": name, "role": role} for uid, name, role in rows]}
 
     @r.get("/campaigns/{cid}/events")
-    def events(cid: int, since: int = 0, user: User = Depends(current_user)):
+    def events(cid: int, response: Response, since: int = 0, limit: int = PAGE, user: User = Depends(current_user)):
+        """One page of events after `since`; the X-Has-More header says whether to ask again."""
         m = require_role(app, user, cid, ANY)
+        limit = max(1, min(limit, PAGE))
         with db.session() as s:
-            return visible_since(s, cid, since, Viewer(user.id, m.role))
+            rows = visible_since(s, cid, clamp_seq(since), Viewer(user.id, m.role), limit + 1)
+        response.headers["X-Has-More"] = "true" if len(rows) > limit else "false"
+        return rows[:limit]
 
     @r.post("/campaigns/{cid}/invites")
     def invite(cid: int, body: NewInvite, user: User = Depends(current_user)):
@@ -142,7 +151,7 @@ def build(app) -> APIRouter:
         return {"code": code, "role": body.role, "expires": expires.isoformat(), "url": f"{base}/#/invite/{code}"}
 
     @r.patch("/campaigns/{cid}/members/{uid}")
-    def change_role(cid: int, uid: int, body: RoleChange, user: User = Depends(current_user)):
+    async def change_role(cid: int, uid: int, body: RoleChange, user: User = Depends(current_user)):
         require_role(app, user, cid, ("dm",))
         if uid == user.id:
             raise HTTPException(400, "the DM can't change their own role")
@@ -152,11 +161,12 @@ def build(app) -> APIRouter:
             if m is None:
                 raise HTTPException(404, "not a member")
             m.role = body.role
-        db.write_sync(change)
+        await db.write(change)
+        app.state.hub.refresh_member(cid, uid)
         return {"ok": True}
 
     @r.delete("/campaigns/{cid}/members/{uid}")
-    def remove(cid: int, uid: int, user: User = Depends(current_user)):
+    async def remove(cid: int, uid: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         if uid == user.id and m.role == "dm":
             raise HTTPException(400, "the DM can't leave their own campaign")
@@ -168,7 +178,8 @@ def build(app) -> APIRouter:
             if target is None:
                 raise HTTPException(404, "not a member")
             s.delete(target)
-        db.write_sync(drop)
+        await db.write(drop)
+        app.state.hub.refresh_member(cid, uid)
         return {"ok": True}
 
     return r

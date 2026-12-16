@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 MAX_LEN, MAX_DICE, MAX_SIDES, MAX_TERMS, MAX_EXPLODE = 200, 100, 1000, 20, 50
+MAX_TOTAL_DICE = 100            # across every term of one expression
 
 
 class DiceError(ValueError):
@@ -78,7 +79,7 @@ class DiceTerm:
 
 class _Parser:
     def __init__(self, toks):
-        self.t, self.i, self.terms = toks, 0, 0
+        self.t, self.i, self.terms, self.dice = toks, 0, 0, 0
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -145,6 +146,9 @@ class _Parser:
             raise DiceError(f"roll between 1 and {MAX_DICE} dice")
         if not 1 <= sides <= MAX_SIDES:
             raise DiceError(f"dice need between 1 and {MAX_SIDES} sides")
+        self.dice += count
+        if self.dice > MAX_TOTAL_DICE:
+            raise DiceError(f"at most {MAX_TOTAL_DICE} dice in one roll")
         term = DiceTerm(count, sides)
         while self.peek() in ("kh", "kl", "k", "dh", "dl", "r", "r<", "!", "adv", "dis"):
             m = self.take()
@@ -174,9 +178,8 @@ def parse(expr: str):
     return _Parser(_tokens(expr)).parse()
 
 
-def _roll_term(t: DiceTerm, rng: random.Random) -> dict:
+def _roll_term(t: DiceTerm, rng: random.Random, budget: list[int]) -> dict:
     dice = []
-    explosions = 0
     for _ in range(t.count):
         queue = [rng.randint(1, t.sides)]
         while queue:
@@ -186,8 +189,8 @@ def _roll_term(t: DiceTerm, rng: random.Random) -> dict:
                 entry = {"v": rng.randint(1, t.sides), "kept": True, "rerolled_from": v}
             dice.append(entry)
             if t.explode and entry["v"] == t.sides:
-                explosions += 1
-                if explosions > MAX_EXPLODE:
+                budget[0] += 1
+                if budget[0] > MAX_EXPLODE:
                     raise DiceError("too many explosions")
                 queue.append(rng.randint(1, t.sides))
     if t.keep:
@@ -199,19 +202,19 @@ def _roll_term(t: DiceTerm, rng: random.Random) -> dict:
     return {"expr": t.label(), "dice": dice, "subtotal": sum(d["v"] for d in dice if d["kept"])}
 
 
-def _eval(node, rng, parts):
+def _eval(node, rng, parts, budget):
     kind = node[0]
     if kind == "int":
         return node[1]
     if kind == "dice":
-        part = _roll_term(node[1], rng)
+        part = _roll_term(node[1], rng, budget)
         parts.append(part)
         return part["subtotal"]
     op, a, b = node
     if op in ("+", "-"):
-        x, y = _eval(a, rng, parts), _eval(b, rng, parts)
+        x, y = _eval(a, rng, parts, budget), _eval(b, rng, parts, budget)
         return x + y if op == "+" else x - y
-    x = _eval(a, rng, parts)
+    x = _eval(a, rng, parts, budget)
     return x * b if op == "*" else x // b
 
 
@@ -232,7 +235,7 @@ def roll(expr: str, rng: random.Random | None = None) -> Roll:
     rng = rng or random.SystemRandom()
     node = parse(expr)
     parts: list = []
-    total = _eval(node, rng, parts)
+    total = _eval(node, rng, parts, [0])
     canonical = re.sub(r"\s+", "", expr.strip().lower())
     return Roll(expr=canonical, total=total, parts=parts, text=f"{_text(node, iter(parts))} = {total}")
 

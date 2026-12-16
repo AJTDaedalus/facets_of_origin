@@ -22,7 +22,8 @@ def main(argv=None) -> int:
             settings.host = args.host
         if args.port:
             settings.port = args.port
-        uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning")
+        uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
+                    ws_max_size=256 * 1024)
         return 0
     from dmsuite.check import run_checks
     return run_checks(e2e=not args.no_e2e)
