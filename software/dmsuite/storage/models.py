@@ -99,3 +99,45 @@ class Reveal(Base):
     secret: Mapped[str | None] = mapped_column(String(60), default=None)
     by: Mapped[int | None] = mapped_column(ForeignKey("user.id"), default=None)
     ts: Mapped[datetime] = mapped_column(default=now)
+
+
+class Asset(Base):
+    """An image stored by hash under the data folder (DECISIONS P2-D5), and the campaign it belongs to."""
+    __tablename__ = "asset"
+    __table_args__ = (UniqueConstraint("campaign_id", "hash"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    hash: Mapped[str] = mapped_column(String(64))
+    mime: Mapped[str] = mapped_column(String(20))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    created: Mapped[datetime] = mapped_column(default=now)
+
+
+class Scene(Base):
+    """A map on the table. Sizes in pixels; `cols` and `rows` in squares. `walls` keeps the .dd2vtt's line of
+    sight, portals and lights for Phase 3; `drawings` and `fog` are live table state."""
+    __tablename__ = "scene"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(80))
+    asset: Mapped[str] = mapped_column(String(64))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    grid: Mapped[int] = mapped_column(Integer)
+    cols: Mapped[float] = mapped_column()
+    rows: Mapped[float] = mapped_column()
+    source: Mapped[str] = mapped_column(String(300), default="")
+    walls: Mapped[dict] = mapped_column(JSON, default=dict)
+    drawings: Mapped[list] = mapped_column(JSON, default=list)
+    fog: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[datetime] = mapped_column(default=now)
+
+
+class TableState(Base):
+    """Per campaign: the scene shown to everyone, and per-player overrides ({user id: scene id})."""
+    __tablename__ = "table_state"
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"), primary_key=True)
+    scene_id: Mapped[int | None] = mapped_column(ForeignKey("scene.id", ondelete="SET NULL"), default=None)
+    overrides: Mapped[dict] = mapped_column(JSON, default=dict)
+    initiative: Mapped[dict] = mapped_column(JSON, default=dict)

@@ -63,6 +63,10 @@ def server(tmp_path):
     import shutil
     campaigns = tmp_path / "campaigns"
     shutil.copytree(DEMO_ROOT / "lantern_road", campaigns / "lantern_road")
+    # the demo map, rendered as mapgen would for the owner (a draft, to keep the run short)
+    from mapgen.export import render_recipe
+    recipe = campaigns / "lantern_road" / "maps" / "ruined_cottages.map.yaml"
+    render_recipe(recipe, recipe.parent / "mapgen", draft=True)
     srv = Server(tmp_path / "data", free_port(), campaigns)
     srv.start()
     yield srv
@@ -212,4 +216,18 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         # a fresh page load replays the same history from the database
         p2.reload()
         expect(p2.get_by_test_id("log-line")).to_have_count(8)          # two reveal notices and a day passing
+
+        # T2.4: the DM imports the rendered demo map and shows it; both players see it, a spectator-free table
+        expect(p1.get_by_test_id("no-scene")).to_be_visible()
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        dm.get_by_test_id("scene-activate").click()
+        expect(dm.get_by_test_id("active-scene")).to_have_text("ruined_cottages")
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("map-image")).to_be_attached()
+            expect(pg.get_by_test_id("scene-name")).to_have_text("ruined_cottages")
+            expect(pg.get_by_test_id("log-line").last).to_contain_text("new scene")
+        size = p1.evaluate("""() => { const i = document.querySelector('[data-testid=map-image]');
+                                     return [i.getAttribute('width'), i.getAttribute('height')]; }""")
+        assert size == ["700", "490"], size                              # 100 x 70 ft; a draft renders at 35 px a square
         browser.close()
