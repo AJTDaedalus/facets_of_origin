@@ -15,7 +15,46 @@
   const current = $derived(tr?.entries?.find((e: any) => e.id === tr.current) ?? null);
   const myTurn = $derived(!!current && mine(current.token));
   const notIn = $derived(tokens.filter((t) => !(tr?.entries ?? []).some((e: any) => e.token === t.id)));
+
+  // condition timers (T3.14), dying PCs and their death saves (T3.15)
+  const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
+                      "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
+  const effects = $derived<any[]>(tr?.effects ?? []);
+  const inOrder = $derived(new Set((tr?.entries ?? []).map((e: any) => e.token)));
+  const loose = $derived(effects.filter((f) => !inOrder.has(f.token)));
+  const tokenOf = (id: number | null) => tokens.find((t) => t.id === id);
+  function dying(id: number | null): string {
+    const t = tokenOf(id);
+    if (!t?.death || t.hp !== 0) return "";
+    if (t.death.dead) return "dead";
+    if (t.death.stable) return "stable";
+    return `dying ✓${t.death.success} ✗${t.death.failure}`;
+  }
+  async function deathSave(id: number) {
+    error = "";
+    try { await api("POST", `/api/campaigns/${campaign}/tokens/${id}/death-save`); changed(); }
+    catch (e) { error = (e as Error).message; }
+  }
+  async function dropTimer(fid: string) {
+    error = "";
+    try { await api("DELETE", `/api/campaigns/${campaign}/initiative/effects/${fid}`); changed(); }
+    catch (e) { error = (e as Error).message; }
+  }
+  let tTok = $state(""), tCond = $state("poisoned"), tKind = $state("rounds"), tAnchor = $state(""),
+      tTurns = $state(1), tAbility = $state("con"), tDc = $state(12);
+  function addTimer() {
+    const body: any = { token: Number(tTok), condition: tCond };
+    if (tKind === "rounds") Object.assign(body, { kind: "end", turns: Number(tTurns) || 1 });
+    else if (tKind === "save") Object.assign(body, { kind: "save", ability: tAbility, dc: Number(tDc) || 10 });
+    else Object.assign(body, { kind: tKind, turns: 1, anchor: tAnchor || undefined });
+    post("effects", body);
+  }
 </script>
+
+{#snippet timer(f: any)}
+  <div class="row eff small-text" data-testid="init-effect"><span class="grow">{f.condition}: <span class="muted">{f.text}</span></span>
+    {#if isGm}<button class="ghost small" onclick={() => dropTimer(f.id)} title="Drop the timer (the condition stays)" data-testid="init-effect-drop">✕</button>{/if}</div>
+{/snippet}
 
 <div class="panel stack init" data-testid="initiative">
   <div class="row"><h4>Initiative</h4>
@@ -23,11 +62,16 @@
   {#each tr?.entries ?? [] as e (e.id)}
     <div class="row entry" class:now={e.id === tr.current} data-testid="init-entry">
       <b class="num">{e.init ?? (e.rolled ? "·" : "–")}</b><span class="grow">{e.name}</span>
+      {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
+      {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}
+        <button class="small" onclick={() => deathSave(e.token)} data-testid="init-death">Death save</button>{/if}
       {#if e.init === null && (isGm || mine(e.token))}
         <button class="small" onclick={() => post("roll", { who: e.id })} data-testid="init-roll">Roll</button>{/if}
       {#if isGm}<button class="ghost small" onclick={() => post("remove", { entry: e.id })} title="Remove">✕</button>{/if}
     </div>
+    {#each effects.filter((f) => f.token === e.token) as f (f.id)}{@render timer(f)}{/each}
   {/each}
+  {#each loose as f (f.id)}<div class="small-text muted">{tokenOf(f.token)?.name ?? "a token"}</div>{@render timer(f)}{/each}
   {#if !(tr?.entries ?? []).length}<p class="muted small-text">No one is in initiative.</p>{/if}
   {#if tr?.active && (isGm || myTurn)}
     <div class="row">
@@ -41,6 +85,30 @@
       {#if notIn.length}<button class="small ghost" onclick={() => post("add", { tokens: notIn.map((t) => t.id) })} data-testid="init-add-all">Add all tokens</button>{/if}
       <button class="small ghost" onclick={() => post("roll", { who: "monsters" })} data-testid="init-roll-monsters">Roll for monsters</button>
     </div>
+    {#if (tr?.entries ?? []).length}
+      <details data-testid="timer-form"><summary class="small-text">Timed condition</summary>
+        <div class="stack small-text">
+          <select bind:value={tTok} data-testid="timer-token"><option value="">token…</option>
+            {#each tokens as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select>
+          <select bind:value={tCond} data-testid="timer-condition">{#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select>
+          <select bind:value={tKind} data-testid="timer-kind">
+            <option value="rounds">for rounds (the current turn's)</option>
+            <option value="start">until the start of a turn</option>
+            <option value="end">until the end of a turn</option>
+            <option value="save">until a save, end of its turns</option></select>
+          {#if tKind === "rounds"}<label>rounds <input type="number" min="1" max="100" bind:value={tTurns} data-testid="timer-turns" /></label>
+          {:else if tKind === "save"}
+            <div class="row"><select bind:value={tAbility} data-testid="timer-ability">
+              {#each ["str", "dex", "con", "int", "wis", "cha"] as a}<option value={a}>{a.toUpperCase()}</option>{/each}</select>
+              <label>DC <input type="number" min="1" max="40" bind:value={tDc} data-testid="timer-dc" /></label></div>
+          {:else}
+            <select bind:value={tAnchor} data-testid="timer-anchor"><option value="">whose turn: the current one</option>
+              {#each tr.entries as e (e.id)}<option value={e.id}>{e.name}</option>{/each}</select>
+          {/if}
+          <button class="small" disabled={!tTok} onclick={addTimer} data-testid="timer-add">Add</button>
+        </div>
+      </details>
+    {/if}
     <div class="row"><input placeholder="Other entry" bind:value={extra} />
       <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }}>+</button></div>
     <div class="row">
@@ -60,4 +128,6 @@
   .grow { flex: 1; }
   .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .small-text { font-size: 0.8rem; }
+  .eff { padding-left: 2.2rem; }
+  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
 </style>

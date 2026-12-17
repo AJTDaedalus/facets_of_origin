@@ -1608,3 +1608,24 @@ and `docs/DESIGN_dm_suite.md`.
 - **P3-D9. Saves are rolled where the numbers live.** Monsters' saves roll on the server from the stat
   block, with the bonus and roll shown to GMs. Players roll their own PCs' saves from a prompt, and the
   GM can roll for a player who isn't there. Players see each visible token's success or failure.
+- **P3-D10. Condition timers live in the initiative tracker** (T3.14). The condition itself stays where it
+  was, on the token or the sheet, and a timer only says when to take it off: after a number of a named
+  combatant's turn starts or ends, or on a save at the end of the affected combatant's turns. "N rounds"
+  counts the ends of the current combatant's turns. A combatant's turn starts and ends at most once a
+  round, so a delay (which doesn't end a turn) never counts twice, and stepping back with Previous
+  undoes nothing. A timer tied to a combatant who leaves the tracker is dropped, and so is every timer
+  when combat ends. The condition stays in both cases and the GM is told. A condition taken off by hand
+  drops its timer.
+- **P3-D11. Save-ends conditions and concentration checks are group saves with one token** (T3.14,
+  T3.16), so players roll them from the same prompt as any other save and monsters roll on the server.
+  The save carries a link: a success ends the condition, and a failed concentration save ends the
+  concentration.
+- **P3-D12. Death saves follow the 2014 rules**, which the owner's table plays. A PC dropped to 0 HP
+  gains Unconscious. Players roll their PC's death save on its turn, once a round, while combat runs;
+  GMs roll any time. The sheet keeps the successes, failures, and whether the PC is stable or dead.
+  Regaining HP from 0 clears the count and Unconscious. Only GMs can heal a dead PC (a raise-dead spell
+  is theirs to rule on).
+- **P3-D13. Concentration is stored where the token's numbers are:** on the sheet for PCs and on the
+  token for everything else (migration 0008). Damage asks for a CON save at DC 10 or half the damage,
+  whichever is higher. Dropping to 0 HP or gaining an incapacitating condition ends it without a save.
+  Players see what a PC concentrates on, but nothing of another token's concentration.

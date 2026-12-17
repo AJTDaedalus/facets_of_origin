@@ -214,3 +214,13 @@
   - templates tested every wall on the map
 
   All five are fixed. Each has a test that failed before the fix, including the two speed guards, which I tightened until they did. Cheap nits are fixed too, and the review file says which ones are not.
+
+## 2026-12-17: condition timers, death saves and concentration (T3.14–T3.16)
+
+Decisions P3-D10 to P3-D13 are in `docs/DECISIONS.md`.
+
+- **Timers (T3.14).** Timers live in the initiative tracker (`table/initiative.py`). Moving the turn records turn starts and ends, at most one of each per combatant per round, and `tick()` counts them. A timer set during its anchor's own turn skips that turn's end, so "until the end of its next turn" means the next one. Delays, Previous, reorders, removed combatants and the end of combat each have a test. Save-ends conditions and concentration checks are one-token group saves with a `link`, settled when rolled. Players see timers on tokens they can see, without the DC, and a hidden anchor is named "another combatant".
+- **Death saves (T3.15).** These follow the 2014 rules on the sheet: Unconscious at 0 HP, massive damage, one failure for damage at 0 HP (two on a crit), a natural 1 as two failures, a natural 20 back at 1 HP, three successes to stable (which resets the count), and three failures to dead. A player rolls once a round on their PC's turn; a GM rolls any time. Players can't heal a dead PC.
+- **Concentration (T3.16).** It's stored on the sheet for PCs and on the token for others (migration 0008). Damage asks for a CON save at max(10, half). Dropping to 0 HP, or an incapacitating condition, ends it without a save, as does a new spell. Players never get a monster's spell: the token field is hidden and the save shows only "concentration".
+- **Log notes.** A new `note` event puts lines in the log, such as "Goblin 2 is no longer prone". Notes about PCs go to everyone, the rest to GMs.
+- **Tests.** `test_durations.py` (17, pure) and `test_combat_state.py` (25, API). The Phase 3 browser flow adds Aria concentrating on Bless and rolling the check, a prone timer running out after a round, and Aria dropping to 0 and rolling a death save from the tracker. The Death save button hides after her roll. Two of the flow's first failures came from my test: Aria has 12 HP at level 1, so 12 damage ended concentration outright, and her log skips a hidden goblin's turn.

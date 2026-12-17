@@ -53,6 +53,12 @@
     patch({ vision: { darkvision: n } });
   }
 
+  // concentration (T3.16): GMs for any token, a player for their own PC
+  let spell = $state("");
+  $effect(() => { tokId; untrack(() => { spell = token.concentration ?? ""; }); });
+  const canConc = $derived(isGm || (mine && token.kind === "pc"));
+  const concentrate = (name: string | null) => run(() => api("POST", `${url}/concentration`, { spell: name }));
+
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
     patch({ conditions: now.includes(c) ? now.filter((x) => x !== c) : [...now, c] });
@@ -76,6 +82,13 @@
     </div>
   {/if}
   {#if (token.conditions ?? []).length}<div class="row">{#each token.conditions as c}<span class="tag">{c}</span>{/each}</div>{/if}
+  {#if token.concentration}<div class="row"><span class="tag" data-testid="tp-conc">concentrating: {token.concentration}</span>
+    {#if canConc}<button class="ghost small" onclick={() => concentrate(null)} data-testid="tp-conc-end">End</button>{/if}</div>
+  {:else if canConc}
+    <form class="row small-text" onsubmit={(e) => { e.preventDefault(); if (spell.trim()) concentrate(spell.trim()); }}>
+      <input placeholder="Concentrating on…" maxlength="80" bind:value={spell} data-testid="tp-conc-spell" />
+      <button class="small ghost" disabled={!spell.trim()} data-testid="tp-conc-set">Set</button></form>
+  {/if}
   {#if isGm}
     {#if token.kind !== "pc"}
       <details><summary class="small-text">Conditions</summary>

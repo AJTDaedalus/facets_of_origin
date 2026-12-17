@@ -713,5 +713,65 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
             re.compile("^(saved|failed)$"))
         p1.get_by_test_id("tpl-remove").first.click()
         expect(dm.get_by_test_id("template")).to_have_count(0)
+
+        # T3.16: Aria (12 HP) concentrates on Bless; 4 damage asks her for a CON save at DC 10, which she rolls
+        token(p1, "Aria").click()
+        p1.get_by_test_id("tp-conc-spell").fill("Bless")
+        p1.get_by_test_id("tp-conc-set").click()
+        token(dm, "Aria").click()
+        expect(dm.get_by_test_id("tp-conc")).to_contain_text("Bless")
+        dm.get_by_test_id("tp-amount").fill("4")
+        dm.get_by_test_id("tp-damage").click()
+        expect(dm.get_by_test_id("save-card").last).to_contain_text("Aria: concentration (Bless)")
+        p1.get_by_test_id("save-roll").click()
+        aria_save = dm.locator("[data-testid=save-card]").last.locator("[data-testid=save-result]")
+        expect(aria_save).to_have_text(re.compile("^(saved|failed)$"))
+        if aria_save.inner_text() == "failed":
+            expect(dm.get_by_test_id("tp-conc")).to_have_count(0)
+            expect(p1.get_by_test_id("log-note").last).to_contain_text("Aria loses concentration on Bless")
+        else:
+            expect(dm.get_by_test_id("tp-conc")).to_contain_text("Bless")
+        while dm.get_by_test_id("save-dismiss").count():
+            n = dm.get_by_test_id("save-dismiss").count()
+            dm.get_by_test_id("save-dismiss").first.click()
+            expect(dm.get_by_test_id("save-dismiss")).not_to_have_count(n)
+
+        # T3.14: combat, and Goblin 2 is knocked prone until the start of the current combatant's next turn
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(3)
+        dm.get_by_test_id("init-roll-monsters").click()
+        p1.get_by_test_id("init-entry").filter(has_text="Aria").get_by_test_id("init-roll").click()
+        expect(dm.get_by_test_id("init-start")).to_be_enabled()
+        dm.get_by_test_id("init-start").click()
+        # the DM's log has every turn; Aria's skips the hidden goblin's
+        expect(dm.get_by_test_id("log-turn").last).to_contain_text("round 1")
+        dm.get_by_test_id("timer-form").locator("summary").click()
+        dm.get_by_test_id("timer-token").select_option(label="Goblin 2")
+        dm.get_by_test_id("timer-condition").select_option("prone")
+        dm.get_by_test_id("timer-kind").select_option("start")
+        dm.get_by_test_id("timer-add").click()
+        for pg in (dm, p1):
+            expect(pg.get_by_test_id("init-effect")).to_contain_text("prone: until the start of")
+        for _ in range(3):
+            n = dm.get_by_test_id("log-turn").count()
+            dm.get_by_test_id("init-next").click()
+            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+        expect(dm.get_by_test_id("init-effect")).to_have_count(0)
+        expect(dm.get_by_test_id("log-note").last).to_contain_text("Goblin 2 is no longer prone")
+
+        # T3.15: 8 more drops Aria to 0 HP (not massive damage); on her turn she rolls a death save
+        dm.get_by_test_id("tp-amount").fill("8")
+        dm.get_by_test_id("tp-damage").click()
+        expect(p1.get_by_test_id("init-dying")).to_contain_text("dying")
+        for _ in range(3):
+            if "Aria's turn" in dm.get_by_test_id("log-turn").last.inner_text():
+                break
+            n = dm.get_by_test_id("log-turn").count()
+            dm.get_by_test_id("init-next").click()
+            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+        p1.get_by_test_id("init-death").click()
+        expect(dm.get_by_test_id("roll-card").last).to_contain_text("Aria: death save")
+        expect(dm.get_by_test_id("roll-card").last.get_by_test_id("card-result")).to_be_visible()
+        expect(p1.get_by_test_id("init-death")).to_have_count(0)        # once a round
         assert errors == []
         browser.close()

@@ -153,8 +153,9 @@
             <button class="small" onclick={() => r(`1${die}${signed(d.mods.con)}`, "hit die")}>roll</button></div>
         {/each}
         <h4>Death saves</h4>
-        <div class="line"><span>✓ {s.death_saves.success} ✗ {s.death_saves.failure}</span>
-          <button class="small" onclick={() => r("d20", "death save")}>roll</button></div>
+        <!-- rolled from the initiative tracker, which keeps the count (T3.15) -->
+        <div class="line" data-testid="sheet-death"><span>✓ {s.death_saves.success} ✗ {s.death_saves.failure}
+          {#if s.death_saves.dead}<b>dead</b>{:else if s.death_saves.stable}stable{/if}</span></div>
       </section>
     </div>
 
