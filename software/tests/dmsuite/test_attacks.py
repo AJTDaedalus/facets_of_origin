@@ -28,11 +28,11 @@ def d20(monkeypatch):
     return lambda v: face.update(v=v)
 
 
-def attack(client, tb, role, target, expr="d20+5", secret=False, kind="attack"):
+def attack(client, tb, role, target, expr="d20+5", secret=False, kind="attack", extra=None):
     ws, sock, _ = connect(client, tb["tokens"][role], tb["cid"])
     try:
         return send(sock, {"type": "roll", "expr": expr, "label": "Longsword", "cid": "a", "secret": secret,
-                           "card": {"kind": kind, "target": target}})
+                           "card": {"kind": kind, "target": target, **(extra or {})}})
     finally:
         ws.__exit__(None, None, None)
 

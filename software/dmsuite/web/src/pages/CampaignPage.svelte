@@ -113,9 +113,20 @@
   async function quick(x: string) { expr = x; await sendRoll(); }
 
   // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
-  async function rollFrom(e: string, l: string, kind?: string, target?: string | number) {
+  // Damage cards aimed at a token can be applied from the log (T3.11): GMs to anything, a player to their PC
+  let ownPcs = $state<number[]>([]);
+  let mult = $state<Record<number, string>>({});
+  const applied = $derived(new Map(events.filter((e) => e.type === "damage.applied").map((e) => [e.payload.card, e.payload])));
+  async function applyCard(seq: number, tid: number) {
     error = "";
-    const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}) } } : {};
+    const m = mult[seq];
+    try { await api("POST", `/api/campaigns/${id}/tokens/${tid}/damage`, { card: seq, ...(m ? { multiplier: Number(m) } : {}) }); }
+    catch (err) { error = (err as Error).message; }
+  }
+
+  async function rollFrom(e: string, l: string, kind?: string, target?: string | number, extra?: object) {
+    error = "";
+    const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...(extra ?? {}) } } : {};
     try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card });
           lastRoll = l; }
     catch (err) { error = String(err); }
@@ -176,7 +187,8 @@
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
 {/if}
 <div class:hidden={tab !== "table"}>
-  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom} />
+  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom}
+           bind:ownPcs />
 </div>
 <div class="layout" class:hidden={tab !== "table"}>
   <section class="stack log-col">
@@ -203,7 +215,18 @@
               {#if c.crit}<span class="tag hit">natural 20</span>{:else if c.fumble}<span class="tag">natural 1</span>{/if}
               {#if c.hit !== undefined}<span class="tag" class:hit={c.hit} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
               {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
-              <span class="muted">{e.payload.text}</span></span>
+              {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
+              <span class="muted">{e.payload.text}</span>
+              {#if c.kind === "damage" && c.target_id}
+                {#if applied.has(e.seq)}
+                  <span class="tag" data-testid="card-applied">applied {applied.get(e.seq)?.amount}</span>
+                {:else if isGm || ownPcs.includes(c.target_id)}
+                  {#if isGm}<select class="small" bind:value={mult[e.seq]} title="multiplier" data-testid="card-mult">
+                    <option value="">auto</option><option value="0">×0</option><option value="0.5">×½</option>
+                    <option value="1">×1</option><option value="2">×2</option></select>{/if}
+                  <button class="small" onclick={() => applyCard(e.seq, c.target_id)} data-testid="card-apply">Apply</button>
+                {/if}
+              {/if}</span>
           {:else if e.type === "roll"}
             <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>
               <span class="muted">{e.payload.text}</span></span>

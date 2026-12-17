@@ -10,8 +10,12 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from dmsuite.rules5e import core as R
+from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 
 ProfLevel = Literal["none", "half", "proficient", "expertise"]
+
+
+DamageType = Literal[DAMAGE_TYPES]
 
 
 class ClassLevel(BaseModel):
@@ -76,6 +80,10 @@ class Sheet(BaseModel):
     hit_dice_used: dict[Literal["d4", "d6", "d8", "d10", "d12"], int] = {}
     death_saves: DeathSaves = DeathSaves()
     conditions: list[str] = []
+    # damage defences (T3.11), by type
+    resistances: list[DamageType] = Field([], max_length=13)
+    immunities: list[DamageType] = Field([], max_length=13)
+    vulnerabilities: list[DamageType] = Field([], max_length=13)
     exhaustion: int = Field(0, ge=0, le=6)
     slots_used: list[int] = Field([], max_length=9)
     pact_used: int = Field(0, ge=0, le=4)
@@ -202,7 +210,8 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     attacks = []
     for w in sheet.weapons:
         a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
-        attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug})
+        attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug,
+                        "magical": w.magic > 0})
     casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set()}
     for c in classes:
         ctype = _caster_type(c, info[c])

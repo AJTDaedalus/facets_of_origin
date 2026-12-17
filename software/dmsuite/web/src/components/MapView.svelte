@@ -16,9 +16,10 @@
                  cols: number; rows: number; source?: string; light?: string; vision?: string;
                  walls?: { segments: Seg[]; lights: Light[]; rev: string } };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
-  let { campaign, isGm, members, changes, me, send, point, roll }:
+  let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]) }:
     { campaign: number; isGm: boolean; members: Member[]; changes: number; me: number;
-      send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller } = $props();
+      send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller;
+      ownPcs?: number[] } = $props();
 
   let scene = $state<Scene | null>(null);
   let tokens = $state<any[]>([]);
@@ -245,6 +246,11 @@
   let pen = $state<number[][] | null>(null);
   const sq = (ev: PointerEvent) => { const p = toMap(ev); return { x: p.x / scene!.grid, y: p.y / scene!.grid }; };
   const canMove = (t: any) => isGm || (t.controllers ?? []).includes(me);
+  // the PC tokens this player controls, so the log can offer to apply damage cards aimed at them (T3.11)
+  $effect(() => {
+    const ids = tokens.filter((t) => t.kind === "pc" && (t.controllers ?? []).includes(me)).map((t) => t.id);
+    untrack(() => { if (ids.join() !== ownPcs.join()) ownPcs = ids; });
+  });
 
   function down(ev: PointerEvent) {
     if (!scene || ev.button !== 0) return;

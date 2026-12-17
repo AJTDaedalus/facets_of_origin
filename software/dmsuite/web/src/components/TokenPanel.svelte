@@ -112,7 +112,8 @@
         <div class="row"><span class="grow">{a.name}</span>
           <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", aim())}
                   data-testid={`qa-atk-${a.slug}`}>{signed(a.to_hit)}</button>
-          <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", aim())}
+          <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", aim(),
+                                                   { ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) })}
                   data-testid={`qa-dmg-${a.slug}`}>{a.damage}</button></div>
       {/each}
     </div>

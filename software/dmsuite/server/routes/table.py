@@ -19,9 +19,11 @@ from sqlalchemy import select
 
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
+from dmsuite.rules5e import damage as DMG
 from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
-from dmsuite.storage.models import Asset, Campaign, Character, Explored, Membership, Scene, TableState, Token, User
+from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
+                                    User)
 from dmsuite.rules5e.dice import roll as roll_dice
 from dmsuite.table import fog as F
 from dmsuite.table import light as L
@@ -30,7 +32,7 @@ from dmsuite.table import walls as W
 from dmsuite.table.movement import can_move
 from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
-from dmsuite.table.events import append, as_dict
+from dmsuite.table.events import Viewer, append, as_dict, can_see
 from dmsuite.table.scenes import (MAX_IMAGE_BYTES, MAX_UVTT_BYTES, AssetStore, SceneFileError, clean_image,
                                   map_library, read_dd2vtt, read_image_scene, resolve_source, scene_name)
 
@@ -149,7 +151,13 @@ class FogEdit(BaseModel):
 
 
 class Damage(BaseModel):
-    amount: int = Field(ge=-10000, le=10000)
+    """An amount (negative heals), or `card`: the seq of a damage card to apply to its target (T3.11)."""
+    model_config = {"extra": "forbid"}
+    amount: int | None = Field(None, ge=-10000, le=10000)
+    type: str | None = None
+    magical: bool = False
+    multiplier: float | None = None           # the GM's call: 0, 0.5, 1 or 2
+    card: int | None = Field(None, ge=1)
 
 
 class NewDrawing(BaseModel):
@@ -987,17 +995,55 @@ def build(app) -> APIRouter:
     @r.post("/tokens/{tid}/damage")
     async def damage(cid: int, tid: int, body: Damage, user: User = Depends(current_user)):
         """Positive amounts are damage (temporary HP first), negative ones healing (up to the maximum). On a PC
-        token the change is made on the character's sheet."""
+        token the change is made on the character's sheet. Typed damage meets the token's resistances,
+        immunities and vulnerabilities, from its stat block or sheet; a GM may set the multiplier instead
+        (T3.11, P3-D7). With `card`, the amount, type and magic come from that damage card, which must name
+        this token and is applied once."""
         m = require_role(app, user, cid, ("dm", "codm", "player"))
         gm = m.role in GM
         looks = Looks(cid)
+        if body.multiplier is not None and not gm:
+            raise HTTPException(403, "only GMs set the multiplier")
+        if (body.card is None) == (body.amount is None):
+            raise HTTPException(422, "send an amount or a damage card")
+        if body.type is not None and body.type not in DMG.TYPES:
+            raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
+        if body.multiplier is not None and body.multiplier not in DMG.MULTIPLIERS:
+            raise HTTPException(422, "the multiplier is 0, 0.5, 1 or 2")
 
-        def apply(hp: int, temp: int, hp_max: int | None) -> tuple[int, int]:
-            if body.amount >= 0:
-                soak = min(temp, body.amount)
-                return max(0, hp - (body.amount - soak)), temp - soak
-            top = hp_max if hp_max is not None else hp - body.amount
-            return min(top, hp - body.amount), temp
+        def apply(amount: int, hp: int, temp: int, hp_max: int | None) -> tuple[int, int]:
+            if amount >= 0:
+                soak = min(temp, amount)
+                return max(0, hp - (amount - soak)), temp - soak
+            top = hp_max if hp_max is not None else hp - amount
+            return min(top, hp - amount), temp
+
+        def defences(s, tok: Token) -> tuple[DMG.Defences, list[str]]:
+            if tok.kind == "pc" and tok.character_id is not None:
+                ch = s.get(Character, tok.character_id)
+                try:
+                    sh = Sheet.model_validate(ch.sheet)
+                    return DMG.of_types(sh.resistances, sh.immunities, sh.vulnerabilities), []
+                except Exception:
+                    return DMG.Defences(), []
+            if tok.kind == "monster":
+                return DMG.of_monster(monster_data(cid, tok.monster, looks))
+            return DMG.Defences(), []
+
+        def from_card(s) -> tuple[int, str | None, bool]:
+            ev = s.scalar(select(Event).where(Event.campaign_id == cid, Event.seq == body.card))
+            if ev is None or ev.type != "roll" or not can_see(ev.audience, Viewer(user.id, m.role)):
+                raise HTTPException(404, "no such card")
+            card = (ev.payload or {}).get("card") or {}
+            if card.get("kind") != "damage":
+                raise HTTPException(422, "that isn't a damage card")
+            if card.get("target_id") != tid:
+                raise HTTPException(422, "that card is aimed at another token")
+            done = s.scalar(select(Event.seq).where(Event.campaign_id == cid, Event.type == "damage.applied",
+                                                    Event.payload["card"].as_integer() == body.card))
+            if done is not None:
+                raise HTTPException(409, "that card has been applied")
+            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical"))
 
         def save(s):
             tok = token_of(s, cid, tid)
@@ -1008,7 +1054,13 @@ def build(app) -> APIRouter:
                     raise HTTPException(403, "players can only change their own character's HP")
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
-            hp, temp = apply(before["hp"], before["temp_hp"] or 0, before["hp_max"])
+            amount, kind, magical = from_card(s) if body.card is not None else (body.amount, body.type, body.magical)
+            notes: list[str] = []
+            mult: float = 1
+            if amount > 0:
+                d, notes = defences(s, tok)
+                amount, mult = DMG.adjust(amount, kind, d, magical, body.multiplier)
+            hp, temp = apply(amount, before["hp"], before["temp_hp"] or 0, before["hp_max"])
             snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
             if tok.kind == "pc" and tok.character_id is not None:
                 ch = s.get(Character, tok.character_id)
@@ -1020,7 +1072,13 @@ def build(app) -> APIRouter:
             s.flush()
             after = full_token(s, tok, looks)
             evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
-            return (after if gm else seen(after, user.id, Views(s, looks))), evs
+            applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
+            if body.card is not None:
+                # so every GM's log shows the card as applied, and it can't be applied twice
+                evs.append(as_dict(append(s, cid, user.id, "damage.applied",
+                                          {"card": body.card, "token": tok.id, "amount": amount, "multiplier": mult},
+                                          "gm" if gm else f"gm+{user.id}")))
+            return {**(after if gm else seen(after, user.id, Views(s, looks))), "applied": applied}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out

@@ -424,10 +424,13 @@ def attack(pg, dm, who, target):
     card = pg.get_by_test_id("roll-card").last
     expect(card).to_contain_text(f"{who}: Longsword damage vs {target}")
     dmg = int(card.locator("strong").inner_text())
-    expect(dm.get_by_test_id("roll-card").last).to_contain_text(f"damage vs {target}")
-    token(dm, target).click()
-    dm.get_by_test_id("tp-amount").fill(str(dmg))
-    dm.get_by_test_id("tp-damage").click()
+    expect(card).to_contain_text("slashing")
+    expect(card.get_by_test_id("card-apply")).to_have_count(0)        # a player can't apply it to a goblin
+    # the DM applies the card from the log (T3.11); a goblin has no defence against slashing
+    dcard = dm.get_by_test_id("roll-card").filter(has_text=f"{who}: Longsword damage vs {target}").last
+    dcard.get_by_test_id("card-apply").click()
+    expect(dcard.get_by_test_id("card-applied")).to_have_text(f"applied {dmg}")
+    token(dm, target).click()                                         # the DM's panel shows its HP
     return dmg
 
 

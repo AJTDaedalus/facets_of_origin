@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 from dmsuite.rules5e.dice import DiceError, roll
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
@@ -78,6 +79,16 @@ def roll_card(card, parts: list, expr: str = "", target: dict | None = None, tot
         if not isinstance(card["target"], str) or len(card["target"]) > 80:
             raise CommandError("a card's target is a name of at most 80 characters")
         out["target"] = card["target"]
+    if card["kind"] == "damage":
+        # a damage card's type and whether it's magical (T3.11), for resistances when it's applied
+        if card.get("type") is not None:
+            if card["type"] not in DAMAGE_TYPES:
+                raise CommandError(f"a damage type is one of {', '.join(DAMAGE_TYPES)}")
+            out["type"] = card["type"]
+        if card.get("magical") is not None:
+            if not isinstance(card["magical"], bool):
+                raise CommandError("a card's magical is true or false")
+            out["magical"] = card["magical"]
     if card["kind"] in ("attack", "save", "check", "initiative"):
         nat = natural(parts, expr)
         if nat is not None:
