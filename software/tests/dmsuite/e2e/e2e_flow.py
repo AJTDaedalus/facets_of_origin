@@ -679,6 +679,37 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
             expect(pg.get_by_test_id("template")).to_have_count(1)
             expect(pg.get_by_test_id("tpl-row")).to_contain_text("10 ft sphere: Goblin 2")
             expect(pg.get_by_test_id("caught")).to_have_count(1)
+
+        # T3.13: a DEX save for what the sphere caught; the goblin rolls on the server, the DM applies
+        # 8 fire, and Aria sees the outcome but not the goblin's numbers
+        dm.get_by_test_id("save-new").click()
+        dm.get_by_test_id("save-ability").select_option("dex")
+        dm.get_by_test_id("save-dc").fill("12")
+        dm.get_by_test_id("save-label").fill("Fire burst")
+        dm.get_by_test_id("save-from").select_option(index=1)
+        dm.get_by_test_id("save-damage").fill("8")
+        dm.get_by_test_id("save-ask").click()
+        gob2 = dm.locator("[data-testid=save-entry][data-name='Goblin 2']")
+        expect(gob2.get_by_test_id("save-result")).to_have_text(re.compile("^(saved|failed)$"))
+        result = gob2.get_by_test_id("save-result").inner_text()
+        seen = p1.locator("[data-testid=save-entry][data-name='Goblin 2']")
+        expect(seen.get_by_test_id("save-result")).to_have_text(result)
+        expect(seen.locator(".muted")).to_have_count(0)                  # no total for a monster
+        dm.get_by_test_id("save-apply").click()
+        expect(gob2.get_by_test_id("save-applied")).to_have_text("−4" if result == "saved" else "−8")
+        dm.get_by_test_id("save-dismiss").click()
+        expect(p1.get_by_test_id("save-card")).to_have_count(0)
+
+        # a WIS save for Aria alone: she rolls it from her prompt and the DM sees the result
+        dm.get_by_test_id("save-new").click()
+        dm.get_by_test_id("save-ability").select_option("wis")
+        dm.get_by_test_id("save-dc").fill("5")
+        dm.locator("label", has_text="Aria").get_by_test_id("save-pick").check()
+        dm.get_by_test_id("save-ask").click()
+        expect(dm.locator("[data-testid=save-entry][data-name='Aria']")).to_contain_text("Roll")
+        p1.get_by_test_id("save-roll").click()
+        expect(dm.locator("[data-testid=save-entry][data-name='Aria'] [data-testid=save-result]")).to_have_text(
+            re.compile("^(saved|failed)$"))
         p1.get_by_test_id("tpl-remove").click()
         expect(dm.get_by_test_id("template")).to_have_count(0)
         assert errors == []

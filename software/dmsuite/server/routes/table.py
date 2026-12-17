@@ -20,6 +20,7 @@ from sqlalchemy import select
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.rules5e import damage as DMG
+from dmsuite.rules5e import saves as SV
 from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
 from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
@@ -181,6 +182,32 @@ class TemplateEdit(BaseModel):
     color: str | None = None
 
 
+class SaveDamage(BaseModel):
+    model_config = {"extra": "forbid"}
+    amount: int = Field(ge=0, le=10000)
+    type: str | None = None
+    magical: bool = False
+
+
+class SaveAsk(BaseModel):
+    """A group save (T3.13): the tokens by id, or the ones a template catches."""
+    model_config = {"extra": "forbid"}
+    ability: str
+    dc: int = Field(ge=1, le=40)
+    label: str = Field("", max_length=80)
+    tokens: list[int] | None = Field(None, max_length=50)          # MAX_SAVE_TOKENS
+    template: str | None = None
+    scene: int | None = None
+    half: bool = True
+    damage: SaveDamage | None = None
+
+
+class SaveRoll(BaseModel):
+    model_config = {"extra": "forbid"}
+    token: int
+    mode: str = "normal"
+
+
 class NewDrawing(BaseModel):
     points: list[tuple[float, float]] = Field(min_length=2, max_length=2000)
     color: str = "#d03030"
@@ -213,6 +240,8 @@ class InitNext(BaseModel):
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
 MAX_TEMPLATES = 100
+MAX_SAVE_TOKENS = 50
+KEEP_SAVES = 20
 MAX_TEMPLATES_EACH = 10
 MAX_COMBATANTS = 60
 MAX_SEGMENTS = 5000
@@ -584,6 +613,48 @@ def build(app) -> APIRouter:
         await emit(cid, evs)
         return out
 
+    def defences(s, tok: Token, looks) -> tuple[DMG.Defences, list[str]]:
+        """A token's damage defences (T3.11): a PC's from the sheet, a monster's from its stat block."""
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                sh = Sheet.model_validate(ch.sheet)
+                return DMG.of_types(sh.resistances, sh.immunities, sh.vulnerabilities), []
+            except Exception:
+                return DMG.Defences(), []
+        if tok.kind == "monster":
+            return DMG.of_monster(monster_data(tok.campaign_id, tok.monster, looks))
+        return DMG.Defences(), []
+
+    def hurt(s, cid: int, actor: int, tok: Token, before: dict, amount: int, kind: str | None, magical: bool,
+             multiplier: float | None, looks) -> tuple[dict, int, float, list[str], list]:
+        """Inside a write: damage (or, negative, heal) a token with HP, after its defences. Temporary HP go
+        first and healing stops at the maximum; a PC's HP live on its sheet. Returns the token after, the
+        amount and multiplier used, the GM's notes, and the events."""
+        notes: list[str] = []
+        mult: float = 1
+        if amount > 0:
+            d, notes = defences(s, tok, looks)
+            amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
+        hp, temp = before["hp"], before["temp_hp"] or 0
+        if amount >= 0:
+            soak = min(temp, amount)
+            hp, temp = max(0, hp - (amount - soak)), temp - soak
+        else:
+            top = before["hp_max"] if before["hp_max"] is not None else hp - amount
+            hp = min(top, hp - amount)
+        snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            sheet = Sheet.model_validate(ch.sheet)
+            ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp)}).model_dump()
+            ch.version += 1
+        else:
+            tok.hp, tok.temp_hp = hp, temp
+        s.flush()
+        after = full_token(s, tok, looks)
+        return after, amount, mult, notes, token_events(s, cid, actor, tok.id, tok.scene_id, before, after, snap)
+
     def templates_for(sc: Scene, tokens: list[dict], uid: int | None, view: "PV.View | None") -> list[dict]:
         """A scene's templates with their outlines and the tokens they catch (T3.12, P3-D8). `tokens` are the
         ones the viewer gets, so a player's hits name only tokens they see. A player (`uid`) is shown their
@@ -901,6 +972,7 @@ def build(app) -> APIRouter:
                     # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
                                 for lit in [[pt for pt in d.get("points", []) if known_view.point(pt[0], pt[1])]] if lit]
+            out["saves"] = [save_view(s, cid, sv, None if gm else uid) for sv in ((st.saves if st else None) or [])]
             out["templates"] = templates_for(sc, tokens, None if gm else uid, known_view if not gm else None) \
                 if sc is not None else []
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
@@ -1050,25 +1122,6 @@ def build(app) -> APIRouter:
         if body.multiplier is not None and body.multiplier not in DMG.MULTIPLIERS:
             raise HTTPException(422, "the multiplier is 0, 0.5, 1 or 2")
 
-        def apply(amount: int, hp: int, temp: int, hp_max: int | None) -> tuple[int, int]:
-            if amount >= 0:
-                soak = min(temp, amount)
-                return max(0, hp - (amount - soak)), temp - soak
-            top = hp_max if hp_max is not None else hp - amount
-            return min(top, hp - amount), temp
-
-        def defences(s, tok: Token) -> tuple[DMG.Defences, list[str]]:
-            if tok.kind == "pc" and tok.character_id is not None:
-                ch = s.get(Character, tok.character_id)
-                try:
-                    sh = Sheet.model_validate(ch.sheet)
-                    return DMG.of_types(sh.resistances, sh.immunities, sh.vulnerabilities), []
-                except Exception:
-                    return DMG.Defences(), []
-            if tok.kind == "monster":
-                return DMG.of_monster(monster_data(cid, tok.monster, looks))
-            return DMG.Defences(), []
-
         def from_card(s) -> tuple[int, str | None, bool]:
             ev = s.scalar(select(Event).where(Event.campaign_id == cid, Event.seq == body.card))
             if ev is None or ev.type != "roll" or not can_see(ev.audience, Viewer(user.id, m.role)):
@@ -1094,23 +1147,7 @@ def build(app) -> APIRouter:
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
             amount, kind, magical = from_card(s) if body.card is not None else (body.amount, body.type, body.magical)
-            notes: list[str] = []
-            mult: float = 1
-            if amount > 0:
-                d, notes = defences(s, tok)
-                amount, mult = DMG.adjust(amount, kind, d, magical, body.multiplier)
-            hp, temp = apply(amount, before["hp"], before["temp_hp"] or 0, before["hp_max"])
-            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
-            if tok.kind == "pc" and tok.character_id is not None:
-                ch = s.get(Character, tok.character_id)
-                sheet = Sheet.model_validate(ch.sheet)
-                ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp)}).model_dump()
-                ch.version += 1
-            else:
-                tok.hp, tok.temp_hp = hp, temp
-            s.flush()
-            after = full_token(s, tok, looks)
-            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier, looks)
             applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
             if body.card is not None:
                 # so every GM's log shows the card as applied, and it can't be applied twice
@@ -1604,6 +1641,180 @@ def build(app) -> APIRouter:
             sc, _ = own_template(s, cid, sid, tid, user.id, gm)
             sc.templates = [x for x in sc.templates if x.get("id") != tid]
             return template_events(s, cid, user.id, sid, None, tid)
+        await emit(cid, await db.write(save))
+        return {"ok": True}
+
+    # --- group saves (T3.13, P3-D9) ---------------------------------------------------------------------
+    def save_bonus(s, tok: Token, ability: str, looks) -> int:
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                return derive(Sheet.model_validate(ch.sheet), looks.get())["saves"][ability]
+            except Exception:
+                return 0
+        if tok.kind == "monster":
+            return SV.monster_bonus(monster_data(tok.campaign_id, tok.monster, looks), ability)
+        return 0
+
+    def roll_save(e: dict, dc: int, mode: str = "normal") -> None:
+        r = roll_dice(SV.expr(e["bonus"], mode))
+        e["roll"] = {"total": r.total, "expr": r.expr, "text": r.text[:200]}
+        e["success"] = r.total >= dc
+
+    def pc_controllers(s, tok: Token) -> set[int]:
+        ctrl = set(tok.controllers or [])
+        if tok.character_id is not None and (ch := s.get(Character, tok.character_id)) is not None:
+            ctrl.add(ch.owner_id)
+        return ctrl
+
+    def save_view(s, cid: int, sv: dict, uid: int | None) -> dict:
+        """A save as GMs see it, or as player `uid` does: the tokens they can see, with each one's success
+        or failure, and the numbers only for PCs (P3-D9)."""
+        if uid is None:
+            return sv
+        out = {k: v for k, v in sv.items() if k != "entries"}
+        out["entries"] = []
+        for e in sv["entries"]:
+            t = target_of(s, cid, uid, False, e["token"])
+            if t is None:
+                continue
+            pe = {"token": e["token"], "name": t["name"], "kind": e["kind"], "success": e["success"]}
+            if e["kind"] == "pc":
+                tok = s.get(Token, e["token"])
+                pe.update(roll=e["roll"], applied=e["applied"],
+                          can_roll=e["roll"] is None and uid in pc_controllers(s, tok))
+            out["entries"].append(pe)
+        return out
+
+    def save_events(s, cid: int, actor: int, sv: dict, removed: bool = False) -> list:
+        ev = ("save.removed", {"id": sv["id"]}) if removed else ("save.changed", {"save": sv})
+        return [as_dict(append(s, cid, actor, ev[0], ev[1], "gm")), table_notice(s, cid, actor)]
+
+    def find_save(st, sid: str) -> dict:
+        sv = next((x for x in ((st.saves if st else None) or []) if x.get("id") == sid), None)
+        if sv is None:
+            raise HTTPException(404, "no such save")
+        return sv
+
+    def store_save(st, sv: dict) -> None:
+        have = list(st.saves or [])
+        if any(x.get("id") == sv["id"] for x in have):
+            st.saves = [sv if x.get("id") == sv["id"] else x for x in have]
+        else:
+            st.saves = [*have, sv][-KEEP_SAVES:]
+
+    @r.post("/saves")
+    async def ask_save(cid: int, body: SaveAsk, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        if body.ability not in SV.ABILITIES:
+            raise HTTPException(422, f"an ability is one of {', '.join(SV.ABILITIES)}")
+        if body.damage and body.damage.type is not None and body.damage.type not in DMG.TYPES:
+            raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
+        if (body.tokens is None) == (body.template is None) or (body.tokens is not None and not body.tokens):
+            raise HTTPException(422, "pick the tokens, or a template")
+        looks = Looks(cid)
+
+        def save(s):
+            if body.template is not None:
+                sc = scene_of(s, cid, body.scene) if body.scene is not None else None
+                t = next((x for x in ((sc.templates if sc else None) or []) if x.get("id") == body.template), None)
+                if t is None:
+                    raise HTTPException(404, "no such template")
+                toks = [full_token(s, k, looks) for k in
+                        s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
+                ids = TP.caught(t, toks, W.blocking(W.normalize(sc.walls), "move"))[:MAX_SAVE_TOKENS]
+                if not ids:
+                    raise HTTPException(422, "the template catches no one")
+            else:
+                ids = list(dict.fromkeys(body.tokens))
+            entries = []
+            for tid in ids:
+                tok = token_of(s, cid, tid)
+                full = full_token(s, tok, looks)
+                e = {"token": tid, "name": full["name"], "kind": tok.kind,
+                     "bonus": save_bonus(s, tok, body.ability, looks), "roll": None, "success": None, "applied": None}
+                if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
+                    roll_save(e, body.dc)
+                entries.append(e)
+            sv = {"id": secrets.token_hex(4), "by": user.id, "ability": body.ability, "dc": body.dc,
+                  "label": body.label, "half": body.half, "damage": body.damage.model_dump() if body.damage else None,
+                  "entries": entries}
+            store_save(state(s, cid), sv)
+            return sv, save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/saves/{sid}/roll")
+    async def roll_saving_throw(cid: int, sid: str, body: SaveRoll, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        if body.mode not in SV.MODES:
+            raise HTTPException(422, f"a roll is one of {', '.join(SV.MODES)}")
+
+        def save(s):
+            st = state(s, cid)
+            sv = json.loads(json.dumps(find_save(st, sid)))
+            e = next((x for x in sv["entries"] if x["token"] == body.token), None)
+            if e is None:
+                raise HTTPException(404, "that token isn't in this save")
+            if not gm:                                 # before saying anything about the entry
+                tok = s.get(Token, body.token)
+                if tok is None or tok.kind != "pc" or user.id not in pc_controllers(s, tok) or \
+                        target_of(s, cid, user.id, False, body.token) is None:
+                    raise HTTPException(403, "players roll only their own characters' saves")
+            if e["roll"] is not None:
+                raise HTTPException(409, "that save has been rolled")
+            roll_save(e, sv["dc"], body.mode)
+            store_save(st, sv)
+            return save_view(s, cid, sv, None if gm else user.id), save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/saves/{sid}/apply")
+    async def apply_save(cid: int, sid: str, user: User = Depends(current_user)):
+        """Damage for every rolled entry not yet applied: in full on a failure, halved (or none) on a
+        success, then through each token's defences."""
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+
+        def save(s):
+            st = state(s, cid)
+            sv = json.loads(json.dumps(find_save(st, sid)))
+            dmg = sv.get("damage")
+            if not dmg:
+                raise HTTPException(422, "this save has no damage")
+            todo = [e for e in sv["entries"] if e["roll"] is not None and e["applied"] is None]
+            if not todo:
+                raise HTTPException(409, "nothing to apply: every rolled save has had its damage")
+            evs = []
+            for e in todo:
+                tok = s.get(Token, e["token"])
+                before = full_token(s, tok, looks) if tok is not None and tok.campaign_id == cid else None
+                if before is None or before["hp"] is None:
+                    e["applied"] = 0
+                    continue
+                amount = SV.damage_taken(dmg["amount"], e["success"], sv["half"])
+                _, used, _, _, more = hurt(s, cid, user.id, tok, before, amount, dmg.get("type"),
+                                          bool(dmg.get("magical")), None, looks)
+                e["applied"] = used
+                evs += more
+            store_save(st, sv)
+            return sv, evs + save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/saves/{sid}")
+    async def dismiss_save(cid: int, sid: str, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+
+        def save(s):
+            st = state(s, cid)
+            sv = find_save(st, sid)
+            st.saves = [x for x in st.saves if x.get("id") != sid]
+            return save_events(s, cid, user.id, sv, removed=True)
         await emit(cid, await db.write(save))
         return {"ok": True}
 

@@ -144,6 +144,7 @@ class TableState(Base):
     scene_id: Mapped[int | None] = mapped_column(ForeignKey("scene.id", ondelete="SET NULL"), default=None)
     overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     initiative: Mapped[dict] = mapped_column(JSON, default=dict)
+    saves: Mapped[list] = mapped_column(JSON, default=list)              # group saves (T3.13)
 
 
 class Token(Base):

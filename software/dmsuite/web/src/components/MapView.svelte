@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import SavePanel from "./SavePanel.svelte";
   import { aim, outline, type Draft as TplDraft, type Shape as TplShape } from "../lib/templates";
   // The table's map (TASKS T2.4-T2.8), drawn in SVG (DECISIONS P2-D1): the scene image and grid, tokens,
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
@@ -29,6 +30,7 @@
   let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog" | "walls" | "template">("move");
   // area templates (T3.12): the stored ones, and one being placed (origin on pointer down, aim on drag)
   let templates = $state<any[]>([]);
+  let saves = $state<any[]>([]);
   let tplShape = $state<TplShape>("sphere");
   let tplSize = $state(20);
   let tplWidth = $state(5);
@@ -163,7 +165,7 @@
       settleClaims();
       if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
       if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
-      drawings = t.drawings; templates = t.templates ?? []; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
+      drawings = t.drawings; templates = t.templates ?? []; saves = t.saves ?? []; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
       vision = t.vision ?? null; doors = t.doors ?? [];
       if (selSeg !== null && !(t.scene?.walls?.segments ?? []).some((w: Seg) => w.id === selSeg)) selSeg = null;
       if (selLight !== null && !(t.scene?.walls?.lights ?? []).some((l: Light) => l.id === selLight)) selLight = null;
@@ -706,6 +708,10 @@
         {/each}
       </svg>
       <div class="under">
+        {#if isGm && !viewAs || saves.length}
+          <SavePanel {campaign} isGm={isGm && !viewAs} {saves} {templates} scene={scene?.id ?? null} changed={load}
+                     tokens={tokens.filter((t) => t.layer !== "gm" || isGm)} />
+        {/if}
         {#if templates.length}
           <div class="stack small-text" data-testid="templates">
             {#each templates as t (t.id)}
