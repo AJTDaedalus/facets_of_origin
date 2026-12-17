@@ -566,6 +566,29 @@ def build(app) -> APIRouter:
                 seen(full, uid, Views(s, Looks(tok.campaign_id))) is None:
             raise HTTPException(404, "no such token")
 
+    def target_of(s, cid: int, uid: int, gm: bool, tid: int) -> dict | None:
+        """A roll card's target token, if the roller may see it (T3.10): its id, name and AC."""
+        tok = s.get(Token, tid)
+        if tok is None or tok.campaign_id != cid:
+            return None
+        looks = Looks(cid)
+        full = full_token(s, tok, looks)
+        if not gm:
+            try:
+                visible_here(s, tok, full, uid)
+            except HTTPException:
+                return None
+        ac = full.get("ac")
+        return {"id": tok.id, "name": full["name"], "ac": ac if isinstance(ac, int) and not isinstance(ac, bool) else None}
+
+    def target_seers(s, cid: int, tid: int) -> tuple[list[int], set[int]]:
+        """The campaign's players and spectators, and those of them who can see token `tid`."""
+        everyone = player_ids(s, cid)
+        return everyone, {u for u in everyone if target_of(s, cid, u, False, tid) is not None}
+
+    app.state.target_of = target_of
+    app.state.target_seers = target_seers
+
     # --- assets -----------------------------------------------------------------------------------------
     @r.get("/assets/{h}")
     def asset(cid: int, h: str, user: User = Depends(current_user)):

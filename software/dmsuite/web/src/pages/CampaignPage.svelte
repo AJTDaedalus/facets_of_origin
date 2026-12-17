@@ -113,9 +113,9 @@
   async function quick(x: string) { expr = x; await sendRoll(); }
 
   // Rolls from stat blocks and cards go to the table; GMs roll them in secret unless they untick it.
-  async function rollFrom(e: string, l: string, kind?: string, target?: string) {
+  async function rollFrom(e: string, l: string, kind?: string, target?: string | number) {
     error = "";
-    const card = kind ? { card: { kind, ...(target ? { target } : {}) } } : {};
+    const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}) } } : {};
     try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card });
           lastRoll = l; }
     catch (err) { error = String(err); }
@@ -201,6 +201,8 @@
               {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}:
               <strong>{e.payload.total}</strong>
               {#if c.crit}<span class="tag hit">natural 20</span>{:else if c.fumble}<span class="tag">natural 1</span>{/if}
+              {#if c.hit !== undefined}<span class="tag" class:hit={c.hit} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
+              {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
               <span class="muted">{e.payload.text}</span></span>
           {:else if e.type === "roll"}
             <span class="roll">{e.payload.label ? `${e.payload.label}: ` : ""}<strong>{e.payload.total}</strong>

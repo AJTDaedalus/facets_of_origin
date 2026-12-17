@@ -655,7 +655,7 @@
       <div class="under">
         {#if sel}<TokenPanel {campaign} token={sel} isGm={isGm && !viewAs} {me} changed={load} {roll}
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
-                                         .map((t) => t.name)} />{/if}
+                                         .map((t) => ({ id: t.id, name: t.name }))} />{/if}
         {#if initiative && (isGm || initiative.entries.length)}
           <Initiative {campaign} state={initiative} isGm={isGm && !viewAs} mine={mineToken} {tokens} changed={load} />{/if}
       </div>

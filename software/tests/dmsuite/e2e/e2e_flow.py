@@ -415,6 +415,11 @@ def attack(pg, dm, who, target):
     pg.get_by_test_id("qa-target").select_option(target)
     pg.get_by_test_id("qa-atk-longsword").click()
     expect(pg.get_by_test_id("roll-card").last).to_contain_text(f"{who}: Longsword attack vs {target}")
+    # the server judges it against the goblin's AC (T3.10): players see hit or miss, the DM also the AC
+    expect(pg.get_by_test_id("roll-card").last.get_by_test_id("card-verdict")).to_have_text(re.compile(r"^(hit|miss)$"))
+    expect(pg.get_by_test_id("roll-card").last.get_by_test_id("card-ac")).to_have_count(0)
+    expect(dm.get_by_test_id("roll-card").filter(has_text=f"{who}: Longsword attack").last
+           .get_by_test_id("card-ac")).to_have_text("AC 15")
     pg.get_by_test_id("qa-dmg-longsword").click()
     card = pg.get_by_test_id("roll-card").last
     expect(card).to_contain_text(f"{who}: Longsword damage vs {target}")
