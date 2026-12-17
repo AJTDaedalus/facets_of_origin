@@ -159,7 +159,7 @@ def test_roll_cards(world, client):
         sock.send_json({"type": "roll", "expr": "2d6+3", "card": {"kind": "damage"}, "cid": "d"})
         ev = sock.receive_json()["event"]
         sock.receive_json()
-        assert ev["payload"]["card"] == {"kind": "damage"}
+        assert {k: v for k, v in ev["payload"]["card"].items() if k != "id"} == {"kind": "damage"}
         sock.send_json({"type": "roll", "expr": "d20", "card": {"kind": "fireball"}, "cid": "x"})
         assert sock.receive_json()["type"] == "error"
         sock.send_json({"type": "roll", "expr": "d20", "card": {"kind": "save", "target": "x" * 200}, "cid": "y"})

@@ -95,7 +95,8 @@ def test_a_target_the_roller_cant_see_is_refused(table, client, d20):
     assert attack(client, table, "player", True)["type"] == "error"               # not an id
     assert attack(client, table, "dm", hidden["id"])["type"] == "ack"              # GMs see everything
     seen, = rolls(client, table, "player")                  # the GM's roll, but not what it was aimed at
-    assert seen["payload"]["card"] == {"kind": "attack", "nat": 10, "crit": False, "fumble": False}
+    assert {k: v for k, v in seen["payload"]["card"].items() if k != "id"} == \
+        {"kind": "attack", "nat": 10, "crit": False, "fumble": False}
     assert "Goblin" not in str(seen)
 
 
@@ -130,3 +131,15 @@ def test_each_player_learns_only_of_targets_they_see(table, client, campaigns_ro
     assert mine["payload"]["card"]["target"] == "Goblin" and "hit" in mine["payload"]["card"]
     assert "target" not in theirs["payload"]["card"] and "Goblin" not in str(theirs)
     assert mine["payload"]["total"] == theirs["payload"]["total"]
+
+
+def test_the_natural_die_is_the_kept_one():
+    """Review C15: with advantage, the verdict reads the d20 that was kept, not the first one rolled."""
+    from dmsuite.server.ws import roll_card
+    for seed in range(40):
+        r = dice.roll("2d20kh1+5", random.Random(seed))
+        dice_ = r.parts[0]["dice"]
+        kept = [d["v"] for d in dice_ if d.get("kept")]
+        card = roll_card({"kind": "attack"}, r.parts, r.expr, {"id": 1, "name": "x", "ac": 15}, r.total)
+        assert card["nat"] == kept[0] == max(d["v"] for d in dice_)
+        assert card["hit"] == (card["nat"] == 20 or (card["nat"] != 1 and r.total >= 15))

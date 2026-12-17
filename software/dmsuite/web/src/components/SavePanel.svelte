@@ -20,7 +20,13 @@
   let amount = $state<number | null>(null);
   let dtype = $state("");
   let half = $state(true);
-  let mode = $state("normal");
+  let mode = $state<Record<string, string>>({});          // per save card (review C14)
+  // a picked token or template that has gone is dropped, so Ask doesn't send a stale id (review C14)
+  $effect(() => {
+    const ids = new Set(tokens.map((t) => t.id)), tids = new Set(templates.map((t) => t.id));
+    if (picked.some((x) => !ids.has(x))) picked = picked.filter((x) => ids.has(x));
+    if (from && !tids.has(from)) from = "";
+  });
 
   async function run(f: () => Promise<unknown>) {
     error = "";
@@ -34,7 +40,7 @@
       body.damage = { amount: Number(amount), ...(dtype ? { type: dtype } : {}) };
     run(async () => { await api("POST", base(), body); asking = false; picked = []; from = ""; label = ""; amount = null; });
   }
-  const rollFor = (sid: string, tid: number) => run(() => api("POST", `${base()}/${sid}/roll`, { token: tid, mode }));
+  const rollFor = (sid: string, tid: number) => run(() => api("POST", `${base()}/${sid}/roll`, { token: tid, mode: mode[sid] ?? "normal" }));
   const applyAll = (sid: string) => run(() => api("POST", `${base()}/${sid}/apply`));
   const dismiss = (sid: string) => run(() => api("DELETE", `${base()}/${sid}`));
   const pending = (sv: any) => sv.entries.some((e: any) => e.roll === null);
@@ -94,7 +100,7 @@
         </div>
       {/each}
       {#if sv.entries.some((e: any) => e.can_roll) || (isGm && pending(sv))}
-        <select class="small" bind:value={mode}><option value="normal">normal</option><option value="advantage">advantage</option>
+        <select class="small" bind:value={mode[sv.id]}><option value="normal">normal</option><option value="advantage">advantage</option>
           <option value="disadvantage">disadvantage</option></select>
       {/if}
       {#if isGm}

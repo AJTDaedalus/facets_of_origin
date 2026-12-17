@@ -16,6 +16,7 @@ def test_monster_save_bonuses():
     assert SV.monster_bonus(dragon, "dex") == 7               # proficient, from the stat block
     assert SV.monster_bonus(dragon, "con") == 5               # the ability modifier
     assert SV.monster_bonus({}, "wis") == 0
+    assert SV.monster_bonus({"dexterity": 10, "dexterity_save": 6}, "dex") == 6    # review C10
     with pytest.raises(ValueError):
         SV.monster_bonus(dragon, "luck")
 
@@ -161,3 +162,46 @@ def test_saves_notify_and_can_be_dismissed(table, client, party):
     assert client.delete(f"{table['base']}/saves/{sv['id']}", headers=auth(table["tokens"]["player"])).status_code == 403
     assert client.delete(f"{table['base']}/saves/{sv['id']}", headers=auth(table["tokens"]["dm"])).status_code == 200
     assert view(client, table, "dm")["saves"] == []
+
+
+def test_rolling_says_the_same_for_hidden_tokens_in_and_out_of_a_save(table, client, party):
+    """Review C2: a player can't tell which hidden tokens a save holds."""
+    hidden = add(client, table, kind="monster", monster="goblin", hidden=True).json()
+    other = add(client, table, kind="monster", monster="goblin", hidden=True).json()
+    sv = ask(client, table, tokens=[hidden["id"], party["pc"]["id"]]).json()
+    a = roll(client, table, sv["id"], hidden["id"])
+    b = roll(client, table, sv["id"], other["id"])
+    c = roll(client, table, sv["id"], party["gob"]["id"])                       # visible, not in the save
+    assert a.status_code == b.status_code == c.status_code == 403 and a.json() == b.json() == c.json()
+
+
+def test_a_save_on_hidden_tokens_only_isnt_shown_to_players(table, client, party):
+    hidden = add(client, table, kind="monster", monster="goblin", hidden=True).json()
+    ask(client, table, tokens=[hidden["id"]], label="Trap", damage={"amount": 9})   # review C4
+    assert view(client, table, "player")["saves"] == []
+    assert len(view(client, table, "dm")["saves"]) == 1
+
+
+def test_many_saves_load_quickly(table, client, party):
+    """Review C3: 20 saves of 50 tokens mustn't make the table slow to load."""
+    import time
+    client.patch(f"{table['base']}/scenes/{table['sid']}", json={"vision": "dynamic", "light": "dark"},
+                 headers=auth(table["tokens"]["dm"]))
+    gobs = [add(client, table, kind="monster", monster="goblin", x=i % 9, y=i // 9).json()["id"] for i in range(48)]
+    for _ in range(20):
+        ask(client, table, tokens=gobs + [party["pc"]["id"]])
+    start = time.perf_counter()
+    v = view(client, table, "player")
+    assert len(v["saves"]) == 20 and time.perf_counter() - start < 2.0
+
+
+def test_old_saves_drop_off_with_an_event(table, client, party):
+    from dmsuite.server.routes import table as TB
+    first = ask(client, table, tokens=[party["gob"]["id"]]).json()
+    for _ in range(TB.KEEP_SAVES):
+        ask(client, table, tokens=[party["gob"]["id"]])
+    ids = [x["id"] for x in view(client, table, "dm")["saves"]]
+    assert len(ids) == TB.KEEP_SAVES and first["id"] not in ids
+    gone = [e for e in client.get(f"{table['base']}/events", headers=auth(table["tokens"]["dm"])).json()
+            if e["type"] == "save.removed"]
+    assert [e["payload"]["id"] for e in gone] == [first["id"]]                 # review C12

@@ -38,6 +38,8 @@ class Defences:
 def parse(entries) -> tuple[list[Rule], list[str]]:
     """Rules from a stat block's list, and the entries left for the GM."""
     rules, notes = [], []
+    if isinstance(entries, str):                      # a homebrew block may give one string (review C9)
+        entries = [x for x in re.split(r"[;\n]", entries) if x.strip()]
     for e in entries or []:
         if isinstance(e, dict):
             e = e.get("index") or e.get("name")
@@ -47,6 +49,10 @@ def parse(entries) -> tuple[list[Rule], list[str]]:
         types = frozenset(w for w in words if w in TYPES)
         if types and all(w in TYPES or w in _FILLER for w in words):
             rules.append(Rule(types, "nonmagical" in words))
+            # silvered or adamantine weapons get through; the sheet doesn't say which a weapon is, so the
+            # GM is told and can set the multiplier (review C6)
+            if "silvered" in words or "adamantine" in words:
+                notes.append(e.strip())
         else:
             notes.append(e.strip())
     return rules, notes

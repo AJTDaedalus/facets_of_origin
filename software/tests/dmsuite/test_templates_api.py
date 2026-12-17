@@ -42,8 +42,9 @@ def test_owners_and_gms_move_and_remove_templates(dungeon, client):
     t = place(client, dungeon, "player").json()
     r = edit(client, dungeon, t["id"], "player", origin=[4, 4], angle=90)
     assert r.status_code == 200 and r.json()["origin"] == [4, 4]
-    assert edit(client, dungeon, t["id"], "player2", origin=[1, 1]).status_code == 403
-    assert remove(client, dungeon, t["id"], "player2").status_code == 403
+    # someone else's template answers like a missing one (review C16)
+    assert edit(client, dungeon, t["id"], "player2", origin=[1, 1]).status_code == 404
+    assert remove(client, dungeon, t["id"], "player2").status_code == 404
     assert edit(client, dungeon, t["id"], "player", origin=[99, 1]).status_code == 422
     assert edit(client, dungeon, "nope", "player", origin=[1, 1]).status_code == 404
     assert remove(client, dungeon, t["id"], "dm").status_code == 200
@@ -93,3 +94,15 @@ def test_a_template_follows_its_tokens(dungeon, client):
     assert dungeon["pc"]["id"] not in t["hits"]
     move(client, dungeon, dungeon["pc"]["id"], x=9, y=5)
     assert dungeon["pc"]["id"] in view(client, dungeon, "dm")["templates"][0]["hits"]
+
+
+def test_far_walls_dont_slow_a_template(dungeon, client):
+    """Review C5: only walls near the shape are tested for cover."""
+    import time
+    from dmsuite.table import templates as T
+    far = [((100 + i * 0.01, 0), (100 + i * 0.01, 50)) for i in range(5000)]
+    t = T.clean({"shape": "sphere", "origin": [10, 10], "size": 60}, 200, 200)
+    toks = [{"id": i, "x": i % 20, "y": i // 20, "size": 1} for i in range(400)]
+    start = time.perf_counter()
+    assert T.caught(t, toks, far) == T.caught(t, toks, [])
+    assert time.perf_counter() - start < 0.06          # about 0.19 s before the filter, 0.01 s after

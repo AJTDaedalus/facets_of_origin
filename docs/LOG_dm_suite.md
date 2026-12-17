@@ -206,3 +206,11 @@
 - Misses that became rules: twice now a new event type didn't make the GM's map reload (walls and doors
   in 3B, templates here). `test_client_events.py` now reads the event types the table routes emit and
   checks each against the client's reload regex. It caught `save.changed` the first time it ran.
+- Review (`docs/REVIEW_dmsuite_p3_combat.md`, C1–C17) found 5 Important issues, all confirmed:
+  - a damage card could be applied twice, once per audience copy
+  - the order of a save roll's errors told players which hidden tokens were in the save
+  - player table loads took 13.8 s with many saves under dynamic vision
+  - a save on hidden tokens showed its label, DC and damage to players
+  - templates tested every wall on the map
+
+  All five are fixed. Each has a test that failed before the fix, including the two speed guards, which I tightened until they did. Cheap nits are fixed too, and the review file says which ones are not.

@@ -20,7 +20,14 @@ def test_the_thirteen_types():
 ])
 def test_stat_block_entries_parse(text, types, nonmagical):
     rules, notes = D.parse([text])
-    assert rules == [D.Rule(frozenset(types), nonmagical)] and notes == []
+    assert rules == [D.Rule(frozenset(types), nonmagical)]
+    # silvered or adamantine weapons get through, which the GM must judge (review C6)
+    assert notes == ([text] if "silvered" in text or "adamantine" in text else [])
+
+
+def test_a_string_entry_is_split_not_read_by_letter():
+    rules, notes = D.parse("fire; cold")
+    assert {t for r in rules for t in r.types} == {"fire", "cold"} and notes == []
 
 
 @pytest.mark.parametrize("text", ["damage from spells", "piercing from magic weapons wielded by good creatures",

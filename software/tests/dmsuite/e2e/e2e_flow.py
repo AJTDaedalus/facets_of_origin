@@ -694,7 +694,8 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         result = gob2.get_by_test_id("save-result").inner_text()
         seen = p1.locator("[data-testid=save-entry][data-name='Goblin 2']")
         expect(seen.get_by_test_id("save-result")).to_have_text(result)
-        expect(seen.locator(".muted")).to_have_count(0)                  # no total for a monster
+        expect(gob2.locator(".muted")).to_have_count(1)                  # the DM sees the goblin's total
+        expect(seen.locator(".muted")).to_have_count(0)                  # Aria doesn't
         dm.get_by_test_id("save-apply").click()
         expect(gob2.get_by_test_id("save-applied")).to_have_text("−4" if result == "saved" else "−8")
         dm.get_by_test_id("save-dismiss").click()
@@ -710,7 +711,7 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         p1.get_by_test_id("save-roll").click()
         expect(dm.locator("[data-testid=save-entry][data-name='Aria'] [data-testid=save-result]")).to_have_text(
             re.compile("^(saved|failed)$"))
-        p1.get_by_test_id("tpl-remove").click()
+        p1.get_by_test_id("tpl-remove").first.click()
         expect(dm.get_by_test_id("template")).to_have_count(0)
         assert errors == []
         browser.close()

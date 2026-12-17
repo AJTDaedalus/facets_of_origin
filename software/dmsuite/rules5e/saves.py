@@ -13,6 +13,9 @@ def monster_bonus(data: dict, ability: str) -> int:
         idx = ((p or {}).get("proficiency") or {}).get("index")
         if idx == f"saving-throw-{ability}" and isinstance(p.get("value"), int):
             return p["value"]
+    listed = (data or {}).get(f"{SCORE[ability]}_save")         # the Open5e form (review C10)
+    if isinstance(listed, int) and not isinstance(listed, bool):
+        return listed
     score = (data or {}).get(SCORE[ability])
     return (score - 10) // 2 if isinstance(score, int) and not isinstance(score, bool) else 0
 

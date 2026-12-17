@@ -118,3 +118,22 @@ def test_damage_cards_check_their_type(table, client):
     assert r["type"] == "error"
     r = attack(client, table, "player", "Goblin", "2d6", kind="damage", extra={"magical": "yes"})
     assert r["type"] == "error"
+
+
+def test_a_card_is_applied_once_across_its_copies(table, client, pc, d20):
+    """Review C1: a GM's open roll at a PC is stored as a GM copy and a players' copy; applying either
+    spends both."""
+    attack(client, table, "dm", pc["id"], "2d6", kind="damage")
+    gm, = rolls(client, table, "dm")
+    mine, = rolls(client, table, "player")
+    assert gm["seq"] != mine["seq"] and gm["payload"]["card"]["id"] == mine["payload"]["card"]["id"]
+    assert hurt(client, table, pc["id"], card=gm["seq"]).status_code == 200
+    assert hurt(client, table, pc["id"], "player", card=mine["seq"]).status_code == 409
+    spent = [e for e in client.get(f"{table['base']}/events", headers=auth(table["tokens"]["player"])).json()
+             if e["type"] == "damage.applied"]
+    assert spent and all(set(e["payload"]) == {"card_id"} for e in spent)      # no amount for players
+
+
+def test_huge_ids_are_refused_not_crashes(table, client):
+    gob = add(client, table, kind="monster", monster="goblin").json()
+    assert hurt(client, table, gob["id"], card=10 ** 30).status_code == 422     # review C11

@@ -72,7 +72,7 @@
   $effect(() => {
     editKey;
     untrack(() => {
-      chain = null; dragEnd = null; selSeg = null; selLight = null; fogBox = null;
+      chain = null; dragEnd = null; selSeg = null; selLight = null; fogBox = null; tplDraft = null;
       if (viewAs && (tool === "walls" || tool === "fog")) tool = "move";
     });
   });
@@ -133,6 +133,7 @@
   let svg: SVGSVGElement | undefined = $state();
 
   const players = $derived(members.filter((m) => m.role === "player" || m.role === "spectator"));
+  const spectator = $derived(members.find((m) => m.user_id === me)?.role === "spectator");
   const sceneName = (id: number | null | undefined) => scenes.find((s) => s.id === id)?.name ?? "nothing";
 
   // Only the newest load may change what's on screen (review S6). The old image is dropped as soon as the
@@ -275,8 +276,10 @@
     if (tool === "draw") { pen = [[Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))]]; return; }
     if (tool === "fog" && isGm && !viewAs) { fogBox = { x1: at.x, y1: at.y, x2: at.x, y2: at.y, hide: ev.shiftKey }; return; }
     if (tool === "template") {
-      tplDraft = { shape: tplShape, origin: [snapHalf(at.x, ev.altKey), snapHalf(at.y, ev.altKey)], size: tplSize, angle: 0,
-                   width: tplWidth };
+      // on the map, and a size even when the field was cleared (review C13)
+      tplDraft = { shape: tplShape, origin: [Math.min(scene.cols, Math.max(0, snapHalf(at.x, ev.altKey))),
+                                             Math.min(scene.rows, Math.max(0, snapHalf(at.y, ev.altKey)))],
+                   size: Math.max(5, Number(tplSize) || 5), angle: 0, width: Math.max(5, Number(tplWidth) || 5) };
       return;
     }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
@@ -509,7 +512,7 @@
         <button class="ghost small" onclick={() => zoom(0.8)}>+</button>
         <button class="ghost small" onclick={() => zoom(1.25)}>−</button>
         <button class="ghost small" onclick={fit}>Fit</button>
-        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ["template", "Template"], ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
+        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(spectator ? [] : [["template", "Template"]]), ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
           <button class="small" class:ghost={tool !== k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
         {/each}
         {#if tool === "draw"}
@@ -579,7 +582,7 @@
         {/if}
       {/if}
       <svg bind:this={svg} viewBox={`${vx} ${vy} ${vw} ${vh}`} data-testid="map" role="application"
-           onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={(e) => { dragEnd = null; up(e); }}>
+           onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={(e) => { dragEnd = null; tplDraft = null; up(e); }}>
         <defs>
           <pattern id="grid-{campaign}" width={scene.grid} height={scene.grid} patternUnits="userSpaceOnUse">
             <path d={`M ${scene.grid} 0 L 0 0 0 ${scene.grid}`} fill="none" stroke="rgba(0,0,0,0.25)" stroke-width="1" />

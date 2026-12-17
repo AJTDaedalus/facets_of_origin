@@ -80,10 +80,16 @@ def squares(t: dict, cols: int, rows: int) -> set[tuple[int, int]]:
 
 def caught(t: dict, tokens: list[dict], walls: list) -> list[int]:
     """Ids of the tokens caught, in the order given. `walls` are blocking segments ((x, y), (x, y))."""
+    poly = polygon(t)
     cov = _cover(t)
     o = Point(*t["origin"])
     near_o = o.buffer(1e-6)
-    block = MultiLineString([list(w) for w in walls]) if walls else None
+    # every shape is convex and holds its origin, so a line from the origin to a covered centre stays inside
+    # it: only walls crossing the shape's box can block (review C5)
+    x0, y0, x1, y1 = poly.bounds
+    near = [w for w in walls if not (max(w[0][0], w[1][0]) < x0 or min(w[0][0], w[1][0]) > x1 or
+                                     max(w[0][1], w[1][1]) < y0 or min(w[0][1], w[1][1]) > y1)]
+    block = MultiLineString([list(w) for w in near]) if near else None
 
     def clear(pt: Point) -> bool:
         if block is None:
@@ -94,6 +100,8 @@ def caught(t: dict, tokens: list[dict], walls: list) -> list[int]:
     out = []
     for tk in tokens:
         n = max(1, math.ceil(float(tk.get("size", 1)) - 1e-9))
+        if tk["x"] > x1 or tk["y"] > y1 or tk["x"] + n < x0 or tk["y"] + n < y0:
+            continue
         cells = [Point(tk["x"] + i + 0.5, tk["y"] + j + 0.5) for i in range(n) for j in range(n)]
         if any(cov.contains(c) and clear(c) for c in cells):
             out.append(tk["id"])

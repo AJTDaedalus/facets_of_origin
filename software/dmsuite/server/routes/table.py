@@ -8,7 +8,7 @@ import json
 import math
 import secrets
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 
@@ -159,7 +159,7 @@ class Damage(BaseModel):
     type: str | None = None
     magical: bool = False
     multiplier: float | None = None           # the GM's call: 0, 0.5, 1 or 2
-    card: int | None = Field(None, ge=1)
+    card: int | None = Field(None, ge=1, le=2**62)
 
 
 class NewTemplate(BaseModel):
@@ -195,16 +195,16 @@ class SaveAsk(BaseModel):
     ability: str
     dc: int = Field(ge=1, le=40)
     label: str = Field("", max_length=80)
-    tokens: list[int] | None = Field(None, max_length=50)          # MAX_SAVE_TOKENS
-    template: str | None = None
-    scene: int | None = None
+    tokens: list[Annotated[int, Field(ge=1, le=2**31 - 1)]] | None = Field(None, max_length=50)   # MAX_SAVE_TOKENS
+    template: str | None = Field(None, max_length=16)
+    scene: int | None = Field(None, ge=1, le=2**31 - 1)
     half: bool = True
     damage: SaveDamage | None = None
 
 
 class SaveRoll(BaseModel):
     model_config = {"extra": "forbid"}
-    token: int
+    token: int = Field(ge=1, le=2**31 - 1)
     mode: str = "normal"
 
 
@@ -697,9 +697,26 @@ def build(app) -> APIRouter:
         return {"id": tok.id, "name": full["name"], "ac": ac if isinstance(ac, int) and not isinstance(ac, bool) else None}
 
     def target_seers(s, cid: int, tid: int) -> tuple[list[int], set[int]]:
-        """The campaign's players and spectators, and those of them who can see token `tid`."""
+        """The campaign's players and spectators, and those of them who can see token `tid`. One set of views
+        serves them all (review C3)."""
         everyone = player_ids(s, cid)
-        return everyone, {u for u in everyone if target_of(s, cid, u, False, tid) is not None}
+        tok = s.get(Token, tid)
+        if tok is None or tok.campaign_id != cid:
+            return everyone, set()
+        looks = Looks(cid)
+        views = Views(s, looks)
+        full = full_token(s, tok, looks, views)
+        return everyone, {u for u in everyone if shown_scene_id(s, cid, u) == tok.scene_id
+                          and project_token(full, False, u, views.get(tok.scene_id, u)) is not None}
+
+    def seen_tokens(s, cid: int, uid: int, views: "Views | None" = None) -> dict[int, dict]:
+        """The tokens player `uid` sees now, as they get them, by id: all on their scene, worked out once."""
+        sid = shown_scene_id(s, cid, uid)
+        if sid is None:
+            return {}
+        views = views or Views(s, Looks(cid))
+        view = views.get(sid, uid)
+        return {p["id"]: p for t in views.tokens(sid) for p in [project_token(t, False, uid, view)] if p}
 
     app.state.target_of = target_of
     app.state.target_seers = target_seers
@@ -972,7 +989,9 @@ def build(app) -> APIRouter:
                     # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
                                 for lit in [[pt for pt in d.get("points", []) if known_view.point(pt[0], pt[1])]] if lit]
-            out["saves"] = [save_view(s, cid, sv, None if gm else uid) for sv in ((st.saves if st else None) or [])]
+            mine = None if gm else {t["id"]: t for t in tokens}
+            out["saves"] = [v for sv in ((st.saves if st else None) or [])
+                            for v in [save_view(s, cid, sv, None if gm else uid, mine)] if v is not None]
             out["templates"] = templates_for(sc, tokens, None if gm else uid, known_view if not gm else None) \
                 if sc is not None else []
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
@@ -1131,11 +1150,13 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "that isn't a damage card")
             if card.get("target_id") != tid:
                 raise HTTPException(422, "that card is aimed at another token")
+            # every audience's copy of one roll shares the card's id, so it's applied once in all (review C1)
+            key = card.get("id") or str(body.card)
             done = s.scalar(select(Event.seq).where(Event.campaign_id == cid, Event.type == "damage.applied",
-                                                    Event.payload["card"].as_integer() == body.card))
+                                                    Event.payload["card_id"].as_string() == key))
             if done is not None:
                 raise HTTPException(409, "that card has been applied")
-            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical"))
+            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical")), key
 
         def save(s):
             tok = token_of(s, cid, tid)
@@ -1146,14 +1167,17 @@ def build(app) -> APIRouter:
                     raise HTTPException(403, "players can only change their own character's HP")
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
-            amount, kind, magical = from_card(s) if body.card is not None else (body.amount, body.type, body.magical)
+            amount, kind, magical, key = from_card(s) if body.card is not None else \
+                (body.amount, body.type, body.magical, None)
             after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier, looks)
             applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
             if body.card is not None:
-                # so every GM's log shows the card as applied, and it can't be applied twice
+                # GMs get the amount; everyone else only that the card is spent, so every log drops its
+                # Apply button and nothing about the target's defences leaks
                 evs.append(as_dict(append(s, cid, user.id, "damage.applied",
-                                          {"card": body.card, "token": tok.id, "amount": amount, "multiplier": mult},
-                                          "gm" if gm else f"gm+{user.id}")))
+                                          {"card": body.card, "card_id": key, "token": tok.id, "amount": amount,
+                                           "multiplier": mult}, "gm")))
+                evs.append(as_dict(append(s, cid, user.id, "damage.applied", {"card_id": key}, "players")))
             return {**(after if gm else seen(after, user.id, Views(s, looks))), "applied": applied}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
@@ -1609,10 +1633,9 @@ def build(app) -> APIRouter:
     def own_template(s, cid: int, sid: int, tid: str, uid: int, gm: bool) -> tuple[Scene, dict]:
         sc = scene_of(s, cid, sid)
         t = next((x for x in (sc.templates or []) if x.get("id") == tid), None)
-        if t is None or (not gm and shown_scene_id(s, cid, uid) != sid):
+        # another player's template answers like a missing one, so ids don't tell (review C16)
+        if t is None or (not gm and (shown_scene_id(s, cid, uid) != sid or t.get("by") != uid)):
             raise HTTPException(404, "no such template")
-        if not gm and t.get("by") != uid:
-            raise HTTPException(403, "you can change only your own templates")
         return sc, t
 
     @r.patch("/scenes/{sid}/templates/{tid}")
@@ -1667,15 +1690,17 @@ def build(app) -> APIRouter:
             ctrl.add(ch.owner_id)
         return ctrl
 
-    def save_view(s, cid: int, sv: dict, uid: int | None) -> dict:
+    def save_view(s, cid: int, sv: dict, uid: int | None, seen_now: dict | None = None) -> dict | None:
         """A save as GMs see it, or as player `uid` does: the tokens they can see, with each one's success
-        or failure, and the numbers only for PCs (P3-D9)."""
+        or failure, and the numbers only for PCs (P3-D9). None when they see none of its tokens, so a save
+        on hidden things doesn't show its label, DC or damage (review C4)."""
         if uid is None:
             return sv
+        seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
         out = {k: v for k, v in sv.items() if k != "entries"}
         out["entries"] = []
         for e in sv["entries"]:
-            t = target_of(s, cid, uid, False, e["token"])
+            t = seen_now.get(e["token"])
             if t is None:
                 continue
             pe = {"token": e["token"], "name": t["name"], "kind": e["kind"], "success": e["success"]}
@@ -1684,7 +1709,7 @@ def build(app) -> APIRouter:
                 pe.update(roll=e["roll"], applied=e["applied"],
                           can_roll=e["roll"] is None and uid in pc_controllers(s, tok))
             out["entries"].append(pe)
-        return out
+        return out if out["entries"] else None
 
     def save_events(s, cid: int, actor: int, sv: dict, removed: bool = False) -> list:
         ev = ("save.removed", {"id": sv["id"]}) if removed else ("save.changed", {"save": sv})
@@ -1696,12 +1721,15 @@ def build(app) -> APIRouter:
             raise HTTPException(404, "no such save")
         return sv
 
-    def store_save(st, sv: dict) -> None:
+    def store_save(st, sv: dict) -> list[dict]:
+        """Store a save; returns the oldest ones dropped to stay within KEEP_SAVES (review C12)."""
         have = list(st.saves or [])
         if any(x.get("id") == sv["id"] for x in have):
             st.saves = [sv if x.get("id") == sv["id"] else x for x in have]
-        else:
-            st.saves = [*have, sv][-KEEP_SAVES:]
+            return []
+        allx = [*have, sv]
+        st.saves = allx[-KEEP_SAVES:]
+        return allx[:-KEEP_SAVES]
 
     @r.post("/saves")
     async def ask_save(cid: int, body: SaveAsk, user: User = Depends(current_user)):
@@ -1722,9 +1750,11 @@ def build(app) -> APIRouter:
                     raise HTTPException(404, "no such template")
                 toks = [full_token(s, k, looks) for k in
                         s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
-                ids = TP.caught(t, toks, W.blocking(W.normalize(sc.walls), "move"))[:MAX_SAVE_TOKENS]
+                ids = TP.caught(t, toks, W.blocking(W.normalize(sc.walls), "move"))
                 if not ids:
                     raise HTTPException(422, "the template catches no one")
+                if len(ids) > MAX_SAVE_TOKENS:
+                    raise HTTPException(422, f"the template catches {len(ids)}; a save takes at most {MAX_SAVE_TOKENS}")
             else:
                 ids = list(dict.fromkeys(body.tokens))
             entries = []
@@ -1739,8 +1769,9 @@ def build(app) -> APIRouter:
             sv = {"id": secrets.token_hex(4), "by": user.id, "ability": body.ability, "dc": body.dc,
                   "label": body.label, "half": body.half, "damage": body.damage.model_dump() if body.damage else None,
                   "entries": entries}
-            store_save(state(s, cid), sv)
-            return sv, save_events(s, cid, user.id, sv)
+            dropped = store_save(state(s, cid), sv)
+            gone = [ev for old in dropped for ev in save_events(s, cid, user.id, old, removed=True)]
+            return sv, gone + save_events(s, cid, user.id, sv)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1755,14 +1786,14 @@ def build(app) -> APIRouter:
         def save(s):
             st = state(s, cid)
             sv = json.loads(json.dumps(find_save(st, sid)))
+            if not gm:                  # before saying anything about the entry, hidden or not (review C2)
+                tok = s.get(Token, body.token)
+                if tok is None or tok.campaign_id != cid or tok.kind != "pc" or \
+                        user.id not in pc_controllers(s, tok) or body.token not in seen_tokens(s, cid, user.id):
+                    raise HTTPException(403, "players roll only their own characters' saves")
             e = next((x for x in sv["entries"] if x["token"] == body.token), None)
             if e is None:
                 raise HTTPException(404, "that token isn't in this save")
-            if not gm:                                 # before saying anything about the entry
-                tok = s.get(Token, body.token)
-                if tok is None or tok.kind != "pc" or user.id not in pc_controllers(s, tok) or \
-                        target_of(s, cid, user.id, False, body.token) is None:
-                    raise HTTPException(403, "players roll only their own characters' saves")
             if e["roll"] is not None:
                 raise HTTPException(409, "that save has been rolled")
             roll_save(e, sv["dc"], body.mode)

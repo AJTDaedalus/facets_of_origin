@@ -26,6 +26,7 @@ import asyncio
 import json
 import math
 import re
+import secrets
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -72,7 +73,7 @@ def roll_card(card, parts: list, expr: str = "", target: dict | None = None, tot
         return None
     if not isinstance(card, dict) or card.get("kind") not in CARD_KINDS:
         raise CommandError(f"a card's kind is one of {', '.join(CARD_KINDS)}")
-    out = {"kind": card["kind"]}
+    out = {"kind": card["kind"], "id": secrets.token_hex(6)}      # shared by every audience's copy (review C1)
     if target is not None:
         out["target"], out["target_id"] = target["name"], target["id"]
     elif card.get("target") is not None:

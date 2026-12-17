@@ -116,7 +116,8 @@
   // Damage cards aimed at a token can be applied from the log (T3.11): GMs to anything, a player to their PC
   let ownPcs = $state<number[]>([]);
   let mult = $state<Record<number, string>>({});
-  const applied = $derived(new Map(events.filter((e) => e.type === "damage.applied").map((e) => [e.payload.card, e.payload])));
+  // keyed by the card's id, shared by every audience's copy of the roll (review C1); players get no amount
+  const applied = $derived(new Map(events.filter((e) => e.type === "damage.applied").map((e) => [e.payload.card_id, e.payload])));
   async function applyCard(seq: number, tid: number) {
     error = "";
     const m = mult[seq];
@@ -218,8 +219,8 @@
               {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
               <span class="muted">{e.payload.text}</span>
               {#if c.kind === "damage" && c.target_id}
-                {#if applied.has(e.seq)}
-                  <span class="tag" data-testid="card-applied">applied {applied.get(e.seq)?.amount}</span>
+                {#if applied.has(c.id)}
+                  <span class="tag" data-testid="card-applied">applied{applied.get(c.id)?.amount !== undefined ? ` ${applied.get(c.id)?.amount}` : ""}</span>
                 {:else if isGm || ownPcs.includes(c.target_id)}
                   {#if isGm}<select class="small" bind:value={mult[e.seq]} title="multiplier" data-testid="card-mult">
                     <option value="">auto</option><option value="0">×0</option><option value="0.5">×½</option>
