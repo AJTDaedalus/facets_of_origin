@@ -114,3 +114,30 @@ def test_gm_door_events_name_the_door_and_players_get_a_notice(dungeon, client):
     gm = [e for e in events(client, dungeon, "dm") if e["type"] == "door.changed"]
     assert gm[-1]["payload"] == {"scene": dungeon["sid"], "id": d["id"], "closed": False}
     assert all(e["type"] != "door.changed" for e in events(client, dungeon, "player"))
+
+
+def test_wall_and_light_ids_are_never_reused(dungeon, client):
+    """Review U4: a GM holding wall 4 selected must not find it pointing at someone else's new wall."""
+    w = walls(client, dungeon, "dm", {"op": "add", "kind": "wall", "a": [1, 1], "b": [2, 1]},
+              {"op": "add_light", "x": 2, "y": 2, "dim": 30}).json()
+    assert w["segments"][-1]["id"] == 4 and w["lights"][-1]["id"] == 1
+    walls(client, dungeon, "dm", {"op": "delete", "id": 4}, {"op": "delete_light", "id": 1})
+    w = walls(client, dungeon, "dm", {"op": "add", "kind": "wall", "a": [1, 1], "b": [2, 1]},
+              {"op": "add_light", "x": 2, "y": 2, "dim": 30}).json()
+    assert w["segments"][-1]["id"] == 5 and w["lights"][-1]["id"] == 2
+
+
+def test_players_are_told_only_of_doors_in_sight(dungeon, client):
+    """Review U11: a door seen by torchlight and then out of sight isn't listed, so its state can't be watched."""
+    settings_(client, dungeon, vision="dynamic", light="dark")
+    pc = dungeon["pc"]["id"]
+    move(client, dungeon, pc, x=4, y=3)
+    move(client, dungeon, pc, vision={"light": "torch"})
+    d = the_door(client, dungeon)
+    assert [x["id"] for x in view(client, dungeon, "player")["doors"]] == [d["id"]]
+    move(client, dungeon, pc, vision={"light": None})
+    v = view(client, dungeon, "player")
+    assert v["doors"] == [] and v["vision"]["explored"] is not None          # remembered ground, no door
+    before = len(events(client, dungeon, "player"))
+    door(client, dungeon, d["id"], False, role="dm")
+    assert len(events(client, dungeon, "player")) == before                    # no notice of it opening

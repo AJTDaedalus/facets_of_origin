@@ -1,5 +1,6 @@
 <script lang="ts">
   // The selected token (TASKS T2.8): HP, conditions and damage for those allowed; a health word otherwise.
+  import { untrack } from "svelte";
   import { api } from "../lib/api";
   import { signed, type Roller } from "../lib/fmt";
 
@@ -37,6 +38,19 @@
   });
   $effect(() => { if (target && !targets.includes(target)) target = ""; });
 
+  // Vision (T3.9): darkvision in feet (blank keeps the stat block's or race's) and a carried light
+  const LIGHTS = ["torch", "lantern", "light", "candle"];
+  let dv = $state("");
+  const tokId = $derived(token.id);
+  // reset only when another token is picked: `token` is a new object on every reload (review U3)
+  $effect(() => { tokId; untrack(() => { dv = token.vision?.darkvision != null ? String(token.vision.darkvision) : ""; }); });
+  const lightName = $derived(typeof token.light === "string" ? token.light : token.light ? "custom" : "");
+  function setDarkvision() {
+    const n = dv.trim() === "" ? null : Number(dv);
+    if (n !== null && (!Number.isInteger(n) || n < 0 || n > 300)) { error = "darkvision is 0 to 300 ft"; return; }
+    patch({ vision: { darkvision: n } });
+  }
+
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
     patch({ conditions: now.includes(c) ? now.filter((x) => x !== c) : [...now, c] });
@@ -68,6 +82,17 @@
         {/each}</div>
       </details>
     {/if}
+    <div class="row small-text" data-testid="tp-vision">
+      <label>light <select value={lightName} onchange={async (e) => { const el = e.target as HTMLSelectElement;
+                              await patch({ vision: { light: el.value || null } });
+                              if (error) el.value = lightName; }}
+                            data-testid="tp-light">
+        <option value="">none</option>{#each LIGHTS as l}<option value={l}>{l}</option>{/each}
+        {#if lightName === "custom"}<option value="custom" disabled>custom</option>{/if}</select></label>
+      <label>darkvision <input type="text" inputmode="numeric" size="4" bind:value={dv}
+                               placeholder={String(token.senses?.darkvision ?? 0)} onchange={setDarkvision}
+                               data-testid="tp-darkvision" /> ft</label>
+    </div>
     <div class="row">
       <button class="small ghost" onclick={() => patch({ hidden: !token.hidden })} data-testid="tp-hide">{token.hidden ? "Reveal" : "Hide"}</button>
       <button class="small ghost" onclick={() => patch({ layer: token.layer === "gm" ? "token" : "gm" })}>{token.layer === "gm" ? "To token layer" : "To GM layer"}</button>

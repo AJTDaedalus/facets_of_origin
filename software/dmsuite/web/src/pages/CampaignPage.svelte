@@ -82,7 +82,7 @@
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
-                          if (/^(scene|token|drawing|table|initiative|fog)/.test(e.type)) tableChanges += 1;
+                          if (/^(scene|token|drawing|table|initiative|fog|walls|door)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
                           status = s;

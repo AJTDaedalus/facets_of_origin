@@ -12,7 +12,7 @@ from typing import Literal
 
 import yaml
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -358,7 +358,8 @@ def build(app) -> APIRouter:
         return geom, explored
 
     def doors_for(sc: Scene, geom) -> list[dict]:
-        """The doors a player is told about: not secret, and seen (review V3)."""
+        """The doors a player is told about: not secret, and in sight now (reviews V3, U11). A door they only
+        remember isn't listed, so they can't watch it open and close from across the map."""
         if sc.vision != "dynamic":
             return []
         return [d for d in W.player_doors(W.normalize(sc.walls)) if PV.door_seen(geom, d)]
@@ -376,7 +377,7 @@ def build(app) -> APIRouter:
             toks = frozenset(json.dumps(p, sort_keys=True) for t in views.tokens(sid)
                              for p in [project_token(t, False, u, v)] if p is not None)
             sc = views.scene(sid)
-            doors = json.dumps(doors_for(sc, known(s, sc, u, v)[0]), sort_keys=True) if sc is not None else ""
+            doors = json.dumps(doors_for(sc, v.geom), sort_keys=True) if sc is not None else ""
             out[u] = (v.sig, toks, doors)          # door flags count too (review V4)
         return out
 
@@ -774,9 +775,21 @@ def build(app) -> APIRouter:
         return {"ok": True}
 
     @r.get("/table")
-    def table(cid: int, scene: int | None = None, user: User = Depends(current_user)):
+    def table(cid: int, scene: int | None = None, as_: int | None = Query(None, alias="as"),
+              user: User = Depends(current_user)):
+        """What this viewer sees. A GM may ask with `as=<user id>` to see exactly what that player gets
+        (TASKS T3.7)."""
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
+        uid = user.id
+        if as_ is not None:
+            if not gm:
+                raise HTTPException(403, "only GMs can view the table as someone else")
+            with db.session() as s:
+                who = membership(s, as_, cid)
+            if who is None or who.role in GM:
+                raise HTTPException(404, "no such player")
+            gm, uid = False, as_
         diagonals = "alternating" if meta(cid).get("diagonals") == "alternating" else "five"
         looks = Looks(cid)
         with db.session() as s:
@@ -787,13 +800,15 @@ def build(app) -> APIRouter:
                 out = {"scene": scene_for_gm(sc) if sc else None, "active": st.scene_id if st else None,
                        "overrides": dict(st.overrides or {}) if st else {}}
             else:
-                sid = shown_scene_id(s, cid, user.id)
+                sid = shown_scene_id(s, cid, uid)
                 sc = s.get(Scene, sid) if sid is not None else None
                 sc = sc if sc is not None and sc.campaign_id == cid else None
                 out = {"scene": scene_for_player(sc) if sc else None}
+                if as_ is not None:
+                    out["as"] = as_
             tokens, drawings = [], []
             views = Views(s, looks)
-            out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, user.id, cid, views)
+            out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, uid, cid, views)
             if sc is not None:
                 if gm:
                     tokens = [full_token(s, tok, looks, views) for tok in
@@ -802,14 +817,14 @@ def build(app) -> APIRouter:
                     fog = sc.fog or {}
                     out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
                 else:
-                    view = views.get(sc.id, user.id)
-                    tokens = [p for t in views.tokens(sc.id) for p in [project_token(t, False, user.id, view)] if p]
+                    view = views.get(sc.id, uid)
+                    tokens = [p for t in views.tokens(sc.id) for p in [project_token(t, False, uid, view)] if p]
                     known_view = view
                     if sc.vision == "dynamic":
-                        geom, explored = known(s, sc, user.id, view)
+                        geom, explored = known(s, sc, uid, view)
                         known_view = PV.View(geom)
                         out["vision"] = {"visible": PV.to_json(view.geom), "explored": PV.to_json(explored)}
-                        out["doors"] = doors_for(sc, geom)
+                        out["doors"] = doors_for(sc, view.geom)     # only doors in sight now (review U11)
                         # the client's fog shows what the player knows: what they see and what they've seen
                         out["fog"] = {"enabled": True, "revealed": PV.to_json(known_view.geom)}
                     else:
@@ -1179,7 +1194,8 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "a wall needs two different ends")
             if len(segs) >= MAX_SEGMENTS:
                 raise HTTPException(422, f"a scene holds at most {MAX_SEGMENTS} walls")
-            nid = max((x["id"] for x in segs), default=0) + 1
+            nid = max(max((x["id"] for x in segs), default=0), w.get("next_seg", 0)) + 1     # never reused (U4)
+            w = {**w, "next_seg": nid}
             segs.append(W.segment(nid, e.a, e.b, e.kind or "wall", closed=e.closed is not False,
                                   locked=bool(e.locked), secret=bool(e.secret)))
         elif e.op in ("move", "set", "delete"):
@@ -1205,7 +1221,8 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "a light needs its dim radius in feet")
             if len(lights) >= MAX_LIGHTS:
                 raise HTTPException(422, f"a scene holds at most {MAX_LIGHTS} lights")
-            nid = max((x["id"] for x in lights), default=0) + 1
+            nid = max(max((x["id"] for x in lights), default=0), w.get("next_light", 0)) + 1
+            w = {**w, "next_light": nid}
             lights.append(W.light(nid, e.x, e.y, e.dim, e.bright, e.color or "#ffffff"))
         else:
             i = next((n for n, x in enumerate(lights) if x["id"] == e.id), None)

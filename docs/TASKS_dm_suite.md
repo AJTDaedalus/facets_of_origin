@@ -126,4 +126,5 @@ depend on vision except T3.12's walls, so they can start once T3.2 is in.
 
 ## Phase 3 progress
 
-- T3.1–T3.6 (vision on the server) done on `feat/dmsuite-p3-vision`, after review V1–V11.
+- T3.1–T3.6 (vision on the server) merged as #54, after review V1–V11.
+- T3.7–T3.9 (vision in the browser) on `feat/dmsuite-p3-vision-ui`.

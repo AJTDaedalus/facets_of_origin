@@ -77,6 +77,8 @@ def server(tmp_path):
     book = campaigns / "lantern_road" / "book"
     Image.new("RGB", (120, 80), (200, 180, 140)).save(book / "notice.png")
     (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n")
+    # a bare 12x8 map at 70 px a square, for drawing walls on in the editor (T3.9)
+    Image.new("RGB", (840, 560), (70, 70, 80)).save(campaigns / "lantern_road" / "maps" / "vault.png")
     srv = Server(tmp_path / "data", free_port(), campaigns)
     srv.start()
     yield srv
@@ -524,4 +526,140 @@ def test_phase2_exit_two_rounds_of_combat(server):
             expect(pg.get_by_test_id("init-entry")).to_have_count(0)
         if os.environ.get("DMSUITE_SHOTS"):
             p1.screenshot(path=f"{os.environ['DMSUITE_SHOTS']}/exit_player.png", full_page=True)
+        browser.close()
+
+
+# --- Phase 3: vision in the browser (T3.7-T3.9) -------------------------------------------------------
+def call(page, method, path, body=None):
+    """The REST API with the page's own login, for setting positions exactly."""
+    return page.evaluate("""async ([m, p, b]) => {
+        const r = await fetch(p, {method: m, body: b === null ? undefined : JSON.stringify(b),
+            headers: {"Authorization": "Bearer " + localStorage.getItem("dmsuite.token"), "Content-Type": "application/json"}});
+        return [r.status, await r.json()]; }""", [method, path, body])
+
+
+def click_square(page, x, y):
+    """Click a point on the map, given in squares (12 across on the vault)."""
+    page.get_by_test_id("map-image").scroll_into_view_if_needed()
+    box = page.get_by_test_id("map-image").bounding_box()
+    sq = box["width"] / 12
+    # a hair inside the map's edge, so the click lands on it; corners snap to the nearest half square
+    x, y = min(max(x, 0.05), 11.95), min(max(y, 0.05), 7.95)
+    page.mouse.click(box["x"] + x * sq, box["y"] + y * sq)
+
+
+def draw_line(dm, kind, *pts):
+    dm.get_by_test_id(f"wall-kind-{kind}").click()
+    for x, y in pts:
+        click_square(dm, x, y)
+    click_square(dm, *pts[-1])                 # the last corner again ends the line
+
+
+def test_phase3_vision_walls_doors_and_a_torch(server):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, _ = open_table(browser, server)
+        errors = []                                   # any script error on either page fails the flow (review U1)
+        for pg in (dm, p1):
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+        make_fighter(p1, "Aria")
+        dm.get_by_test_id("library-row").filter(has_text="vault.png").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+
+        # the DM draws a wall down the middle with a door in it, in the editor
+        dm.get_by_test_id("tool-walls").click()
+        draw_line(dm, "wall", (6, 0), (6, 3))
+        expect(dm.get_by_test_id("wall")).to_have_count(1)
+        draw_line(dm, "door", (6, 3), (6, 5))
+        expect(dm.get_by_test_id("wall")).to_have_count(2)
+        draw_line(dm, "wall", (6, 5), (6, 8))
+        expect(dm.get_by_test_id("wall")).to_have_count(3)
+        expect(dm.locator("[data-testid=wall][data-kind=door]")).to_have_count(1)
+        # a light placed and taken away again; a wall picked and its end dragged
+        dm.get_by_test_id("wall-kind-light").click()
+        click_square(dm, 9, 6)
+        expect(dm.get_by_test_id("light")).to_have_count(1)
+        click_square(dm, 9, 6)
+        dm.get_by_test_id("light-delete").click()
+        expect(dm.get_by_test_id("light")).to_have_count(0)
+        dm.get_by_test_id("wall-kind-wall").click()
+        click_square(dm, 6, 1.5)
+        expect(dm.get_by_test_id("wall-panel")).to_be_visible()
+        box = dm.get_by_test_id("map-image").bounding_box()
+        sq = box["width"] / 12
+        dm.mouse.move(box["x"] + 6 * sq, box["y"] + 0.05 * sq)
+        dm.mouse.down()
+        dm.mouse.move(box["x"] + 6 * sq, box["y"] + 0.3 * sq, steps=3)
+        dm.mouse.move(box["x"] + 6 * sq, box["y"] + 0.5 * sq, steps=3)
+        dm.mouse.up()
+        # the wall now starts half a square down (35 px at 70 px a square)
+        expect(dm.locator("[data-testid=wall][y1='35'], [data-testid=wall][y2='35']")).to_have_count(1)
+
+        # Aria in the west room, a goblin in the east one; the scene goes dark, with dynamic vision
+        dm.get_by_test_id("tool-move").click()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        gob = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        gob.click()
+        gob.click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        status, table = call(dm, "GET", f"/api/campaigns/{cid}/table")
+        ids = {t["name"]: t["id"] for t in table["tokens"]}
+        # a second goblin in Aria's own room, four squares off
+        for name, x, y in (("Aria", 2, 3), ("Goblin", 9, 3), ("Goblin 2", 0, 7)):
+            assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids[name]}", {"x": x, "y": y})[0] == 200
+        # dark first, so nothing is explored by day; each change is waited for on the server (review U6)
+        with dm.expect_response(lambda r: r.request.method == "PATCH" and "/scenes/" in r.url):
+            dm.get_by_test_id("scene-light").select_option("dark")
+        with dm.expect_response(lambda r: r.request.method == "PATCH" and "/scenes/" in r.url):
+            dm.get_by_test_id("scene-vision").select_option("dynamic")
+
+        # a human in the dark sees only herself, and the room around her stays black
+        expect(p1.get_by_test_id("token")).to_have_count(1)
+        expect(p1.get_by_test_id("fog")).to_be_attached()
+        expect(p1.get_by_test_id("door")).to_have_count(0)
+
+        # a candle lights 10 feet: still no goblin and no door; a torch (40 feet) shows her room and the door,
+        # but not through it
+        token(dm, "Aria").click()
+        dm.get_by_test_id("tp-light").select_option("candle")
+        expect(dm.get_by_test_id("tp-light")).to_have_value("candle")
+        expect(p1.locator("mask[id^=dimmask] path").first).to_have_attribute("d", re.compile(r"M"))
+        expect(p1.get_by_test_id("token")).to_have_count(1)
+        expect(p1.get_by_test_id("door")).to_have_count(0)
+        dm.get_by_test_id("tp-light").select_option("torch")
+        expect(p1.get_by_test_id("door")).to_have_count(1)
+        expect(token(p1, "Goblin 2")).to_be_attached()
+        expect(token(p1, "Goblin")).to_have_count(0)
+
+        # she walks up to the door (a drag on the map) and opens it: the goblin is there
+        p1.get_by_test_id("map-image").scroll_into_view_if_needed()
+        box = p1.get_by_test_id("map-image").bounding_box()
+        sq = box["width"] / 12
+        p1.mouse.move(box["x"] + 2.5 * sq, box["y"] + 3.5 * sq)
+        p1.mouse.down()
+        p1.mouse.move(box["x"] + 4 * sq, box["y"] + 3.5 * sq, steps=4)
+        p1.mouse.move(box["x"] + 5.5 * sq, box["y"] + 3.5 * sq, steps=4)
+        p1.mouse.up()
+        expect(token(dm, "Aria")).to_have_attribute("transform", f"translate({5.5 * 70:g} {3.5 * 70:g})")
+        p1.get_by_test_id("door-handle").click()
+        expect(p1.locator("[data-testid=door]")).to_have_attribute("data-closed", "false")
+        expect(token(p1, "Goblin")).to_be_attached()
+
+
+        # the DM looks through her eyes, then she shuts the door again
+        dm.get_by_test_id("view-as").select_option(label="aria")
+        expect(dm.get_by_test_id("viewing-as")).to_contain_text("aria")
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        expect(dm.get_by_test_id("wall")).to_have_count(0)
+        expect(dm.get_by_test_id("tool-walls")).to_have_count(0)      # no editing through her eyes (U2)
+        expect(dm.get_by_test_id("active-scene")).not_to_have_text("nothing")
+        p1.get_by_test_id("door-handle").click()
+        expect(token(p1, "Goblin")).to_have_count(0)
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("view-as").select_option("")
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        assert errors == []
         browser.close()

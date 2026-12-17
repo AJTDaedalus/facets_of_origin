@@ -321,3 +321,17 @@ def test_property_players_get_only_tokens_their_tokens_can_see(world, client, ca
         assert (g["id"] in got) == seen_any, (seed, dark, g)
     for e in events(client, tb, "player"):
         assert e["type"] not in ("token.changed", "token.removed")
+
+
+def test_gms_can_view_the_table_as_a_player(dungeon, client):
+    gob = add(client, dungeon, kind="monster", monster="goblin", x=9, y=3).json()
+    settings_(client, dungeon, vision="dynamic")
+    pid = dungeon["members"]["player_user"]
+    url = f"{dungeon['base']}/table?as={pid}"
+    v = client.get(url, headers=auth(dungeon["tokens"]["dm"])).json()
+    assert v == {**view(client, dungeon, "player"), "as": pid}
+    assert gob["id"] not in ids(v) and "walls" not in v["scene"]
+    assert client.get(url, headers=auth(dungeon["tokens"]["player2"])).status_code == 403
+    dm = dungeon["members"]["dungeonmaster"]
+    assert client.get(f"{dungeon['base']}/table?as={dm}", headers=auth(dungeon["tokens"]["dm"])).status_code == 404
+    assert client.get(f"{dungeon['base']}/table?as=999", headers=auth(dungeon["tokens"]["dm"])).status_code == 404
