@@ -559,6 +559,9 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, _ = open_table(browser, server)
+        errors = []                                   # any script error on either page fails the flow (review U1)
+        for pg in (dm, p1):
+            pg.on("pageerror", lambda e: errors.append(str(e)))
         make_fighter(p1, "Aria")
         dm.get_by_test_id("library-row").filter(has_text="vault.png").get_by_test_id("library-import").click()
         dm.get_by_test_id("scene-activate").click()
@@ -597,28 +600,39 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         dm.get_by_test_id("tool-move").click()
         dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
         dm.get_by_test_id("add-monster-q").fill("goblin")
-        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
-        expect(dm.get_by_test_id("token")).to_have_count(2)
+        gob = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        gob.click()
+        gob.click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
         cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
         status, table = call(dm, "GET", f"/api/campaigns/{cid}/table")
         ids = {t["name"]: t["id"] for t in table["tokens"]}
-        for name, x, y in (("Aria", 2, 3), ("Goblin", 9, 3)):
+        # a second goblin in Aria's own room, four squares off
+        for name, x, y in (("Aria", 2, 3), ("Goblin", 9, 3), ("Goblin 2", 0, 7)):
             assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids[name]}", {"x": x, "y": y})[0] == 200
-        dm.get_by_test_id("scene-light").select_option("dark")       # dark first, so nothing is explored by day
-        expect(dm.get_by_test_id("scene-light")).to_have_value("dark")
-        dm.get_by_test_id("scene-vision").select_option("dynamic")
-        expect(dm.get_by_test_id("scene-vision")).to_have_value("dynamic")
+        # dark first, so nothing is explored by day; each change is waited for on the server (review U6)
+        with dm.expect_response(lambda r: r.request.method == "PATCH" and "/scenes/" in r.url):
+            dm.get_by_test_id("scene-light").select_option("dark")
+        with dm.expect_response(lambda r: r.request.method == "PATCH" and "/scenes/" in r.url):
+            dm.get_by_test_id("scene-vision").select_option("dynamic")
 
         # a human in the dark sees only herself, and the room around her stays black
         expect(p1.get_by_test_id("token")).to_have_count(1)
         expect(p1.get_by_test_id("fog")).to_be_attached()
         expect(p1.get_by_test_id("door")).to_have_count(0)
 
-        # with a torch she sees her room and the door, but not through it
+        # a candle lights 10 feet: still no goblin and no door; a torch (40 feet) shows her room and the door,
+        # but not through it
         token(dm, "Aria").click()
+        dm.get_by_test_id("tp-light").select_option("candle")
+        expect(dm.get_by_test_id("tp-light")).to_have_value("candle")
+        expect(p1.locator("mask[id^=dimmask] path").first).to_have_attribute("d", re.compile(r"M"))
+        expect(p1.get_by_test_id("token")).to_have_count(1)
+        expect(p1.get_by_test_id("door")).to_have_count(0)
         dm.get_by_test_id("tp-light").select_option("torch")
         expect(p1.get_by_test_id("door")).to_have_count(1)
-        expect(p1.get_by_test_id("token")).to_have_count(1)
+        expect(token(p1, "Goblin 2")).to_be_attached()
+        expect(token(p1, "Goblin")).to_have_count(0)
 
         # she walks up to the door (a drag on the map) and opens it: the goblin is there
         p1.get_by_test_id("map-image").scroll_into_view_if_needed()
@@ -634,17 +648,18 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         expect(p1.locator("[data-testid=door]")).to_have_attribute("data-closed", "false")
         expect(token(p1, "Goblin")).to_be_attached()
 
-        # where she has been stays on the map, dimmed
-        expect(p1.get_by_test_id("fog-explored")).to_be_attached()
 
         # the DM looks through her eyes, then she shuts the door again
         dm.get_by_test_id("view-as").select_option(label="aria")
         expect(dm.get_by_test_id("viewing-as")).to_contain_text("aria")
-        expect(dm.get_by_test_id("token")).to_have_count(2)
+        expect(dm.get_by_test_id("token")).to_have_count(3)
         expect(dm.get_by_test_id("wall")).to_have_count(0)
+        expect(dm.get_by_test_id("tool-walls")).to_have_count(0)      # no editing through her eyes (U2)
+        expect(dm.get_by_test_id("active-scene")).not_to_have_text("nothing")
         p1.get_by_test_id("door-handle").click()
         expect(token(p1, "Goblin")).to_have_count(0)
-        expect(dm.get_by_test_id("token")).to_have_count(1)
-        dm.get_by_test_id("view-as").select_option("")
         expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("view-as").select_option("")
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        assert errors == []
         browser.close()

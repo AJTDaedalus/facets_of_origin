@@ -51,11 +51,20 @@
   let lightFt = $state(30);
   let dragEnd = $state<{ id: number; end: "a" | "b"; x: number; y: number } | null>(null);
   const seg = $derived(segs.find((w) => w.id === selSeg) ?? null);
+  // editor state belongs to one scene, as the GM sees it (reviews U2, U4): a scene change or "view as" drops it
+  const editKey = $derived(`${scene?.id ?? ""}:${viewAs}`);
+  $effect(() => {
+    editKey;
+    untrack(() => {
+      chain = null; dragEnd = null; selSeg = null; selLight = null; fogBox = null;
+      if (viewAs && (tool === "walls" || tool === "fog")) tool = "move";
+    });
+  });
   const lamp = $derived(lights.find((l) => l.id === selLight) ?? null);
-  async function wallEdit(...edits: object[]) {
+  async function wallEdit(...edits: object[]): Promise<boolean> {
     error = "";
-    try { await api("POST", `/api/campaigns/${campaign}/scenes/${scene!.id}/walls`, { edits }); await load(); }
-    catch (e) { error = (e as Error).message; }
+    try { await api("POST", `/api/campaigns/${campaign}/scenes/${scene!.id}/walls`, { edits }); await load(); return true; }
+    catch (e) { error = (e as Error).message; return false; }
   }
   async function useDoor(d: any) {
     error = "";
@@ -122,8 +131,10 @@
         const q = new URLSearchParams();
         if (isGm && preview !== null) q.set("scene", String(preview));
         if (isGm && viewAs) q.set("as", viewAs);
-        t = await api("GET", `/api/campaigns/${campaign}/table${q.size ? `?${q}` : ""}`);
+        const qs = q.toString();
+        t = await api("GET", `/api/campaigns/${campaign}/table${qs ? `?${qs}` : ""}`);
       } catch (e) {
+        if (isGm && viewAs && (e as ApiError).status === 404) { viewAs = ""; return; }   // they left (U10)
         if (isGm && preview !== null && (e as ApiError).status === 404) { preview = null; return; }   // S7
         throw e;
       }
@@ -131,7 +142,7 @@
       const fresh = !scene || !t.scene || scene.id !== t.scene.id || scene.asset !== t.scene.asset;
       if (fresh) image = "";
       scene = t.scene;
-      if (isGm) { active = t.active; overrides = t.overrides; }
+      if (isGm && !t.as) { active = t.active; overrides = t.overrides; }   // a player's table has neither (U1)
       // a reload mid-drag still applies; the dragged token keeps following the pointer, and a drag of a
       // token that has gone (removed, hidden) stops (review K6)
       tokens = t.tokens;
@@ -241,9 +252,9 @@
     (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
     if (tool === "ruler") { ruler = { x1: at.x, y1: at.y, x2: at.x, y2: at.y }; return; }
     if (tool === "draw") { pen = [[Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))]]; return; }
-    if (tool === "fog" && isGm) { fogBox = { x1: at.x, y1: at.y, x2: at.x, y2: at.y, hide: ev.shiftKey }; return; }
+    if (tool === "fog" && isGm && !viewAs) { fogBox = { x1: at.x, y1: at.y, x2: at.x, y2: at.y, hide: ev.shiftKey }; return; }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
-    if (tool === "walls" && isGm) { wallDown(at, ev.altKey); return; }
+    if (tool === "walls" && isGm && !viewAs) { wallDown(at, ev.altKey); return; }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
     if (hit) {
       selected = hit.id;
@@ -257,7 +268,7 @@
   // Click to start a line of walls and click again for each corner; click the last point again (a
   // double-click) or press Escape to stop. Click a wall to select it, then drag its ends.
   function wallDown(at: { x: number; y: number }, free: boolean) {
-    const p = [snapHalf(at.x, free), snapHalf(at.y, free)];
+    const p = onMap(at, free);
     if (wallKind === "light") {
       const hit = nearestLight(lights, at);
       if (hit) { selLight = hit.id; selSeg = null; return; }
@@ -269,7 +280,7 @@
       if (chain[0] === p[0] && chain[1] === p[1]) { chain = null; return; }
       const a = chain;
       chain = p;
-      wallEdit({ op: "add", kind: wallKind, a, b: p });
+      wallEdit({ op: "add", kind: wallKind, a, b: p }).then((ok) => { if (!ok && chain === p) chain = a; });   // U9
       return;
     }
     if (seg) {
@@ -283,12 +294,21 @@
     selSeg = null; selLight = null;
     chain = p;
   }
-  function keydown(ev: KeyboardEvent) { if (ev.key === "Escape") { chain = null; dragEnd = null; } }
+  function onMap(at: { x: number; y: number }, free: boolean) {
+    return [Math.min(scene!.cols, Math.max(0, snapHalf(at.x, free))), Math.min(scene!.rows, Math.max(0, snapHalf(at.y, free)))];
+  }
+  function keydown(ev: KeyboardEvent) {
+    // Escape in a text field belongs to the field (review U9)
+    const t = ev.target as HTMLElement | null;
+    if (ev.key !== "Escape" || tool !== "walls" || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    chain = null; dragEnd = null; selSeg = null; selLight = null;
+  }
 
   function move(ev: PointerEvent) {
     if (tool === "walls" && scene) {
       const at = sq(ev);
-      cursor = { x: snapHalf(at.x, ev.altKey), y: snapHalf(at.y, ev.altKey) };
+      const p = onMap(at, ev.altKey);
+      cursor = { x: p[0], y: p[1] };
       if (dragEnd) dragEnd = { ...dragEnd, x: cursor.x, y: cursor.y };
       return;
     }
@@ -308,7 +328,8 @@
     ruler = null;
     if (dragEnd) {
       const d = dragEnd; dragEnd = null;
-      await wallEdit({ op: "move", id: d.id, [d.end]: [d.x, d.y] });
+      const was = segs.find((w) => w.id === d.id)?.[d.end];
+      if (!was || was[0] !== d.x || was[1] !== d.y) await wallEdit({ op: "move", id: d.id, [d.end]: [d.x, d.y] });   // U9
       return;
     }
     if (fogBox) {
@@ -454,7 +475,7 @@
         <button class="ghost small" onclick={() => zoom(0.8)}>+</button>
         <button class="ghost small" onclick={() => zoom(1.25)}>−</button>
         <button class="ghost small" onclick={fit}>Fit</button>
-        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(isGm ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
+        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
           <button class="small" class:ghost={tool !== k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
         {/each}
         {#if tool === "draw"}
@@ -515,7 +536,7 @@
         {/if}
       {/if}
       <svg bind:this={svg} viewBox={`${vx} ${vy} ${vw} ${vh}`} data-testid="map" role="application"
-           onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
+           onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={(e) => { dragEnd = null; up(e); }}>
         <defs>
           <pattern id="grid-{campaign}" width={scene.grid} height={scene.grid} patternUnits="userSpaceOnUse">
             <path d={`M ${scene.grid} 0 L 0 0 0 ${scene.grid}`} fill="none" stroke="rgba(0,0,0,0.25)" stroke-width="1" />
@@ -527,7 +548,7 @@
             <rect x="0" y="0" width={scene.width} height={scene.height} fill="white" />
             <path d={fogPath(fog.revealed, scene.grid)} fill="black" fill-rule="evenodd" />
           </mask>
-          <rect x="0" y="0" width={scene.width} height={scene.height} fill="#0b0b10" opacity={isGm ? 0.5 : 1}
+          <rect x="0" y="0" width={scene.width} height={scene.height} fill="#0b0b10" opacity={asPlayer ? 1 : 0.5}
                 mask={`url(#fogmask-${campaign})`} pointer-events="none" data-testid="fog" />
         {/if}
         {#if vision}
@@ -599,7 +620,7 @@
                   stroke-width={g * 0.07} stroke-dasharray={`${g / 6}`} pointer-events="none" />
           {/if}
         {/if}
-        {#if tool !== "walls"}
+        {#if tool === "move"}
           {#each shownDoors as d (d.id)}
             {@const g = scene.grid}
             <g data-testid="door" data-id={d.id} data-closed={String(d.closed)} class="door">
@@ -607,9 +628,13 @@
                     stroke-width={g * 0.14} stroke-dasharray={d.closed ? undefined : `${g / 5} ${g / 8}`} pointer-events="none" />
               <circle cx={((d.a[0] + d.b[0]) / 2) * g} cy={((d.a[1] + d.b[1]) / 2) * g} r={g * 0.2}
                       fill={d.closed ? "#8a5a2b" : "#e0c090"} stroke="#111" stroke-width={g * 0.03}
-                      role="button" tabindex="-1" onpointerdown={(e) => { e.stopPropagation(); useDoor(d); }}
+                      role="button" tabindex="-1" onpointerdown={(e) => { if (e.button !== 0) return; e.stopPropagation(); useDoor(d); }}
                       data-testid="door-handle">
                 <title>{d.closed ? "Open" : "Close"} the door{d.locked ? " (locked)" : ""}</title></circle>
+              {#if d.locked}
+                <text x={((d.a[0] + d.b[0]) / 2) * g} y={((d.a[1] + d.b[1]) / 2) * g + g * 0.09} text-anchor="middle"
+                      font-size={g * 0.26} fill="#fff" pointer-events="none" data-testid="door-locked">L</text>
+              {/if}
             </g>
           {/each}
         {/if}
@@ -628,11 +653,11 @@
         {/each}
       </svg>
       <div class="under">
-        {#if sel}<TokenPanel {campaign} token={sel} {isGm} {me} changed={load} {roll}
+        {#if sel}<TokenPanel {campaign} token={sel} isGm={isGm && !viewAs} {me} changed={load} {roll}
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
                                          .map((t) => t.name)} />{/if}
         {#if initiative && (isGm || initiative.entries.length)}
-          <Initiative {campaign} state={initiative} {isGm} mine={mineToken} {tokens} changed={load} />{/if}
+          <Initiative {campaign} state={initiative} isGm={isGm && !viewAs} mine={mineToken} {tokens} changed={load} />{/if}
       </div>
     {:else}
       <p class="muted empty" data-testid="no-scene">{isGm ? "No scene is shown. Import a map and show it to the table." : "The DM hasn't put a map on the table."}</p>
