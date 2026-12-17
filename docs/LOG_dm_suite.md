@@ -156,3 +156,22 @@
   with regression tests. A player could see through a wall by standing within 1e-9 of it. Unseen lights
   sent notices, because WKB hashes aren't canonical. A door touching the view at one corner was listed.
   Changes to door flags sent no notice. V5 and V6 (performance) are deferred to the T3.17 measurement.
+- PR #54 merged (vision on the server, T3.1–T3.6).
+
+## 2026-12-16: vision in the browser (T3.7–T3.9)
+
+- T3.7: under dynamic vision, players' maps have three layers. Unexplored ground is black, explored
+  ground is dimmed, and what they see now is clear. Doors they know of are drawn with a handle that
+  opens or closes them. GMs set the scene's light and vision mode beside the map, see walls, doors and
+  lights outlined, and can pick "view as" a player. That reads `GET /table?as=<id>`, which returns
+  exactly that player's table.
+- T3.8: a Walls tool for GMs. Click corners to draw walls, doors or windows, and click the last corner
+  again to stop. A click at a wall's end starts a new line there, since walls join end to end. A click
+  on a wall's middle picks it, and the GM can drag its ends, change its kind and door flags, or delete
+  it. Lights are placed with a radius in feet.
+- T3.9: the token panel sets a token's carried light and darkvision. The new browser flow draws a wall
+  with a door in the editor, places and removes a light, and drags a wall's end. It then darkens the
+  scene and has a human PC see only herself until the DM gives her a torch. She walks to the door,
+  opens it and sees the goblin, while the DM views the table as her. Then she shuts the door again.
+  Writing the flow turned up two ordering traps, both mine. Switching to dynamic vision before
+  darkening the scene lets the party explore it by daylight. Clicks on the map's bottom edge can miss.
