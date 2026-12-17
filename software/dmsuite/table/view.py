@@ -7,7 +7,7 @@ token dicts (as GMs get them), with `controllers`, `senses`, `light` and `condit
 import hashlib
 import math
 
-from shapely import prepared
+from shapely import prepared, set_precision
 from shapely.geometry import LineString, Point, Polygon, mapping, shape  # noqa: F401
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -95,9 +95,29 @@ def player_view(scene: dict, tokens: list[dict], uid: int, lit: BaseGeometry | N
         g = F.geometry(fog)
         return View(g if g is not None else Polygon(), f"fog:{fog.get('rev')}"), Polygon()
     seen = sight(scene, tokens, uid, lit)
-    revealed = F.geometry(fog)
+    revealed = F.geometry(fog) if fog.get("enabled") else None     # fog switched off adds nothing (V9)
     geom = seen if revealed is None else V.areal(unary_union([seen, revealed]))
-    return View(geom, "dyn:" + (hashlib.sha1(geom.wkb).hexdigest() if not geom.is_empty else "")), seen
+    return View(geom, "dyn:" + signature(geom)), seen
+
+
+def signature(g: BaseGeometry | None) -> str:
+    """The same shape always gives the same string, whatever order its vertices came in. A plain WKB hash
+    changed when an unseen light moved, which told players something was moving (review V2)."""
+    if g is None or g.is_empty:
+        return ""
+    # simplify drops the collinear vertices a union leaves where another area's edge met this one's
+    return hashlib.sha1(set_precision(g.simplify(1e-6), 1e-6).simplify(0).normalize().wkb).hexdigest()
+
+
+def door_seen(geom: BaseGeometry | None, door: dict) -> bool:
+    """A door counts as seen when a real stretch of it lies in the area, not just an end touching its
+    corner (review V3). None means everything is visible."""
+    if geom is None:
+        return True
+    if geom.is_empty:
+        return False
+    line = LineString([door["a"], door["b"]])
+    return geom.buffer(0.05).intersection(line).length >= min(0.2, 0.5 * line.length)
 
 
 def to_json(g: BaseGeometry | None) -> dict | None:
@@ -124,8 +144,11 @@ def remember(old: dict | None, seen: BaseGeometry) -> dict | None:
     if prev is not None and prev.buffer(1e-6).covers(seen):
         return old
     g = V.areal(seen if prev is None else unary_union([prev, seen]))
-    for tol in (0.02, 0.05, 0.1, 0.25, 0.5):
+    for tol in (0.02, 0.05, 0.1):
         g = g.simplify(tol)
         if F._count(g) <= EXPLORED_POINTS:
-            break
-    return to_json(g)
+            return to_json(g)
+    # Still too detailed: start again from what is seen now, rather than store something past the cap or
+    # simplify so far that the edge moves through walls (review V7).
+    g = V.areal(seen).simplify(0.02)
+    return to_json(g) if F._count(g) <= EXPLORED_POINTS else None

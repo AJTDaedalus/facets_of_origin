@@ -42,6 +42,9 @@ def project_token(tok: dict, gm: bool, viewer: int | None = None, view=None) -> 
         out["health"] = health_word(tok.get("hp"), tok.get("hp_max"))
     else:
         out.pop("notes", None)
+        if viewer not in (tok.get("controllers") or []):     # the party sees each other, not their settings (V10)
+            out.pop("vision", None)
+            out.pop("senses", None)
     return out
 
 

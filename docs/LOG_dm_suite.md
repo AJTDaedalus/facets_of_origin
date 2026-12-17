@@ -152,3 +152,7 @@
   wall, window or closed door, within the straight distance plus half again.
 - Sheet edits and level-ups didn't tell the table anything, a Phase 2 gap. They now send the token
   events, so a PC who becomes blinded loses their view.
+- Review V1–V11 (`docs/REVIEW_dmsuite_p3_vision.md`). Four Important findings, all reproduced and fixed
+  with regression tests. A player could see through a wall by standing within 1e-9 of it. Unseen lights
+  sent notices, because WKB hashes aren't canonical. A door touching the view at one corner was listed.
+  Changes to door flags sent no notice. V5 and V6 (performance) are deferred to the T3.17 measurement.

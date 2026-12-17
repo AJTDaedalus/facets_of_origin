@@ -9,9 +9,10 @@ from collections import OrderedDict, deque
 import math
 
 from shapely import STRtree
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 SLACK = 1.5
+CLEARANCE = 0.05                  # a token's centre can't end closer than this to a wall (review V1)
 MAX_NODES = 20000
 _TREES: OrderedDict = OrderedDict()
 
@@ -35,10 +36,17 @@ def clear(tree, a, b) -> bool:
 
 
 def can_move(segments: list, start, end, size: float, cols: float, rows: float, key: str | None = None) -> bool:
-    """`segments` block movement; `start` and `end` are top-left corners."""
+    """`segments` block movement; `start` and `end` are top-left corners. A token whose centre stands on a
+    wall (a GM put it there) may step off it to either side (review V8)."""
     h = (size or 1) / 2
     a = (start[0] + h, start[1] + h)
     b = (end[0] + h, end[1] + h)
+    if segments and any(Point(b).distance(LineString(sg)) < CLEARANCE for sg in segments):
+        return False
+    under = [sg for sg in segments if Point(a).distance(LineString(sg)) < 1e-6]
+    if under:
+        segments = [sg for sg in segments if sg not in under]
+        key = None if key is None else f"{key}|{a[0]},{a[1]}"
     tree = _tree(segments, key)
     if clear(tree, a, b):
         return True

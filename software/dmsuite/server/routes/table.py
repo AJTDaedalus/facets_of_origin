@@ -350,6 +350,19 @@ def build(app) -> APIRouter:
                 not F.token_visible(views.scene(tok.scene_id).fog if views.scene(tok.scene_id) else None, tok.x, tok.y, tok.size)
         return out
 
+    def known(s, sc: Scene, uid: int, view: PV.View):
+        """What a player knows of a dynamic scene: what they see now and what they have explored."""
+        row = s.get(Explored, (sc.id, uid))
+        explored = PV.from_json(row.area if row else None)
+        geom = view.geom if explored is None else PV.V.areal(PV.unary_union([view.geom, explored]))
+        return geom, explored
+
+    def doors_for(sc: Scene, geom) -> list[dict]:
+        """The doors a player is told about: not secret, and seen (review V3)."""
+        if sc.vision != "dynamic":
+            return []
+        return [d for d in W.player_doors(W.normalize(sc.walls)) if PV.door_seen(geom, d)]
+
     def seen(full: dict, uid: int, views: "Views") -> dict | None:
         """A token as one player gets it, or None."""
         return project_token(full, False, uid, views.get(full["scene"], uid))
@@ -362,7 +375,9 @@ def build(app) -> APIRouter:
             v = views.get(sid, u)
             toks = frozenset(json.dumps(p, sort_keys=True) for t in views.tokens(sid)
                              for p in [project_token(t, False, u, v)] if p is not None)
-            out[u] = (v.sig, toks)
+            sc = views.scene(sid)
+            doors = json.dumps(doors_for(sc, known(s, sc, u, v)[0]), sort_keys=True) if sc is not None else ""
+            out[u] = (v.sig, toks, doors)          # door flags count too (review V4)
         return out
 
     def scene_notices(s, cid: int, actor: int | None, sid: int, before: dict, looks: Looks) -> list:
@@ -789,23 +804,20 @@ def build(app) -> APIRouter:
                 else:
                     view = views.get(sc.id, user.id)
                     tokens = [p for t in views.tokens(sc.id) for p in [project_token(t, False, user.id, view)] if p]
-                    known = view
+                    known_view = view
                     if sc.vision == "dynamic":
-                        row = s.get(Explored, (sc.id, user.id))
-                        explored = PV.from_json(row.area if row else None)
-                        known = PV.View(view.geom if explored is None else PV.unary_union([view.geom, explored]))
+                        geom, explored = known(s, sc, user.id, view)
+                        known_view = PV.View(geom)
                         out["vision"] = {"visible": PV.to_json(view.geom), "explored": PV.to_json(explored)}
-                        near = known.geom.buffer(0.1) if known.geom is not None and not known.geom.is_empty else None
-                        out["doors"] = [d for d in W.player_doors(W.normalize(sc.walls))
-                                        if near is not None and near.intersects(PV.LineString([d["a"], d["b"]]))]
+                        out["doors"] = doors_for(sc, geom)
                         # the client's fog shows what the player knows: what they see and what they've seen
-                        out["fog"] = {"enabled": True, "revealed": PV.to_json(known.geom)}
+                        out["fog"] = {"enabled": True, "revealed": PV.to_json(known_view.geom)}
                     else:
                         fog = sc.fog or {}
                         out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
                     # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
-                                for lit in [[pt for pt in d.get("points", []) if known.point(pt[0], pt[1])]] if lit]
+                                for lit in [[pt for pt in d.get("points", []) if known_view.point(pt[0], pt[1])]] if lit]
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
 
     # --- tokens ---------------------------------------------------------------------------------------
@@ -879,8 +891,8 @@ def build(app) -> APIRouter:
         fields = body.model_dump(exclude_unset=True)
         if not fields:
             raise HTTPException(422, "nothing to change")
-        if "vision" in fields:
-            fields["vision"] = body.vision.model_dump(exclude_none=False) if body.vision is not None else {}
+        if "vision" in fields:          # merged into what's stored; an explicit null clears one setting (V10)
+            fields["vision"] = body.vision.model_dump(exclude_unset=True) if body.vision is not None else None
         if not gm and set(fields) - {"x", "y"}:
             raise HTTPException(403, "players can only move tokens")
         if "color" in fields and (fields["color"] is None or not COLOR.match(fields["color"])):
@@ -918,6 +930,10 @@ def build(app) -> APIRouter:
             if "name" in fields:
                 fields["name"] = fields["name"].strip() or tok.name
             snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+            if "vision" in fields:
+                patch = fields["vision"]
+                fields["vision"] = {} if patch is None else \
+                    {k: v for k, v in {**(tok.vision or {}), **patch}.items() if v is not None}
             for k, v in fields.items():
                 setattr(tok, k, v)
             if tok.hp is not None and tok.hp_max is not None and tok.hp > tok.hp_max:
@@ -1250,7 +1266,7 @@ def build(app) -> APIRouter:
                 views = Views(s, Looks(cid))
                 view = views.get(sid, user.id)
                 line = PV.LineString([door["a"], door["b"]])
-                if view.geom is not None and (view.geom.is_empty or not view.geom.buffer(0.1).intersects(line)):
+                if not PV.door_seen(view.geom, door):
                     raise HTTPException(404, "no such door")
                 near = [t for t in PV.eyes(views.tokens(sid), user.id)
                         if line.distance(PV.Point(PV.centre(t))) <= (t["size"] or 1) / 2 + 1 + 1e-6]

@@ -123,3 +123,7 @@ Geometry is in squares throughout, as in the `.dd2vtt` and the manual fog.
 
 Order: T3.1 and T3.2 first, then T3.3–T3.6; the browser tasks after their server tasks. T3.10–T3.16 don't
 depend on vision except T3.12's walls, so they can start once T3.2 is in.
+
+## Phase 3 progress
+
+- T3.1–T3.6 (vision on the server) done on `feat/dmsuite-p3-vision`, after review V1–V11.

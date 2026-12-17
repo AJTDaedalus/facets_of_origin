@@ -99,3 +99,19 @@ def test_blindsight_works_in_the_dark():
     w = room()
     v = L.sees((5, 5), {"blindsight": 10}, False, w, BOUNDS, L.lit(w, BOUNDS, "dark", []))
     assert v.contains(Point(6.5, 5))
+
+
+def test_v7_explored_memory_never_passes_its_cap():
+    from shapely.geometry import Point as P
+    from dmsuite.table import view as PV
+    from dmsuite.table import fog as F
+    old, cap = PV.EXPLORED_POINTS, 40
+    PV.EXPLORED_POINTS = cap
+    try:
+        area = None
+        for i in range(30):
+            area = PV.remember(area, P(i * 3.0, (i % 5) * 3.0).buffer(1, quad_segs=8))
+            g = PV.from_json(area)
+            assert g is None or F._count(g) <= cap
+    finally:
+        PV.EXPLORED_POINTS = old

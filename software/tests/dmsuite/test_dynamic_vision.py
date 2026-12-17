@@ -1,5 +1,6 @@
 """T3.4: per-player dynamic vision, explored memory, and notices only to players whose view changed."""
 import json
+import math
 import random
 
 import pytest
@@ -105,7 +106,7 @@ def test_darkness_needs_light_or_darkvision(dungeon, client):
     assert gob["id"] in ids(view(client, dungeon, "player"))
     # the second player has no light of their own, but sees the goblin by the first one's torch
     assert gob["id"] in ids(view(client, dungeon, "player2"))
-    client.patch(f"{dungeon['base']}/tokens/{dungeon['pc']['id']}", json={"vision": {"darkvision": 60}},
+    client.patch(f"{dungeon['base']}/tokens/{dungeon['pc']['id']}", json={"vision": {"light": None, "darkvision": 60}},
                  headers=auth(dungeon["tokens"]["dm"]))
     assert gob["id"] in ids(view(client, dungeon, "player"))
     assert gob["id"] not in ids(view(client, dungeon, "player2"))
@@ -186,11 +187,88 @@ def test_drawings_show_only_where_the_player_has_been(dungeon, client):
     assert [x["points"] for x in d] == [[[2, 2], [3, 2]]]
 
 
-def test_secret_doors_are_walls_to_players(dungeon, client, campaigns_root):
-    v = view(client, dungeon, "dm")
-    assert v["scene"]["walls"]["segments"][-1]["secret"] is False
+def test_secret_doors_are_walls_to_players(dungeon, client):
+    """Review V11: this test used to assert the opposite of its name."""
+    gob = add(client, dungeon, kind="monster", monster="goblin", x=9, y=3).json()
     settings_(client, dungeon, vision="dynamic")
-    assert len(view(client, dungeon, "player")["doors"]) == 1
+    d = next(x for x in view(client, dungeon, "dm")["scene"]["walls"]["segments"] if x["kind"] == "door")
+    walls = f"{dungeon['base']}/scenes/{dungeon['sid']}/walls"
+    client.post(walls, json={"edits": [{"op": "set", "id": d["id"], "secret": True}]}, headers=auth(dungeon["tokens"]["dm"]))
+    v = view(client, dungeon, "player")
+    assert v["doors"] == [] and gob["id"] not in ids(v)                # closed and secret: a wall
+    client.post(walls, json={"edits": [{"op": "set", "id": d["id"], "closed": False}]}, headers=auth(dungeon["tokens"]["dm"]))
+    v = view(client, dungeon, "player")
+    assert v["doors"] == [] and gob["id"] in ids(v)                    # open: a gap, still not a door
+
+
+def test_v1_a_player_cant_stand_on_a_wall_to_see_through_it(dungeon, client):
+    gob = add(client, dungeon, kind="monster", monster="goblin", x=8, y=1).json()
+    settings_(client, dungeon, vision="dynamic")
+    move(client, dungeon, dungeon["pc"]["id"], role="player", x=5, y=1)
+    assert move(client, dungeon, dungeon["pc"]["id"], role="player", x=5.4999999999, y=1).status_code == 422
+    assert gob["id"] not in ids(view(client, dungeon, "player"))
+    move(client, dungeon, dungeon["pc"]["id"], role="dm", x=5.5, y=1)        # the GM drops it on the wall
+    assert gob["id"] not in ids(view(client, dungeon, "player"))
+
+
+def test_v2_an_unseen_light_moving_sends_no_notices(dungeon, client):
+    settings_(client, dungeon, vision="dynamic", light="dark")
+    client.patch(f"{dungeon['base']}/tokens/{dungeon['pc']['id']}", json={"vision": {"light": "torch"}},
+                 headers=auth(dungeon["tokens"]["dm"]))
+    gob = add(client, dungeon, kind="monster", monster="goblin", x=9, y=1).json()
+    client.patch(f"{dungeon['base']}/tokens/{gob['id']}", json={"vision": {"light": "lantern"}},
+                 headers=auth(dungeon["tokens"]["dm"]))
+    n = len(events(client, dungeon, "player"))
+    for x, y in ((10, 1), (10, 2), (9, 6), (8, 5), (11, 7)):
+        move(client, dungeon, gob["id"], x=x, y=y)
+    assert len(events(client, dungeon, "player")) == n
+
+
+def test_v3_a_door_touching_the_view_at_one_end_is_not_listed(dungeon, client):
+    walls = f"{dungeon['base']}/scenes/{dungeon['sid']}/walls"
+    w = view(client, dungeon, "dm")["scene"]["walls"]["segments"]
+    low = next(x for x in w if x["kind"] == "wall" and x["a"] == [6, 5])
+    client.post(walls, json={"edits": [{"op": "add", "a": [0, 5], "b": [6, 5]},
+                                       {"op": "set", "id": low["id"], "kind": "door", "locked": True}]},
+                headers=auth(dungeon["tokens"]["dm"]))
+    settings_(client, dungeon, vision="dynamic")         # nothing explored yet below the new wall
+    v = view(client, dungeon, "player")
+    assert [d["a"] for d in v["doors"]] == [[6, 3]]                    # the one they can see
+    assert client.post(f"{dungeon['base']}/scenes/{dungeon['sid']}/doors/{low['id']}", json={"closed": False},
+                       headers=auth(dungeon["tokens"]["player"])).status_code == 404
+
+
+def test_v4_door_flag_changes_reach_the_players_who_see_it(dungeon, client):
+    settings_(client, dungeon, vision="dynamic")
+    d = next(x for x in view(client, dungeon, "dm")["scene"]["walls"]["segments"] if x["kind"] == "door")
+    n = len(events(client, dungeon, "player"))
+    client.post(f"{dungeon['base']}/scenes/{dungeon['sid']}/walls", json={"edits": [{"op": "set", "id": d["id"], "locked": True}]},
+                headers=auth(dungeon["tokens"]["dm"]))
+    assert len(events(client, dungeon, "player")) == n + 1
+    assert view(client, dungeon, "player")["doors"][0]["locked"] is True
+
+
+def test_v9_fog_switched_off_adds_nothing_to_dynamic_vision(dungeon, client):
+    gob = add(client, dungeon, kind="monster", monster="goblin", x=9, y=3).json()
+    fog = f"{dungeon['base']}/scenes/{dungeon['sid']}/fog"
+    client.post(fog, json={"enabled": True, "all": "reveal"}, headers=auth(dungeon["tokens"]["dm"]))
+    client.post(fog, json={"enabled": False}, headers=auth(dungeon["tokens"]["dm"]))
+    settings_(client, dungeon, vision="dynamic")
+    assert gob["id"] not in ids(view(client, dungeon, "player"))
+    client.post(fog, json={"enabled": True}, headers=auth(dungeon["tokens"]["dm"]))
+    assert gob["id"] in ids(view(client, dungeon, "player"))            # the GM's reveal, switched on
+
+
+def test_v10_vision_settings_merge_and_stay_with_the_party(dungeon, client):
+    tok = f"{dungeon['base']}/tokens/{dungeon['pc']['id']}"
+    dm = auth(dungeon["tokens"]["dm"])
+    client.patch(tok, json={"vision": {"light": "torch"}}, headers=dm)
+    r = client.patch(tok, json={"vision": {"darkvision": 60}}, headers=dm).json()
+    assert r["vision"] == {"light": "torch", "darkvision": 60}
+    assert client.patch(tok, json={"vision": {"light": None}}, headers=dm).json()["vision"] == {"darkvision": 60}
+    mine = {t["id"]: t for t in view(client, dungeon, "player")["tokens"]}[dungeon["pc"]["id"]]
+    theirs = {t["id"]: t for t in view(client, dungeon, "player2")["tokens"]}[dungeon["pc"]["id"]]
+    assert mine["vision"] == {"darkvision": 60} and "vision" not in theirs and "senses" not in theirs
 
 
 # --- the leak property, against a brute-force line of sight --------------------------------------------
@@ -199,9 +277,10 @@ def clear(a, b, walls) -> bool:
     return not any(line.intersects(LineString(w)) for w in walls)
 
 
-@hsettings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(seed=st.integers(0, 10**6))
-def test_property_players_get_only_tokens_their_tokens_can_see(world, client, campaigns_root, seed):
+@hsettings(max_examples=16, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(seed=st.integers(0, 10**6), dark=st.booleans())
+def test_property_players_get_only_tokens_their_tokens_can_see(world, client, campaigns_root, seed, dark):
+    """Off the grid as well as on it, in the dark with a torch as well as in daylight (review V11)."""
     rng = random.Random(seed)
     t, cid = world["tokens"], world["cid"]
     base = f"/api/campaigns/{cid}"
@@ -212,42 +291,33 @@ def test_property_players_get_only_tokens_their_tokens_can_see(world, client, ca
                                          "y": min(8, max(0, y + rng.uniform(-5, 5)))}])
     m = campaigns_root / "vale" / "maps"
     m.mkdir(exist_ok=True)
-    name = f"r{seed}.dd2vtt"
+    name = f"r{seed}{int(dark)}.dd2vtt"
     (m / name).write_text(json.dumps(uvtt(cols=12, rows=8, ppg=20, line_of_sight=walls)))
     sid = client.post(f"{base}/scenes", json={"source": f"maps/{name}"}, headers=auth(t["dm"])).json()["id"]
     client.post(f"{base}/table/activate", json={"scene": sid}, headers=auth(t["dm"]))
-    client.patch(f"{base}/scenes/{sid}", json={"vision": "dynamic"}, headers=auth(t["dm"]))
+    client.patch(f"{base}/scenes/{sid}", json={"vision": "dynamic", "light": "dark" if dark else "bright"},
+                 headers=auth(t["dm"]))
     tb = {**world, "base": base, "sid": sid}
-    ch = create(client, t, cid)
-    pc = add(client, tb, kind="pc", character=ch["id"], x=rng.randint(0, 11), y=rng.randint(0, 7)).json()
-    gobs = [add(client, tb, kind="monster", monster="goblin", x=rng.randint(0, 11), y=rng.randint(0, 7)).json()
-            for _ in range(5)]
     segs = [((w[0]["x"], w[0]["y"]), (w[1]["x"], w[1]["y"])) for w in walls]
-    eye = (pc["x"] + 0.5, pc["y"] + 0.5)
+    spot = lambda: (round(rng.uniform(0, 11), 3), round(rng.uniform(0, 7), 3))
+    px, py = spot()
+    eye = (px + 0.5, py + 0.5)
+    if any(LineString(s).distance(LineString([eye, eye])) < 0.01 for s in segs):
+        return                                         # on a wall: covered by test_v1
+    ch = create(client, t, cid)
+    pc = add(client, tb, kind="pc", character=ch["id"], x=px, y=py).json()
+    if dark:
+        client.patch(f"{base}/tokens/{pc['id']}", json={"vision": {"light": "torch"}}, headers=auth(t["dm"]))
+    gobs = [add(client, tb, kind="monster", monster="goblin", x=x, y=y).json() for x, y in (spot() for _ in range(5))]
     got = ids(view(client, tb, "player")) - {pc["id"]}
+    reach = 8 if dark else 1e9                         # a torch's dim light: 40 ft
     for g in gobs:
-        c = (g["x"] + 0.5, g["y"] + 0.5)
-        if not clear(eye, c, segs):
-            assert g["id"] not in got, (seed, g)
-        elif all(LineString([eye, c]).distance(LineString(s)) > 0.01 for s in segs):
-            assert g["id"] in got, (seed, g)
+        centres = [(g["x"] + 0.5, g["y"] + 0.5)]
+        seen_any = any(clear(eye, c, segs) and math.dist(eye, c) <= reach for c in centres)
+        borderline = any(LineString([eye, c]).distance(LineString(s)) < 0.01 for c in centres for s in segs) or \
+            any(abs(math.dist(eye, c) - reach) < 0.01 for c in centres)
+        if borderline:
+            continue
+        assert (g["id"] in got) == seen_any, (seed, dark, g)
     for e in events(client, tb, "player"):
         assert e["type"] not in ("token.changed", "token.removed")
-
-
-def test_a_blinded_pc_sees_nothing_and_the_gm_hears_of_sheet_changes(dungeon, client):
-    gob = add(client, dungeon, kind="monster", monster="goblin", x=3, y=3).json()
-    settings_(client, dungeon, vision="dynamic")
-    assert gob["id"] in ids(view(client, dungeon, "player"))
-    cid = dungeon["cid"]
-    ch = client.get(f"/api/campaigns/{cid}/characters/{dungeon['pc']['character']}",
-                    headers=auth(dungeon["tokens"]["player"])).json()
-    n = len(events(client, dungeon, "player"))
-    r = client.put(f"/api/campaigns/{cid}/characters/{ch['id']}",
-                   json={"sheet": {**ch["sheet"], "conditions": ["blinded"]}, "version": ch["version"]},
-                   headers=auth(dungeon["tokens"]["player"]))
-    assert r.status_code == 200, r.text
-    assert gob["id"] not in ids(view(client, dungeon, "player"))
-    assert events(client, dungeon, "player")[n:][-1]["type"] == "table.changed"
-    gm = [e for e in events(client, dungeon, "dm") if e["type"] == "token.changed"]
-    assert gm[-1]["payload"]["token"]["conditions"] == ["blinded"]

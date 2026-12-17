@@ -1,6 +1,8 @@
 """T3.2: line of sight from a point, checked against a brute-force ray cast."""
 import random
 
+import pytest
+
 from hypothesis import given, settings, strategies as st
 from shapely.geometry import LineString, Point, box
 
@@ -48,9 +50,17 @@ def test_radius_limits_sight():
     assert abs(v.area - 3.14159 * 9) < 0.3
 
 
-def test_origin_on_a_wall_still_sees_its_side():
-    v = V.visibility((10, 5), [((10, 0), (10, 10))], BOUNDS)
-    assert not v.is_empty
+@pytest.mark.parametrize("x", [10, 10 - 1e-10, 10 + 1e-7, 10 - 5e-4])
+def test_standing_on_a_wall_sees_through_neither_side(x):
+    """Review V1: a hit closer than 1e-9 used to be ignored, so a token on a wall saw both rooms."""
+    v = V.visibility((x, 5), [((10, 0), (10, 10))], BOUNDS)
+    assert not v.contains(Point(5, 5)) and not v.contains(Point(15, 5))
+    assert v.contains(Point(10, 12))                # past the end of the wall, both sides agree
+
+
+def test_close_to_a_wall_but_off_it_sees_its_own_side():
+    v = V.visibility((10 - 0.01, 5), [((10, 0), (10, 10))], BOUNDS)
+    assert v.contains(Point(5, 5)) and not v.contains(Point(15, 5))
 
 
 def test_origin_outside_bounds_is_clamped():
@@ -64,6 +74,7 @@ def test_cache_returns_the_same_object():
     b = V.visibility((5, 5), segs, BOUNDS, key="r1")
     assert a is b
     assert V.visibility((5, 5), [], BOUNDS, key="r2") is not a
+    assert V.visibility((5, 5), segs, BOUNDS, key="r3") is not a          # a new rev is a new entry
 
 
 @settings(max_examples=60, deadline=None)

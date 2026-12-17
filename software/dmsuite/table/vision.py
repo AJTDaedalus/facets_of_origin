@@ -40,7 +40,38 @@ def _sweep(o, segs: np.ndarray, rays: np.ndarray) -> np.ndarray:
     return out
 
 
+ON_WALL = 1e-3                   # an origin this close to a wall is treated as standing on it (review V1)
+NUDGE = 2.5e-3
+
+
+def _near_wall(o, segments) -> bool:
+    p = Point(o)
+    return any(p.distance(LineString(s)) < ON_WALL for s in segments)
+
+
 def _compute(origin, segments, bounds, radius) -> BaseGeometry:
+    """A token standing on a wall sees only what it would see from every side of it: the views from points
+    just around it, intersected. Otherwise the sweep below would look straight through that wall."""
+    w, h = bounds
+    o = (min(max(origin[0], 0.0), w), min(max(origin[1], 0.0), h))
+    segs = list(segments)
+    if segs and _near_wall(o, segs):
+        views = []
+        for k in range(8):
+            a = k * math.pi / 4
+            q = (o[0] + NUDGE * math.cos(a), o[1] + NUDGE * math.sin(a))
+            if 0 <= q[0] <= w and 0 <= q[1] <= h and not _near_wall(q, segs):
+                views.append(_sweep_view(q, segs, bounds, radius))
+        if not views:
+            return Polygon()
+        g = views[0]
+        for v in views[1:]:
+            g = g.intersection(v)
+        return areal(g)
+    return _sweep_view(o, segs, bounds, radius)
+
+
+def _sweep_view(origin, segments, bounds, radius) -> BaseGeometry:
     w, h = bounds
     area = box(0, 0, w, h)
     o = np.array([min(max(origin[0], 0.0), w), min(max(origin[1], 0.0), h)], dtype=float)
@@ -91,7 +122,7 @@ def visibility(origin, segments, bounds, radius: float | None = None, key: str |
     to `radius` squares if given. With a `key` (the walls' rev), results are cached."""
     if key is None:
         return _compute(origin, segments, bounds, radius)
-    k = (key, round(origin[0], 4), round(origin[1], 4), tuple(bounds), radius)
+    k = (key, round(origin[0], 6), round(origin[1], 6), tuple(bounds), radius)
     hit = _CACHE.get(k)
     if hit is None:
         hit = _compute(origin, segments, bounds, radius)

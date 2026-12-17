@@ -46,3 +46,17 @@ def test_paths_stay_on_the_map():
 def test_large_tokens_use_their_centre():
     assert can_move([], (0, 0), (6, 6), 2, 10, 10)
     assert not can_move([((5, 0), (5, 10))], (2, 2), (6, 2), 2, 10, 10)
+
+
+def test_a_move_cant_end_on_a_wall():
+    """Review V1: a centre 1e-10 short of a wall used to pass, and then saw through it."""
+    assert not can_move(CORNER, (3, 2), (4.4999999999, 2), 1, 10, 10)
+    assert not can_move(CORNER, (3, 2), (4.5, 2), 1, 10, 10)
+    assert can_move(CORNER, (3, 2), (4.4, 2), 1, 10, 10)
+
+
+def test_a_token_on_a_wall_can_step_off_either_side():
+    """Review V8: every line from a centre on a wall touches it, so the token was stuck."""
+    assert can_move(CORNER, (4.5, 2), (3, 2), 1, 10, 10)
+    assert can_move(CORNER, (4.5, 2), (6, 2), 1, 10, 10)
+    assert not can_move(CORNER, (4.5, 2), (4.5, 3), 1, 10, 10)          # along the wall, ending on it
