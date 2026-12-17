@@ -1567,3 +1567,44 @@ and `docs/DESIGN_dm_suite.md`.
   the player sees that combat is running but no current turn (review N5). That tells them something is
   acting, which most tables say out loud anyway. Name-only entries (a lair action) are visible to everyone.
   A hidden ambusher needs a hidden token.
+
+## DM suite Phase 3 (2026-12-16)
+
+- **P3-D1. Each player sees what their own tokens see.** A player's view is the union of the vision of
+  the tokens they control (their PC and any token naming them as a controller), so a split party sees
+  different things. Any area the GM reveals by hand is added to it, which covers scrying, a map the
+  party was given, or a room lit from outside. A player with no token on the scene sees only what the GM
+  revealed. Dynamic vision is a per-scene switch, so outdoor and social scenes can stay on manual fog.
+  GMs can view the table as any player. Rejected: shared party vision, which most groups using a VTT
+  find spoils splitting up and scouting.
+- **P3-D2. Light decides what can be seen, not Perception.** A scene's ambient light is bright, dim or
+  dark, and each light has a bright and a dim radius that walls block. A creature sees anything in its
+  line of sight that is in bright or dim light, and darkness within its darkvision. A blinded creature
+  sees nothing. The difference between bright and dim is drawn on the map, but disadvantage on
+  Perception in dim light stays with the DM. Mapgen `.dd2vtt` lights give one range, read as the dim
+  radius, with bright light to half of it.
+- **P3-D3. Explored areas are stored per player and scene.** They're updated when something changes
+  vision (a token moves, a door opens or closes, a light changes, a wall is edited), on the same write
+  that changes it, so `GET /table` only reads. They're simplified to a small tolerance so they stay
+  under the manual fog's point limit, and a GM can clear them.
+- **P3-D4. Walls stop players' tokens.** A player's move is checked for a grid path that crosses no
+  wall, window or closed door, within the straight distance plus half again, so a move round a corner
+  in one drag still works. GMs move freely. Without this a player could drag a token through a wall
+  and see the other side.
+- **P3-D5. Map art is still sent whole** (P2-D4 stands). Walls, lights and the geometry behind fog
+  stay on the server, and players get only their vision and explored polygons and the doors inside
+  them. Cutting the image per player is left for Phase 5 if the owner wants it.
+- **P3-D6. The server judges attacks.** An attack card names a target token the roller can see, and
+  the server marks it hit or miss against the target's AC. Everyone sees the result, and GMs also see
+  the AC. Advantage, cover and other modifiers stay in the roller's hands, through the dice notation and
+  the modifier box.
+- **P3-D7. Who applies damage.** GMs apply damage to any token. A player applies damage only to their
+  own PC, which covers a trap or a fall the DM narrates. Resistances, immunities and vulnerabilities
+  come from the stat block for monsters and from new sheet fields for PCs, and the DM can override the
+  multiplier per application.
+- **P3-D8. Which tokens an area hits.** A token is in an area if the template covers the centre of any
+  square the token occupies and a straight line from the template's origin to that point crosses no
+  wall. This matches the fog rule from Phase 2 and the DMG's grid guidance closely enough for play.
+- **P3-D9. Saves are rolled where the numbers live.** Monsters' saves roll on the server from the stat
+  block, with the bonus and roll shown to GMs. Players roll their own PCs' saves from a prompt, and the
+  GM can roll for a player who isn't there. Players see each visible token's success or failure.
