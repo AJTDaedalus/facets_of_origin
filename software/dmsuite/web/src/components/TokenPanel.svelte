@@ -8,7 +8,7 @@
                       "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
   let { campaign, token, isGm, me, changed, roll, targets }:
     { campaign: number; token: any; isGm: boolean; me: number; changed: () => void; roll: Roller;
-      targets: string[] } = $props();
+      targets: { id: number; name: string }[] } = $props();
   let amount = $state(0);
   let error = $state("");
   const mine = $derived(token.controllers?.includes(me));
@@ -36,7 +36,9 @@
       .catch(() => {});
     return () => { live = false; };
   });
-  $effect(() => { if (target && !targets.includes(target)) target = ""; });
+  // the target is a token id, judged by the server against its AC (T3.10)
+  $effect(() => { if (target && !targets.some((t) => String(t.id) === target)) target = ""; });
+  const aim = () => (target ? Number(target) : undefined);
 
   // Vision (T3.9): darkvision in feet (blank keeps the stat block's or race's) and a carried light
   const LIGHTS = ["torch", "lantern", "light", "candle"];
@@ -105,12 +107,13 @@
     <div class="stack qa" data-testid="quick-attacks">
       <label class="row small-text">target
         <select bind:value={target} data-testid="qa-target"><option value="">none</option>
-          {#each targets as t}<option value={t}>{t}</option>{/each}</select></label>
+          {#each targets as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
       {#each attacks as a}
         <div class="row"><span class="grow">{a.name}</span>
-          <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", target || undefined)}
+          <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", aim())}
                   data-testid={`qa-atk-${a.slug}`}>{signed(a.to_hit)}</button>
-          <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", target || undefined)}
+          <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", aim(),
+                                                   { ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) })}
                   data-testid={`qa-dmg-${a.slug}`}>{a.damage}</button></div>
       {/each}
     </div>

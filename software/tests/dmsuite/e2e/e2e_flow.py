@@ -415,14 +415,22 @@ def attack(pg, dm, who, target):
     pg.get_by_test_id("qa-target").select_option(target)
     pg.get_by_test_id("qa-atk-longsword").click()
     expect(pg.get_by_test_id("roll-card").last).to_contain_text(f"{who}: Longsword attack vs {target}")
+    # the server judges it against the goblin's AC (T3.10): players see hit or miss, the DM also the AC
+    expect(pg.get_by_test_id("roll-card").last.get_by_test_id("card-verdict")).to_have_text(re.compile(r"^(hit|miss)$"))
+    expect(pg.get_by_test_id("roll-card").last.get_by_test_id("card-ac")).to_have_count(0)
+    expect(dm.get_by_test_id("roll-card").filter(has_text=f"{who}: Longsword attack").last
+           .get_by_test_id("card-ac")).to_have_text("AC 15")
     pg.get_by_test_id("qa-dmg-longsword").click()
     card = pg.get_by_test_id("roll-card").last
     expect(card).to_contain_text(f"{who}: Longsword damage vs {target}")
     dmg = int(card.locator("strong").inner_text())
-    expect(dm.get_by_test_id("roll-card").last).to_contain_text(f"damage vs {target}")
-    token(dm, target).click()
-    dm.get_by_test_id("tp-amount").fill(str(dmg))
-    dm.get_by_test_id("tp-damage").click()
+    expect(card).to_contain_text("slashing")
+    expect(card.get_by_test_id("card-apply")).to_have_count(0)        # a player can't apply it to a goblin
+    # the DM applies the card from the log (T3.11); a goblin has no defence against slashing
+    dcard = dm.get_by_test_id("roll-card").filter(has_text=f"{who}: Longsword damage vs {target}").last
+    dcard.get_by_test_id("card-apply").click()
+    expect(dcard.get_by_test_id("card-applied")).to_have_text(f"applied {dmg}")
+    token(dm, target).click()                                         # the DM's panel shows its HP
     return dmg
 
 
@@ -661,5 +669,49 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         expect(dm.get_by_test_id("token")).to_have_count(2)
         dm.get_by_test_id("view-as").select_option("")
         expect(dm.get_by_test_id("token")).to_have_count(3)
+
+        # T3.12: Aria drops a 10 ft sphere on Goblin 2 by her torchlight; both tables see whom it catches
+        p1.get_by_test_id("tool-template").click()
+        p1.get_by_test_id("tpl-shape").select_option("sphere")
+        p1.get_by_test_id("tpl-size").fill("10")
+        click_square(p1, 1, 7)
+        for pg in (p1, dm):
+            expect(pg.get_by_test_id("template")).to_have_count(1)
+            expect(pg.get_by_test_id("tpl-row")).to_contain_text("10 ft sphere: Goblin 2")
+            expect(pg.get_by_test_id("caught")).to_have_count(1)
+
+        # T3.13: a DEX save for what the sphere caught; the goblin rolls on the server, the DM applies
+        # 8 fire, and Aria sees the outcome but not the goblin's numbers
+        dm.get_by_test_id("save-new").click()
+        dm.get_by_test_id("save-ability").select_option("dex")
+        dm.get_by_test_id("save-dc").fill("12")
+        dm.get_by_test_id("save-label").fill("Fire burst")
+        dm.get_by_test_id("save-from").select_option(index=1)
+        dm.get_by_test_id("save-damage").fill("8")
+        dm.get_by_test_id("save-ask").click()
+        gob2 = dm.locator("[data-testid=save-entry][data-name='Goblin 2']")
+        expect(gob2.get_by_test_id("save-result")).to_have_text(re.compile("^(saved|failed)$"))
+        result = gob2.get_by_test_id("save-result").inner_text()
+        seen = p1.locator("[data-testid=save-entry][data-name='Goblin 2']")
+        expect(seen.get_by_test_id("save-result")).to_have_text(result)
+        expect(gob2.locator(".muted")).to_have_count(1)                  # the DM sees the goblin's total
+        expect(seen.locator(".muted")).to_have_count(0)                  # Aria doesn't
+        dm.get_by_test_id("save-apply").click()
+        expect(gob2.get_by_test_id("save-applied")).to_have_text("−4" if result == "saved" else "−8")
+        dm.get_by_test_id("save-dismiss").click()
+        expect(p1.get_by_test_id("save-card")).to_have_count(0)
+
+        # a WIS save for Aria alone: she rolls it from her prompt and the DM sees the result
+        dm.get_by_test_id("save-new").click()
+        dm.get_by_test_id("save-ability").select_option("wis")
+        dm.get_by_test_id("save-dc").fill("5")
+        dm.locator("label", has_text="Aria").get_by_test_id("save-pick").check()
+        dm.get_by_test_id("save-ask").click()
+        expect(dm.locator("[data-testid=save-entry][data-name='Aria']")).to_contain_text("Roll")
+        p1.get_by_test_id("save-roll").click()
+        expect(dm.locator("[data-testid=save-entry][data-name='Aria'] [data-testid=save-result]")).to_have_text(
+            re.compile("^(saved|failed)$"))
+        p1.get_by_test_id("tpl-remove").first.click()
+        expect(dm.get_by_test_id("template")).to_have_count(0)
         assert errors == []
         browser.close()

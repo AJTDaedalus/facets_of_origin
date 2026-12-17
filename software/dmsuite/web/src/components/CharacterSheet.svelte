@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { signed, type CardKind, type Roller } from "../lib/fmt";
+  import { DAMAGE_TYPES, signed, type CardKind, type Roller } from "../lib/fmt";
 
   let { campaign, id, roll, onChanged }: { campaign: number; id: number; roll: Roller; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
@@ -16,6 +16,13 @@
   }
   // Switching characters clears the sheet first, so no edit can be made against the old one (review H10).
   $effect(() => { const forId = id; c = null; preview = null; load(forId); });
+
+  const DEFENCES = ["resistances", "immunities", "vulnerabilities"] as const;
+  const defence = (sh: any, t: string) => DEFENCES.find((k) => (sh[k] ?? []).includes(t)) ?? "";
+  function setDefence(sh: any, t: string, to: string) {
+    for (const k of DEFENCES) sh[k] = (sh[k] ?? []).filter((x: string) => x !== t);
+    if (to) sh[to] = [...sh[to], t];
+  }
 
   // Edits run one after another, each on the sheet the last one returned (review H11).
   let queue: Promise<void> = Promise.resolve();
@@ -39,6 +46,7 @@
   const d = $derived(c?.derived);
   const s = $derived(c?.sheet);
   const r = (expr: string, label: string, kind?: CardKind) => roll(expr, `${s.name}: ${label}`, kind);
+  const typed = (a: any) => ({ ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) });
   const skillName = (k: string) => k.replace(/-/g, " ");
 
   // Level-up: preview from the server, then apply with the sheet's version.
@@ -118,7 +126,7 @@
           <div class="line">
             <span>{a.name}</span>
             <button class="small" onclick={() => r(`d20${signed(a.to_hit)}`, `${a.name} attack`, "attack")} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
-            <button class="small ghost" onclick={() => r(a.damage, `${a.name} damage`, "damage")} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
+            <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
           </div>
         {/each}
         {#if Object.keys(d.spellcasting).length}
@@ -160,6 +168,19 @@
         {/each}
         <label>exhaustion <input type="number" min="0" max="6" value={s.exhaustion}
           onchange={(e) => save((sh) => (sh.exhaustion = Number((e.target as HTMLInputElement).value)))} /></label>
+      </div>
+    </section>
+
+    <section>
+      <h4>Damage defences</h4>
+      <!-- by type (T3.11): applied damage is halved, ignored or doubled to match -->
+      <div class="conds" data-testid="sheet-defences">
+        {#each DAMAGE_TYPES as t}
+          <label>{t} <select value={defence(s, t)} data-testid={`def-${t}`}
+            onchange={(e) => save((sh) => setDefence(sh, t, (e.target as HTMLSelectElement).value))}>
+            <option value="">normal</option><option value="resistances">resistant</option>
+            <option value="immunities">immune</option><option value="vulnerabilities">vulnerable</option></select></label>
+        {/each}
       </div>
     </section>
 

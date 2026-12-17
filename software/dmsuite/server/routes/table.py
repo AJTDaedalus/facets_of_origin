@@ -8,7 +8,7 @@ import json
 import math
 import secrets
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 
@@ -19,18 +19,22 @@ from sqlalchemy import select
 
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
+from dmsuite.rules5e import damage as DMG
+from dmsuite.rules5e import saves as SV
 from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
-from dmsuite.storage.models import Asset, Campaign, Character, Explored, Membership, Scene, TableState, Token, User
+from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
+                                    User)
 from dmsuite.rules5e.dice import roll as roll_dice
 from dmsuite.table import fog as F
 from dmsuite.table import light as L
 from dmsuite.table import view as PV
+from dmsuite.table import templates as TP
 from dmsuite.table import walls as W
 from dmsuite.table.movement import can_move
 from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
-from dmsuite.table.events import append, as_dict
+from dmsuite.table.events import Viewer, append, as_dict, can_see
 from dmsuite.table.scenes import (MAX_IMAGE_BYTES, MAX_UVTT_BYTES, AssetStore, SceneFileError, clean_image,
                                   map_library, read_dd2vtt, read_image_scene, resolve_source, scene_name)
 
@@ -149,7 +153,59 @@ class FogEdit(BaseModel):
 
 
 class Damage(BaseModel):
-    amount: int = Field(ge=-10000, le=10000)
+    """An amount (negative heals), or `card`: the seq of a damage card to apply to its target (T3.11)."""
+    model_config = {"extra": "forbid"}
+    amount: int | None = Field(None, ge=-10000, le=10000)
+    type: str | None = None
+    magical: bool = False
+    multiplier: float | None = None           # the GM's call: 0, 0.5, 1 or 2
+    card: int | None = Field(None, ge=1, le=2**62)
+
+
+class NewTemplate(BaseModel):
+    """An area template (T3.12); see dmsuite.table.templates."""
+    model_config = {"extra": "forbid"}
+    shape: str
+    origin: list[float] = Field(min_length=2, max_length=2)
+    size: float
+    angle: float = 0
+    width: float = 5
+    color: str = "#e0583a"
+
+
+class TemplateEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    origin: list[float] | None = Field(None, min_length=2, max_length=2)
+    size: float | None = None
+    angle: float | None = None
+    width: float | None = None
+    color: str | None = None
+
+
+class SaveDamage(BaseModel):
+    model_config = {"extra": "forbid"}
+    amount: int = Field(ge=0, le=10000)
+    type: str | None = None
+    magical: bool = False
+
+
+class SaveAsk(BaseModel):
+    """A group save (T3.13): the tokens by id, or the ones a template catches."""
+    model_config = {"extra": "forbid"}
+    ability: str
+    dc: int = Field(ge=1, le=40)
+    label: str = Field("", max_length=80)
+    tokens: list[Annotated[int, Field(ge=1, le=2**31 - 1)]] | None = Field(None, max_length=50)   # MAX_SAVE_TOKENS
+    template: str | None = Field(None, max_length=16)
+    scene: int | None = Field(None, ge=1, le=2**31 - 1)
+    half: bool = True
+    damage: SaveDamage | None = None
+
+
+class SaveRoll(BaseModel):
+    model_config = {"extra": "forbid"}
+    token: int = Field(ge=1, le=2**31 - 1)
+    mode: str = "normal"
 
 
 class NewDrawing(BaseModel):
@@ -183,6 +239,10 @@ class InitNext(BaseModel):
 
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
+MAX_TEMPLATES = 100
+MAX_SAVE_TOKENS = 50
+KEEP_SAVES = 20
+MAX_TEMPLATES_EACH = 10
 MAX_COMBATANTS = 60
 MAX_SEGMENTS = 5000
 MAX_LIGHTS = 200
@@ -553,6 +613,61 @@ def build(app) -> APIRouter:
         await emit(cid, evs)
         return out
 
+    def defences(s, tok: Token, looks) -> tuple[DMG.Defences, list[str]]:
+        """A token's damage defences (T3.11): a PC's from the sheet, a monster's from its stat block."""
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                sh = Sheet.model_validate(ch.sheet)
+                return DMG.of_types(sh.resistances, sh.immunities, sh.vulnerabilities), []
+            except Exception:
+                return DMG.Defences(), []
+        if tok.kind == "monster":
+            return DMG.of_monster(monster_data(tok.campaign_id, tok.monster, looks))
+        return DMG.Defences(), []
+
+    def hurt(s, cid: int, actor: int, tok: Token, before: dict, amount: int, kind: str | None, magical: bool,
+             multiplier: float | None, looks) -> tuple[dict, int, float, list[str], list]:
+        """Inside a write: damage (or, negative, heal) a token with HP, after its defences. Temporary HP go
+        first and healing stops at the maximum; a PC's HP live on its sheet. Returns the token after, the
+        amount and multiplier used, the GM's notes, and the events."""
+        notes: list[str] = []
+        mult: float = 1
+        if amount > 0:
+            d, notes = defences(s, tok, looks)
+            amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
+        hp, temp = before["hp"], before["temp_hp"] or 0
+        if amount >= 0:
+            soak = min(temp, amount)
+            hp, temp = max(0, hp - (amount - soak)), temp - soak
+        else:
+            top = before["hp_max"] if before["hp_max"] is not None else hp - amount
+            hp = min(top, hp - amount)
+        snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            sheet = Sheet.model_validate(ch.sheet)
+            ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp)}).model_dump()
+            ch.version += 1
+        else:
+            tok.hp, tok.temp_hp = hp, temp
+        s.flush()
+        after = full_token(s, tok, looks)
+        return after, amount, mult, notes, token_events(s, cid, actor, tok.id, tok.scene_id, before, after, snap)
+
+    def templates_for(sc: Scene, tokens: list[dict], uid: int | None, view: "PV.View | None") -> list[dict]:
+        """A scene's templates with their outlines and the tokens they catch (T3.12, P3-D8). `tokens` are the
+        ones the viewer gets, so a player's hits name only tokens they see. A player (`uid`) is shown their
+        own templates and those reaching ground they know of."""
+        block = W.blocking(W.normalize(sc.walls), "move")
+        out = []
+        for t in sc.templates or []:
+            if uid is not None and t.get("by") != uid and view is not None and view.geom is not None \
+                    and not TP.polygon(t).intersects(view.geom):
+                continue
+            out.append({**t, "outline": TP.outline(t), "hits": TP.caught(t, tokens, block)})
+        return out
+
     def token_of(s, cid: int, tid: int) -> Token:
         tok = s.get(Token, tid)
         if tok is None or tok.campaign_id != cid:
@@ -565,6 +680,46 @@ def build(app) -> APIRouter:
         if shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id or \
                 seen(full, uid, Views(s, Looks(tok.campaign_id))) is None:
             raise HTTPException(404, "no such token")
+
+    def target_of(s, cid: int, uid: int, gm: bool, tid: int) -> dict | None:
+        """A roll card's target token, if the roller may see it (T3.10): its id, name and AC."""
+        tok = s.get(Token, tid)
+        if tok is None or tok.campaign_id != cid:
+            return None
+        looks = Looks(cid)
+        full = full_token(s, tok, looks)
+        if not gm:
+            try:
+                visible_here(s, tok, full, uid)
+            except HTTPException:
+                return None
+        ac = full.get("ac")
+        return {"id": tok.id, "name": full["name"], "ac": ac if isinstance(ac, int) and not isinstance(ac, bool) else None}
+
+    def target_seers(s, cid: int, tid: int) -> tuple[list[int], set[int]]:
+        """The campaign's players and spectators, and those of them who can see token `tid`. One set of views
+        serves them all (review C3)."""
+        everyone = player_ids(s, cid)
+        tok = s.get(Token, tid)
+        if tok is None or tok.campaign_id != cid:
+            return everyone, set()
+        looks = Looks(cid)
+        views = Views(s, looks)
+        full = full_token(s, tok, looks, views)
+        return everyone, {u for u in everyone if shown_scene_id(s, cid, u) == tok.scene_id
+                          and project_token(full, False, u, views.get(tok.scene_id, u)) is not None}
+
+    def seen_tokens(s, cid: int, uid: int, views: "Views | None" = None) -> dict[int, dict]:
+        """The tokens player `uid` sees now, as they get them, by id: all on their scene, worked out once."""
+        sid = shown_scene_id(s, cid, uid)
+        if sid is None:
+            return {}
+        views = views or Views(s, Looks(cid))
+        view = views.get(sid, uid)
+        return {p["id"]: p for t in views.tokens(sid) for p in [project_token(t, False, uid, view)] if p}
+
+    app.state.target_of = target_of
+    app.state.target_seers = target_seers
 
     # --- assets -----------------------------------------------------------------------------------------
     @r.get("/assets/{h}")
@@ -807,6 +962,7 @@ def build(app) -> APIRouter:
                 if as_ is not None:
                     out["as"] = as_
             tokens, drawings = [], []
+            known_view = None
             views = Views(s, looks)
             out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, uid, cid, views)
             if sc is not None:
@@ -833,6 +989,11 @@ def build(app) -> APIRouter:
                     # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
                                 for lit in [[pt for pt in d.get("points", []) if known_view.point(pt[0], pt[1])]] if lit]
+            mine = None if gm else {t["id"]: t for t in tokens}
+            out["saves"] = [v for sv in ((st.saves if st else None) or [])
+                            for v in [save_view(s, cid, sv, None if gm else uid, mine)] if v is not None]
+            out["templates"] = templates_for(sc, tokens, None if gm else uid, known_view if not gm else None) \
+                if sc is not None else []
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
 
     # --- tokens ---------------------------------------------------------------------------------------
@@ -964,17 +1125,38 @@ def build(app) -> APIRouter:
     @r.post("/tokens/{tid}/damage")
     async def damage(cid: int, tid: int, body: Damage, user: User = Depends(current_user)):
         """Positive amounts are damage (temporary HP first), negative ones healing (up to the maximum). On a PC
-        token the change is made on the character's sheet."""
+        token the change is made on the character's sheet. Typed damage meets the token's resistances,
+        immunities and vulnerabilities, from its stat block or sheet; a GM may set the multiplier instead
+        (T3.11, P3-D7). With `card`, the amount, type and magic come from that damage card, which must name
+        this token and is applied once."""
         m = require_role(app, user, cid, ("dm", "codm", "player"))
         gm = m.role in GM
         looks = Looks(cid)
+        if body.multiplier is not None and not gm:
+            raise HTTPException(403, "only GMs set the multiplier")
+        if (body.card is None) == (body.amount is None):
+            raise HTTPException(422, "send an amount or a damage card")
+        if body.type is not None and body.type not in DMG.TYPES:
+            raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
+        if body.multiplier is not None and body.multiplier not in DMG.MULTIPLIERS:
+            raise HTTPException(422, "the multiplier is 0, 0.5, 1 or 2")
 
-        def apply(hp: int, temp: int, hp_max: int | None) -> tuple[int, int]:
-            if body.amount >= 0:
-                soak = min(temp, body.amount)
-                return max(0, hp - (body.amount - soak)), temp - soak
-            top = hp_max if hp_max is not None else hp - body.amount
-            return min(top, hp - body.amount), temp
+        def from_card(s) -> tuple[int, str | None, bool]:
+            ev = s.scalar(select(Event).where(Event.campaign_id == cid, Event.seq == body.card))
+            if ev is None or ev.type != "roll" or not can_see(ev.audience, Viewer(user.id, m.role)):
+                raise HTTPException(404, "no such card")
+            card = (ev.payload or {}).get("card") or {}
+            if card.get("kind") != "damage":
+                raise HTTPException(422, "that isn't a damage card")
+            if card.get("target_id") != tid:
+                raise HTTPException(422, "that card is aimed at another token")
+            # every audience's copy of one roll shares the card's id, so it's applied once in all (review C1)
+            key = card.get("id") or str(body.card)
+            done = s.scalar(select(Event.seq).where(Event.campaign_id == cid, Event.type == "damage.applied",
+                                                    Event.payload["card_id"].as_string() == key))
+            if done is not None:
+                raise HTTPException(409, "that card has been applied")
+            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical")), key
 
         def save(s):
             tok = token_of(s, cid, tid)
@@ -985,19 +1167,18 @@ def build(app) -> APIRouter:
                     raise HTTPException(403, "players can only change their own character's HP")
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
-            hp, temp = apply(before["hp"], before["temp_hp"] or 0, before["hp_max"])
-            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
-            if tok.kind == "pc" and tok.character_id is not None:
-                ch = s.get(Character, tok.character_id)
-                sheet = Sheet.model_validate(ch.sheet)
-                ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp)}).model_dump()
-                ch.version += 1
-            else:
-                tok.hp, tok.temp_hp = hp, temp
-            s.flush()
-            after = full_token(s, tok, looks)
-            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
-            return (after if gm else seen(after, user.id, Views(s, looks))), evs
+            amount, kind, magical, key = from_card(s) if body.card is not None else \
+                (body.amount, body.type, body.magical, None)
+            after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier, looks)
+            applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
+            if body.card is not None:
+                # GMs get the amount; everyone else only that the card is spent, so every log drops its
+                # Apply button and nothing about the target's defences leaks
+                evs.append(as_dict(append(s, cid, user.id, "damage.applied",
+                                          {"card": body.card, "card_id": key, "token": tok.id, "amount": amount,
+                                           "multiplier": mult}, "gm")))
+                evs.append(as_dict(append(s, cid, user.id, "damage.applied", {"card_id": key}, "players")))
+            return {**(after if gm else seen(after, user.id, Views(s, looks))), "applied": applied}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1396,6 +1577,275 @@ def build(app) -> APIRouter:
             sc.drawings = []
             return [as_dict(append(s, cid, user.id, "drawings.cleared", {"scene": sid}, "gm")),
                     table_notice(s, cid, user.id)]
+        await emit(cid, await db.write(save))
+        return {"ok": True}
+
+    # --- templates (T3.12) ----------------------------------------------------------------------------
+    def viewer_templates(s, cid: int, sc: Scene, uid: int, gm: bool) -> list[dict]:
+        looks = Looks(cid)
+        views = Views(s, looks)
+        if gm:
+            toks = [full_token(s, tok, looks, views) for tok in
+                    s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
+            return templates_for(sc, toks, None, None)
+        view = views.get(sc.id, uid)
+        toks = [p for t in views.tokens(sc.id) for p in [project_token(t, False, uid, view)] if p]
+        known_view = PV.View(known(s, sc, uid, view)[0]) if sc.vision == "dynamic" else view
+        return templates_for(sc, toks, uid, known_view)
+
+    def template_events(s, cid: int, actor: int, sid: int, t: dict | None, tid: str) -> list:
+        ev = ("template.changed", {"scene": sid, "template": t}) if t else ("template.removed", {"scene": sid, "id": tid})
+        return [as_dict(append(s, cid, actor, ev[0], ev[1], "gm")), table_notice(s, cid, actor)]
+
+    def checked_template(sc: Scene, t: dict) -> dict:
+        try:
+            out = TP.clean(t, sc.cols, sc.rows)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        if not COLOR.match(t.get("color") or ""):
+            raise HTTPException(422, "colours are #rrggbb")
+        return {**out, "color": t["color"]}
+
+    @r.post("/scenes/{sid}/templates")
+    async def place_template(cid: int, sid: int, body: NewTemplate, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc = scene_of(s, cid, sid)
+            if not gm and shown_scene_id(s, cid, user.id) != sid:
+                raise HTTPException(404, "no such scene")
+            t = checked_template(sc, body.model_dump())
+            have = list(sc.templates or [])
+            if len(have) >= MAX_TEMPLATES:
+                raise HTTPException(422, f"a scene holds at most {MAX_TEMPLATES} templates; clear some first")
+            if not gm and sum(1 for x in have if x.get("by") == user.id) >= MAX_TEMPLATES_EACH:
+                raise HTTPException(422, f"you have {MAX_TEMPLATES_EACH} templates here; remove some first")
+            t = {"id": secrets.token_hex(4), "by": user.id, **t}
+            sc.templates = [*have, t]
+            s.flush()
+            mine = next(x for x in viewer_templates(s, cid, sc, user.id, gm) if x["id"] == t["id"])
+            return mine, template_events(s, cid, user.id, sid, t, t["id"])
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    def own_template(s, cid: int, sid: int, tid: str, uid: int, gm: bool) -> tuple[Scene, dict]:
+        sc = scene_of(s, cid, sid)
+        t = next((x for x in (sc.templates or []) if x.get("id") == tid), None)
+        # another player's template answers like a missing one, so ids don't tell (review C16)
+        if t is None or (not gm and (shown_scene_id(s, cid, uid) != sid or t.get("by") != uid)):
+            raise HTTPException(404, "no such template")
+        return sc, t
+
+    @r.patch("/scenes/{sid}/templates/{tid}")
+    async def move_template(cid: int, sid: int, tid: str, body: TemplateEdit, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc, t = own_template(s, cid, sid, tid, user.id, gm)
+            new = {**t, **body.model_dump(exclude_none=True)}
+            new = {"id": t["id"], "by": t["by"], **checked_template(sc, new)}
+            sc.templates = [new if x.get("id") == tid else x for x in sc.templates]
+            s.flush()
+            mine = next(x for x in viewer_templates(s, cid, sc, user.id, gm) if x["id"] == tid)
+            return mine, template_events(s, cid, user.id, sid, new, tid)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/scenes/{sid}/templates/{tid}")
+    async def remove_template(cid: int, sid: int, tid: str, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc, _ = own_template(s, cid, sid, tid, user.id, gm)
+            sc.templates = [x for x in sc.templates if x.get("id") != tid]
+            return template_events(s, cid, user.id, sid, None, tid)
+        await emit(cid, await db.write(save))
+        return {"ok": True}
+
+    # --- group saves (T3.13, P3-D9) ---------------------------------------------------------------------
+    def save_bonus(s, tok: Token, ability: str, looks) -> int:
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                return derive(Sheet.model_validate(ch.sheet), looks.get())["saves"][ability]
+            except Exception:
+                return 0
+        if tok.kind == "monster":
+            return SV.monster_bonus(monster_data(tok.campaign_id, tok.monster, looks), ability)
+        return 0
+
+    def roll_save(e: dict, dc: int, mode: str = "normal") -> None:
+        r = roll_dice(SV.expr(e["bonus"], mode))
+        e["roll"] = {"total": r.total, "expr": r.expr, "text": r.text[:200]}
+        e["success"] = r.total >= dc
+
+    def pc_controllers(s, tok: Token) -> set[int]:
+        ctrl = set(tok.controllers or [])
+        if tok.character_id is not None and (ch := s.get(Character, tok.character_id)) is not None:
+            ctrl.add(ch.owner_id)
+        return ctrl
+
+    def save_view(s, cid: int, sv: dict, uid: int | None, seen_now: dict | None = None) -> dict | None:
+        """A save as GMs see it, or as player `uid` does: the tokens they can see, with each one's success
+        or failure, and the numbers only for PCs (P3-D9). None when they see none of its tokens, so a save
+        on hidden things doesn't show its label, DC or damage (review C4)."""
+        if uid is None:
+            return sv
+        seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
+        out = {k: v for k, v in sv.items() if k != "entries"}
+        out["entries"] = []
+        for e in sv["entries"]:
+            t = seen_now.get(e["token"])
+            if t is None:
+                continue
+            pe = {"token": e["token"], "name": t["name"], "kind": e["kind"], "success": e["success"]}
+            if e["kind"] == "pc":
+                tok = s.get(Token, e["token"])
+                pe.update(roll=e["roll"], applied=e["applied"],
+                          can_roll=e["roll"] is None and uid in pc_controllers(s, tok))
+            out["entries"].append(pe)
+        return out if out["entries"] else None
+
+    def save_events(s, cid: int, actor: int, sv: dict, removed: bool = False) -> list:
+        ev = ("save.removed", {"id": sv["id"]}) if removed else ("save.changed", {"save": sv})
+        return [as_dict(append(s, cid, actor, ev[0], ev[1], "gm")), table_notice(s, cid, actor)]
+
+    def find_save(st, sid: str) -> dict:
+        sv = next((x for x in ((st.saves if st else None) or []) if x.get("id") == sid), None)
+        if sv is None:
+            raise HTTPException(404, "no such save")
+        return sv
+
+    def store_save(st, sv: dict) -> list[dict]:
+        """Store a save; returns the oldest ones dropped to stay within KEEP_SAVES (review C12)."""
+        have = list(st.saves or [])
+        if any(x.get("id") == sv["id"] for x in have):
+            st.saves = [sv if x.get("id") == sv["id"] else x for x in have]
+            return []
+        allx = [*have, sv]
+        st.saves = allx[-KEEP_SAVES:]
+        return allx[:-KEEP_SAVES]
+
+    @r.post("/saves")
+    async def ask_save(cid: int, body: SaveAsk, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        if body.ability not in SV.ABILITIES:
+            raise HTTPException(422, f"an ability is one of {', '.join(SV.ABILITIES)}")
+        if body.damage and body.damage.type is not None and body.damage.type not in DMG.TYPES:
+            raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
+        if (body.tokens is None) == (body.template is None) or (body.tokens is not None and not body.tokens):
+            raise HTTPException(422, "pick the tokens, or a template")
+        looks = Looks(cid)
+
+        def save(s):
+            if body.template is not None:
+                sc = scene_of(s, cid, body.scene) if body.scene is not None else None
+                t = next((x for x in ((sc.templates if sc else None) or []) if x.get("id") == body.template), None)
+                if t is None:
+                    raise HTTPException(404, "no such template")
+                toks = [full_token(s, k, looks) for k in
+                        s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
+                ids = TP.caught(t, toks, W.blocking(W.normalize(sc.walls), "move"))
+                if not ids:
+                    raise HTTPException(422, "the template catches no one")
+                if len(ids) > MAX_SAVE_TOKENS:
+                    raise HTTPException(422, f"the template catches {len(ids)}; a save takes at most {MAX_SAVE_TOKENS}")
+            else:
+                ids = list(dict.fromkeys(body.tokens))
+            entries = []
+            for tid in ids:
+                tok = token_of(s, cid, tid)
+                full = full_token(s, tok, looks)
+                e = {"token": tid, "name": full["name"], "kind": tok.kind,
+                     "bonus": save_bonus(s, tok, body.ability, looks), "roll": None, "success": None, "applied": None}
+                if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
+                    roll_save(e, body.dc)
+                entries.append(e)
+            sv = {"id": secrets.token_hex(4), "by": user.id, "ability": body.ability, "dc": body.dc,
+                  "label": body.label, "half": body.half, "damage": body.damage.model_dump() if body.damage else None,
+                  "entries": entries}
+            dropped = store_save(state(s, cid), sv)
+            gone = [ev for old in dropped for ev in save_events(s, cid, user.id, old, removed=True)]
+            return sv, gone + save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/saves/{sid}/roll")
+    async def roll_saving_throw(cid: int, sid: str, body: SaveRoll, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        if body.mode not in SV.MODES:
+            raise HTTPException(422, f"a roll is one of {', '.join(SV.MODES)}")
+
+        def save(s):
+            st = state(s, cid)
+            sv = json.loads(json.dumps(find_save(st, sid)))
+            if not gm:                  # before saying anything about the entry, hidden or not (review C2)
+                tok = s.get(Token, body.token)
+                if tok is None or tok.campaign_id != cid or tok.kind != "pc" or \
+                        user.id not in pc_controllers(s, tok) or body.token not in seen_tokens(s, cid, user.id):
+                    raise HTTPException(403, "players roll only their own characters' saves")
+            e = next((x for x in sv["entries"] if x["token"] == body.token), None)
+            if e is None:
+                raise HTTPException(404, "that token isn't in this save")
+            if e["roll"] is not None:
+                raise HTTPException(409, "that save has been rolled")
+            roll_save(e, sv["dc"], body.mode)
+            store_save(st, sv)
+            return save_view(s, cid, sv, None if gm else user.id), save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/saves/{sid}/apply")
+    async def apply_save(cid: int, sid: str, user: User = Depends(current_user)):
+        """Damage for every rolled entry not yet applied: in full on a failure, halved (or none) on a
+        success, then through each token's defences."""
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+
+        def save(s):
+            st = state(s, cid)
+            sv = json.loads(json.dumps(find_save(st, sid)))
+            dmg = sv.get("damage")
+            if not dmg:
+                raise HTTPException(422, "this save has no damage")
+            todo = [e for e in sv["entries"] if e["roll"] is not None and e["applied"] is None]
+            if not todo:
+                raise HTTPException(409, "nothing to apply: every rolled save has had its damage")
+            evs = []
+            for e in todo:
+                tok = s.get(Token, e["token"])
+                before = full_token(s, tok, looks) if tok is not None and tok.campaign_id == cid else None
+                if before is None or before["hp"] is None:
+                    e["applied"] = 0
+                    continue
+                amount = SV.damage_taken(dmg["amount"], e["success"], sv["half"])
+                _, used, _, _, more = hurt(s, cid, user.id, tok, before, amount, dmg.get("type"),
+                                          bool(dmg.get("magical")), None, looks)
+                e["applied"] = used
+                evs += more
+            store_save(st, sv)
+            return sv, evs + save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/saves/{sid}")
+    async def dismiss_save(cid: int, sid: str, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+
+        def save(s):
+            st = state(s, cid)
+            sv = find_save(st, sid)
+            st.saves = [x for x in st.saves if x.get("id") != sid]
+            return save_events(s, cid, user.id, sv, removed=True)
         await emit(cid, await db.write(save))
         return {"ok": True}
 

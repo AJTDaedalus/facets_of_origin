@@ -9,7 +9,10 @@ Commands carry an optional client id `cid` (a short string), answered with {"typ
 or {"type": "error", "cid", "message"}:
   {"type": "chat", "text", "to": "all" | "gm"}
   {"type": "roll", "expr", "label"?, "secret"?, "card"?}   card: {"kind", "target"?}; attack cards get
-                                                             "nat", "crit" and "fumble" from the first d20
+                                                             "nat", "crit" and "fumble" from the first d20.
+      A target is a label or a token id the roller can see (T3.10). With an id, the card names the token,
+      and an attack card is judged "hit" or not against its AC. GMs get a copy with "ac" and players one
+      without (P3-D6).
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
@@ -23,12 +26,14 @@ import asyncio
 import json
 import math
 import re
+import secrets
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 from dmsuite.rules5e.dice import DiceError, roll
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
@@ -60,26 +65,47 @@ def natural(parts: list, expr: str = "") -> int | None:
     return kept[0] if len(kept) == 1 else None
 
 
-def roll_card(card, parts: list, expr: str = "") -> dict | None:
+def roll_card(card, parts: list, expr: str = "", target: dict | None = None, total: int = 0) -> dict | None:
     """A roll's card (TASKS T2.11), checked. A d20 card notes the natural d20, when the roll has one, and an
-    attack card whether it's a natural 20 or 1."""
+    attack card whether it's a natural 20 or 1. With a target token (T3.10) the card names it, and an attack
+    is judged against its AC: a natural 20 always hits, a natural 1 always misses (P3-D6). "ac" is for GMs."""
     if card is None:
         return None
     if not isinstance(card, dict) or card.get("kind") not in CARD_KINDS:
         raise CommandError(f"a card's kind is one of {', '.join(CARD_KINDS)}")
-    out = {"kind": card["kind"]}
-    target = card.get("target")
+    out = {"kind": card["kind"], "id": secrets.token_hex(6)}      # shared by every audience's copy (review C1)
     if target is not None:
-        if not isinstance(target, str) or len(target) > 80:
+        out["target"], out["target_id"] = target["name"], target["id"]
+    elif card.get("target") is not None:
+        if not isinstance(card["target"], str) or len(card["target"]) > 80:
             raise CommandError("a card's target is a name of at most 80 characters")
-        out["target"] = target
+        out["target"] = card["target"]
+    if card["kind"] == "damage":
+        # a damage card's type and whether it's magical (T3.11), for resistances when it's applied
+        if card.get("type") is not None:
+            if card["type"] not in DAMAGE_TYPES:
+                raise CommandError(f"a damage type is one of {', '.join(DAMAGE_TYPES)}")
+            out["type"] = card["type"]
+        if card.get("magical") is not None:
+            if not isinstance(card["magical"], bool):
+                raise CommandError("a card's magical is true or false")
+            out["magical"] = card["magical"]
     if card["kind"] in ("attack", "save", "check", "initiative"):
         nat = natural(parts, expr)
         if nat is not None:
             out["nat"] = nat
             if card["kind"] == "attack":
                 out["crit"], out["fumble"] = nat == 20, nat == 1
+        if card["kind"] == "attack" and target is not None and target["ac"] is not None:
+            out["hit"] = nat == 20 or (nat != 1 and total >= target["ac"])
+            out["ac"] = target["ac"]
     return out
+
+
+def target_id(card) -> int | None:
+    """A card's target as a token id, or None when it's a label or absent."""
+    t = card.get("target") if isinstance(card, dict) else None
+    return t if isinstance(t, int) and not isinstance(t, bool) else None
 
 
 def clean_cid(value):
@@ -220,10 +246,16 @@ class Hub:
         return True
 
     async def record(self, conn: Conn, type_: str, payload: dict, audience: str) -> int:
+        return await self.record_many(conn, type_, [(payload, audience)])
+
+    async def record_many(self, conn: Conn, type_: str, copies: list) -> int:
+        """Several copies of one event for different audiences, written together; the last seq."""
         cid, uid = conn.campaign_id, conn.viewer.user_id
-        ev = await self.app.state.db.write(lambda s: as_dict(append(s, cid, uid, type_, payload, audience)))
-        await self.broadcast(cid, ev)
-        return ev["seq"]
+        evs = await self.app.state.db.write(
+            lambda s: [as_dict(append(s, cid, uid, type_, p, a)) for p, a in copies])
+        for ev in evs:
+            await self.broadcast(cid, ev)
+        return evs[-1]["seq"]
 
     async def command(self, conn: Conn, msg: dict) -> int | None:
         kind = msg.get("type")
@@ -248,7 +280,16 @@ class Hub:
                 result = roll(str(msg.get("expr", ""))[:300])
             except DiceError as e:
                 raise CommandError(str(e)) from None
-            card = roll_card(msg.get("card"), result.parts, result.expr)
+            target = None
+            if target_id(msg.get("card")) is not None:
+                with self.app.state.db.session() as s:
+                    target = self.app.state.target_of(s, conn.campaign_id, viewer.user_id, viewer.is_gm,
+                                                      target_id(msg.get("card")))
+                if target is None:
+                    raise CommandError("no such target")
+            elif isinstance(msg.get("card"), dict) and isinstance(msg["card"].get("target"), bool):
+                raise CommandError("a card's target is a name or a token id")
+            card = roll_card(msg.get("card"), result.parts, result.expr, target, result.total)
             secret = bool(msg.get("secret"))
             audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
             dice = sum(len(p["dice"]) for p in result.parts)
@@ -257,6 +298,24 @@ class Hub:
                        "secret": secret}
             if dice <= ROLL_DETAIL_MAX:
                 payload["parts"] = result.parts
+            if card and target is not None:
+                # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
+                # one who can't gets the bare roll, so a hidden token isn't named
+                cut = {**payload, "card": {k: v for k, v in card.items() if k != "ac"}}
+                blind = {**payload, "card": {k: v for k, v in card.items()
+                                             if k not in ("ac", "hit", "target", "target_id")}}
+                payload["card"] = card
+                copies = [(payload, "gm")]
+                if not secret:
+                    with self.app.state.db.session() as s:
+                        everyone, seers = self.app.state.target_seers(s, conn.campaign_id, target["id"])
+                    if seers >= set(everyone):
+                        copies.append((cut, "players"))
+                    else:
+                        copies += [(cut if u in seers else blind, f"u:{u}") for u in everyone]
+                elif not viewer.is_gm:
+                    copies.append((cut, f"u:{viewer.user_id}"))
+                return await self.record_many(conn, "roll", copies)
             if card:
                 payload["card"] = card
             return await self.record(conn, "roll", payload, audience)

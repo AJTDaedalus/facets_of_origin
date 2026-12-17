@@ -130,6 +130,7 @@ class Scene(Base):
     source: Mapped[str] = mapped_column(String(300), default="")
     walls: Mapped[dict] = mapped_column(JSON, default=dict)
     drawings: Mapped[list] = mapped_column(JSON, default=list)
+    templates: Mapped[list] = mapped_column(JSON, default=list)          # area templates (T3.12)
     fog: Mapped[dict] = mapped_column(JSON, default=dict)
     light: Mapped[str] = mapped_column(String(8), default="bright")       # ambient: bright, dim or dark
     vision: Mapped[str] = mapped_column(String(8), default="manual")      # manual fog, or dynamic vision
@@ -143,6 +144,7 @@ class TableState(Base):
     scene_id: Mapped[int | None] = mapped_column(ForeignKey("scene.id", ondelete="SET NULL"), default=None)
     overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     initiative: Mapped[dict] = mapped_column(JSON, default=dict)
+    saves: Mapped[list] = mapped_column(JSON, default=list)              # group saves (T3.13)
 
 
 class Token(Base):

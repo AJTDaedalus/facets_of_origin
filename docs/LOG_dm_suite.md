@@ -176,3 +176,41 @@
   Writing the flow turned up two ordering traps, both mine. Switching to dynamic vision before
   darkening the scene lets the party explore it by daylight. Clicks on the map's bottom edge can miss.
 - Review (`docs/REVIEW_dmsuite_p3_vision_ui.md`, U1–U11) found 4 Important issues. "View as" threw in the scene panel and left the wall and fog tools live. The darkvision field lost typing on every reload. Editor state outlived a scene change, and the server reused wall ids. All four are fixed, along with the nits that were cheap. For U11 I took the reading closest to P3-D1: players are now told only of doors in sight. Remembered doors drop their handles, so a player can't watch a far door open. Two new server tests failed before the fix and pass after it. The browser flow failed on page errors and waited for each scene change on the server, and it passed three runs in a row.
+- PR #55 merged (vision in the browser and the wall editor, T3.7–T3.9).
+
+## 2026-12-17: combat help (T3.10–T3.13)
+
+- T3.10: an attack card's target can be a token id. The server checks that the roller can see the
+  token and judges the attack against its AC: a natural 20 always hits and a natural 1 always misses.
+  GMs get a copy of the event with the AC; players get the verdict without it. A player who can't see
+  the target, for example a GM's open roll at a hidden token, gets the bare roll with no target and no
+  verdict. Plain-name targets still work as labels, as in Phase 2.
+- T3.11: damage cards carry a type and whether they are magical. Weapons with a bonus count as magical.
+  New module `rules5e/damage.py` reads stat block entries such as "bludgeoning, piercing, and slashing
+  from nonmagical weapons". It passes entries it can't read ("damage from spells") to the GM as notes.
+  Order follows PHB 2014 p. 197: immunity first, then resistance halves and vulnerability doubles.
+  Sheets gain resistances, immunities and vulnerabilities, with a per-type picker on the character page.
+  The damage endpoint applies a card by its seq, once (409 on a second try). GMs may set the
+  multiplier. The log shows an Apply button to GMs, and to a player on a card aimed at their own PC.
+- T3.12: sphere, cone, cube and line templates (`table/templates.py`), stored on the scene (migration
+  0007). P3-D8 decides who is caught: a covered square centre, plus a clear line from the origin that
+  crosses no move-blocking wall. A template placed on a wall reaches both sides. A property test checks
+  that `caught` agrees with the covered squares. Players see their own templates and those that reach
+  ground they know, and a template's hits name only tokens the viewer can see.
+- T3.13: group saves on the table state. Monsters roll at once from the stat block, using their
+  proficiency value or the ability modifier. A PC's player gets a Roll button with normal, advantage or
+  disadvantage. The server rolls it, so totals can be trusted. GMs can roll for anyone. Apply damages
+  each rolled entry once, in full on a failure and halved or not at all on a success, then through
+  the token's defences. Players see outcomes for tokens they can see, totals only for PCs, and no
+  bonuses.
+- Misses that became rules: twice now a new event type didn't make the GM's map reload (walls and doors
+  in 3B, templates here). `test_client_events.py` now reads the event types the table routes emit and
+  checks each against the client's reload regex. It caught `save.changed` the first time it ran.
+- Review (`docs/REVIEW_dmsuite_p3_combat.md`, C1–C17) found 5 Important issues, all confirmed:
+  - a damage card could be applied twice, once per audience copy
+  - the order of a save roll's errors told players which hidden tokens were in the save
+  - player table loads took 13.8 s with many saves under dynamic vision
+  - a save on hidden tokens showed its label, DC and damage to players
+  - templates tested every wall on the map
+
+  All five are fixed. Each has a test that failed before the fix, including the two speed guards, which I tightened until they did. Cheap nits are fixed too, and the review file says which ones are not.
