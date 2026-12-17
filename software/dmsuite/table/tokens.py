@@ -8,7 +8,7 @@ import re
 KINDS = ("pc", "npc", "monster", "marker")
 LAYERS = ("token", "gm")
 SIZES = {"tiny": 0.5, "small": 1, "medium": 1, "large": 2, "huge": 3, "gargantuan": 4}
-HIDDEN_FROM_PLAYERS = ("hp", "hp_max", "temp_hp", "ac", "monster", "notes")
+HIDDEN_FROM_PLAYERS = ("hp", "hp_max", "temp_hp", "ac", "monster", "notes", "senses", "vision")
 COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -26,11 +26,13 @@ def health_word(hp, hp_max) -> str | None:
     return "hurt" if hp < hp_max else "unhurt"
 
 
-def project_token(tok: dict, gm: bool, viewer: int | None = None) -> dict | None:
-    """What one viewer gets of a token. A fogged token still reaches the players who control it (review F5)."""
+def project_token(tok: dict, gm: bool, viewer: int | None = None, view=None) -> dict | None:
+    """What one viewer gets of a token. `view` (a table.view.View) says what the viewer can see; without one
+    the token's own `fogged` flag is used. A fogged token still reaches the players who control it (F5)."""
     if gm:
         return dict(tok)
-    fogged = tok.get("fogged") and viewer not in (tok.get("controllers") or [])
+    unseen = (not view.token(tok)) if view is not None else tok.get("fogged")
+    fogged = unseen and viewer not in (tok.get("controllers") or [])
     if tok.get("hidden") or tok.get("layer") != "token" or fogged:
         return None
     out = {k: v for k, v in tok.items() if k not in ("hidden", "layer", "fogged")}
@@ -40,6 +42,9 @@ def project_token(tok: dict, gm: bool, viewer: int | None = None) -> dict | None
         out["health"] = health_word(tok.get("hp"), tok.get("hp_max"))
     else:
         out.pop("notes", None)
+        if viewer not in (tok.get("controllers") or []):     # the party sees each other, not their settings (V10)
+            out.pop("vision", None)
+            out.pop("senses", None)
     return out
 
 

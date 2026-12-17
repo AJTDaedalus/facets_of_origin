@@ -6,6 +6,7 @@ the mechanical effects of conditions and exhaustion. Spell effects beyond attack
 with the DM.
 """
 import json
+import re
 from functools import lru_cache
 
 from dmsuite.compendium.fetch_srd import DATA_DIR
@@ -223,3 +224,26 @@ def condition_effects(conditions: list[str], exhaustion: int = 0) -> dict:
     if "deafened" in c:
         e["notes"].append("fails any check that requires hearing")
     return e
+
+
+_FT = re.compile(r"(\d+)\s*ft")
+
+
+def feet(v) -> int:
+    """'60 ft.' or 60 -> 60; anything else -> 0."""
+    if isinstance(v, bool):
+        return 0
+    if isinstance(v, (int, float)):
+        return max(0, int(v))
+    m = _FT.search(str(v or ""))
+    return int(m.group(1)) if m else 0
+
+
+def darkvision_of_race(race: dict) -> int:
+    """SRD races list a `darkvision` trait (60 ft); a pack race may give `darkvision: <feet>`."""
+    if not race:
+        return 0
+    if "darkvision" in race:
+        return feet(race["darkvision"])
+    traits = race.get("traits") or []
+    return 60 if any((t.get("index") if isinstance(t, dict) else t) == "darkvision" for t in traits) else 0

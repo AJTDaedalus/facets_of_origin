@@ -85,3 +85,45 @@ cards (T2.9–T2.11), fog, handouts and the exit (T2.12–T2.14).
 | T2.12 | Manual fog | A scene's fog is a revealed area (shapely polygons, in squares). GMs reveal and hide rectangles and turn fog on or off. Players get the revealed area, and tokens outside it are dropped from their projection. The map art under fog is still sent whole (P2-D3) |
 | T2.13 | Shown handouts | A GM shows a revealed codex handout to the table, which opens for everyone as a pop-up. Unrevealed handouts can't be shown (409) |
 | T2.14 | Phase 2 exit in the browser flow | DM and two players: import and activate the demo map, add two PC tokens and two goblins (one hidden), roll initiative, run two rounds with moves, attacks as cards and damage, reveal the hidden goblin, bring it to 0 HP, and end combat. Players never see the hidden goblin before it's revealed, or any goblin's HP number |
+
+## Phase 2 status (2026-12-16)
+
+All fourteen Phase 2 tasks are done, in five reviewed PRs into `feat/lean-facets`: scenes (#49), tokens
+(#50), initiative and roll cards (#51), fog and handouts (#52), and the exit flow (#53).
+
+# TASKS: DM suite, Phase 3 (vision and combat help)
+
+From `docs/DESIGN_dm_suite.md` §4 and the Phase 3 decisions P3-D1 to P3-D9 in `docs/DECISIONS.md`. Five
+PRs, each reviewed and merged on its own: vision on the server (T3.1–T3.6), vision in the browser
+(T3.7–T3.9), attacks, damage and areas (T3.10–T3.13), conditions, death saves and concentration
+(T3.14–T3.16), and the performance check with the exit (T3.17–T3.18).
+
+Geometry is in squares throughout, as in the `.dd2vtt` and the manual fog.
+
+| # | Task | Done when |
+|---|---|---|
+| T3.1 | Wall model | `table/walls.py` turns a scene's stored walls into segments with a kind (`wall`, `door`, `window`) and, for doors, `closed`, `locked` and `secret` flags. Walls and closed doors block sight and movement, open doors block neither, and windows block movement only. Each scene stores a `walls_rev` that changes on every edit. Tests cover a mapgen `.dd2vtt`, the flags, and a scene with no walls |
+| T3.2 | Line of sight | `visibility(origin, segments, bounds, radius=None)` returns the polygon seen from a point (an angular sweep over segment endpoints, in shapely). A differential test compares it with a brute-force ray cast on random wall layouts; property tests check the origin is inside, the result stays in bounds, and no wall is crossed. Results are cached by origin, `walls_rev` and door state |
+| T3.3 | Light and vision | A scene has ambient light (`bright`, `dim` or `dark`) and lights with bright and dim radii, each blocked by walls. A token has vision settings: darkvision range (from the stat block's senses or the PC's race, or set by the GM) and a carried light (none, torch, lantern, light cantrip or custom radii). A token sees the part of its sight polygon that is lit, plus darkness within its darkvision; a blinded token sees nothing. Unit tests for each case |
+| T3.4 | Per-player vision and memory | A scene has a vision mode: `manual` (Phase 2 fog) or `dynamic`. In dynamic mode a player sees the union of what their tokens see, plus any area the GM revealed by hand, and players' projections keep only tokens in that area (P3-D1). Explored areas are stored per player and scene (migration), updated on the write path when tokens move or doors change, and cleared by the GM. Players get their vision and explored polygons from `GET /table`. The leak property test is extended: with random walls, tokens and doors, no player's state or events carry a token outside their vision |
+| T3.5 | Doors and wall editing | GMs add, move and delete wall segments, doors, windows and lights (`POST /scenes/{sid}/walls` with a list of edits), and set door flags. Anyone may open or close a door their token can see and stands within 5 ft of; locked doors only by GMs. Secret doors look like walls to players until a GM reveals them. Events go to GMs with a players' notice. Tests for each role and flag |
+| T3.6 | Movement through walls | A player's move is refused (422) if no grid path within the move's length plus 50% leads there without crossing a wall, a window or a closed door (P3-D4). GMs move freely. Tests with a corridor corner, a closed and an open door, and a window |
+| T3.7 | Vision in the map view | Players' fog is drawn from their vision and explored polygons: unexplored black, explored dimmed with no tokens, visible clear. Doors show as handles players can click to open or close. GMs see everything, can switch on "view as" a player, and see walls, doors and lights outlined |
+| T3.8 | Wall and light editor | A GM tool draws walls, doors and windows (click points, double-click to end), drags endpoints, deletes, toggles door flags, and places lights. Works on a PNG scene with no `.dd2vtt` |
+| T3.9 | Token vision panel | The token panel shows and edits vision settings and carried light. The browser flow: a player's token in a dark corridor sees only its torch's radius, a closed door hides the room behind it, and opening it shows the goblin inside |
+| T3.10 | Attacks against a target | A roll card's target is a token id that the roller can see, checked by the server, which closes the Phase 2 note that targets were only labels. The server marks an attack card `hit` or `miss` against the target's AC (a natural 20 always hits and crits, a natural 1 always misses). Everyone sees hit or miss, and only GMs see the AC. Tests for each case and for a target the roller can't see |
+| T3.11 | Damage types and resistances | Damage rolls carry a type. The sheet gains resistances, immunities and vulnerabilities, and monsters read theirs from the stat block. An Apply button on a damage card applies it to its target, halving, ignoring or doubling as needed and taking temporary HP first. GMs apply to anything, and a player applies only to their own PC. Tests over every damage type and combination |
+| T3.12 | Area templates | Cone, sphere, cube and line templates, placed on the map by GMs and players, stored on the scene and shown to everyone who can see them. A template picks the tokens with a covered square centre and a clear line from its origin (P3-D8). Tests per shape against hand-checked square sets, and a wall that shelters a token |
+| T3.13 | Group saves | A GM rolls a save (ability and DC) for a set of tokens, picked by hand or from a template. Monsters roll on the server from their stat block, and each PC's player gets a prompt with a Roll button (the GM can roll for them). One save card collects the results, and damage applies in full or by half on a success. Players see outcomes for the tokens they can see, not monsters' bonuses (P3-D9) |
+| T3.14 | Condition durations | A condition on a token can last N rounds, until the start or end of a named combatant's next turn, or until a save at the end of each turn. The initiative tracker removes expired conditions and prompts for save-ends saves as turns advance. Tests with turn order changes, delays and removed combatants |
+| T3.15 | Death saves | A PC at 0 HP gets a death save prompt at the start of its turn, and the result goes to the sheet: a natural 20 brings them back with 1 HP, a natural 1 counts two failures, damage at 0 HP adds a failure (two on a critical), and massive damage kills outright. Three successes stabilise, three failures kill. Healing clears the count. Tests for each rule |
+| T3.16 | Concentration | A token or sheet can concentrate on one named spell. Damage prompts a CON save at DC 10 or half the damage, whichever is higher (monsters roll on the server). A failed save, incapacitation or a new concentration spell ends it, with an event. Tests for each |
+| T3.17 | Performance check | A scripted check: a 140x100 ft scene with mapgen-like walls, 30 tokens and six simulated players. Each move's server time, the events and fetches it causes, and the bytes sent are recorded in the log. Target: a move settles for every player within 250 ms on the home server. If SVG drawing is the bottleneck, P2-D1 is revisited |
+| T3.18 | Phase 3 exit in the browser flow | The demo campaign gains a small invented dungeon from a mapgen recipe, with doors and dark rooms. DM and two players (one with darkvision, one with a torch) explore it with dynamic vision. Each sees only what their character can, a closed door hides a room until opened, explored areas stay dim, and a fight there uses targeted attacks, a template with a group save, and a concentration check |
+
+Order: T3.1 and T3.2 first, then T3.3–T3.6; the browser tasks after their server tasks. T3.10–T3.16 don't
+depend on vision except T3.12's walls, so they can start once T3.2 is in.
+
+## Phase 3 progress
+
+- T3.1–T3.6 (vision on the server) done on `feat/dmsuite-p3-vision`, after review V1–V11.

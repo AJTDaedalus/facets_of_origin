@@ -107,9 +107,15 @@ def build(app) -> APIRouter:
             ch = s.get(Character, char_id)
             if ch.version != body.version:
                 raise HTTPException(409, "someone else changed this sheet; reload it and try again")
-            ch.sheet, ch.name, ch.version = sheet.model_dump(), sheet.name, ch.version + 1
-            return ch
-        return full(await db.write(save), look)
+
+            def change():
+                ch.sheet, ch.name, ch.version = sheet.model_dump(), sheet.name, ch.version + 1
+            evs = app.state.character_changed(s, cid, user.id, char_id, change)
+            return ch, evs
+        ch, evs = await db.write(save)
+        for ev in evs:
+            await app.state.hub.broadcast(cid, ev)
+        return full(ch, look)
 
     class LevelUp(BaseModel):
         cls: str
@@ -178,9 +184,14 @@ def build(app) -> APIRouter:
             row = s.get(Character, char_id)
             if row.version != body.version:
                 raise HTTPException(409, "someone else changed this sheet; reload it and try again")
-            row.sheet, row.version = sheet.model_dump(), row.version + 1
-            return row
-        return full(await db.write(save), look)
+
+            def change():
+                row.sheet, row.version = sheet.model_dump(), row.version + 1
+            return row, app.state.character_changed(s, cid, user.id, char_id, change)
+        row, evs = await db.write(save)
+        for ev in evs:
+            await app.state.hub.broadcast(cid, ev)
+        return full(row, look)
 
     @r.delete("/{char_id}")
     async def remove(cid: int, char_id: int, user: User = Depends(current_user)):

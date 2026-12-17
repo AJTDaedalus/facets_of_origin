@@ -131,6 +131,8 @@ class Scene(Base):
     walls: Mapped[dict] = mapped_column(JSON, default=dict)
     drawings: Mapped[list] = mapped_column(JSON, default=list)
     fog: Mapped[dict] = mapped_column(JSON, default=dict)
+    light: Mapped[str] = mapped_column(String(8), default="bright")       # ambient: bright, dim or dark
+    vision: Mapped[str] = mapped_column(String(8), default="manual")      # manual fog, or dynamic vision
     created: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -168,3 +170,12 @@ class Token(Base):
     controllers: Mapped[list] = mapped_column(JSON, default=list)
     art: Mapped[str | None] = mapped_column(String(64), default=None)
     color: Mapped[str] = mapped_column(String(7), default="#8a5a2b")
+    vision: Mapped[dict] = mapped_column(JSON, default=dict)               # darkvision, blindsight, light
+
+
+class Explored(Base):
+    """What a player has seen of a scene under dynamic vision (DECISIONS P3-D3), as GeoJSON in squares."""
+    __tablename__ = "explored"
+    scene_id: Mapped[int] = mapped_column(ForeignKey("scene.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+    area: Mapped[dict | None] = mapped_column(JSON, default=None)
