@@ -284,7 +284,7 @@ def test_a_monster_concentrates_and_damage_checks_it(table, client, fight, face)
     assert token(client, table, g1)["concentration"] == "Hold Person"
     sv = view(client, table, "dm")["saves"][-1]
     assert (sv["ability"], sv["dc"], sv["label"]) == ("con", 10, "Goblin 1: concentration (Hold Person)")
-    assert view(client, table, "player")["saves"][-1]["label"] == "Goblin 1: concentration"
+    assert view(client, table, "player")["saves"] == []         # nothing of a monster's concentration (D4)
     face(9)
     hurt(client, table, g1, amount=2)
     assert token(client, table, g1)["concentration"] is None
@@ -327,3 +327,86 @@ def test_who_may_set_concentration(table, client, fight):
     assert conc(client, table, fight["pc"]["id"], "x" * 81, "player").status_code == 422
     assert conc(client, table, fight["pc"]["id"], "Bless", "spectator").status_code in (403, 404)
     assert conc(client, table, fight["pc"]["id"], None, "player").status_code == 200
+
+
+# --- review D1-D9 -----------------------------------------------------------------------------------------
+def test_a_pc_sheet_that_no_longer_validates_doesnt_break_the_table(table, client, fight, app):
+    """Review D1."""
+    from dmsuite.storage.models import Character
+    timed(client, table, fight["pc"]["id"], "frightened", kind="end", turns=3)
+
+    def brk(s):
+        ch = s.get(Character, fight["char"]["id"])
+        ch.sheet = {**ch.sheet, "classes": "oops"}
+    app.state.db.write_sync(brk)
+    assert client.get(f"{table['base']}/table", headers=auth(table["tokens"]["dm"])).status_code == 200
+    assert client.get(f"{table['base']}/table", headers=auth(table["tokens"]["player"])).status_code == 200
+    assert post(client, table, "/initiative/next").status_code == 200
+
+
+def test_deleting_a_scene_mid_combat_still_starts_the_next_turn(table, client, fight, campaigns_root):
+    """Review D2: the current combatant's scene goes, and the next one's turn start still counts."""
+    from tests.dmsuite.test_scenes import png
+    (campaigns_root / "vale" / "maps" / "b.png").write_bytes(png(200, 160))
+    dm = auth(table["tokens"]["dm"])
+    b = client.post(f"{table['base']}/scenes", json={"source": "maps/b.png", "grid": 20}, headers=dm).json()["id"]
+    g3 = add(client, table, kind="monster", monster="goblin", name="G3", scene=b).json()
+    tr = post(client, table, "/initiative/add", tokens=[g3["id"]], names=[]).json()
+    e3 = next(e["id"] for e in tr["entries"] if e["token"] == g3["id"])
+    post(client, table, "/initiative/set", entry=e3, init=18)
+    g1, pc = fight["g1"]["id"], fight["pc"]["id"]
+    timed(client, table, pc, "frightened", kind="start", anchor=fight["entry"][g1], turns=1)
+    timed(client, table, g1, "prone", kind="end", anchor=e3, turns=2)
+    nxt(client, table)                                     # G3 (18) holds the turn
+    assert client.delete(f"{table['base']}/scenes/{b}", headers=dm).status_code == 200
+    v = view(client, table, "dm")["initiative"]
+    assert v["current"] == fight["entry"][g1]
+    assert "frightened" not in token(client, table, pc)["conditions"]
+    assert any("prone" in n and "dropped" in n for n in notes(client, table))
+
+
+def test_a_condition_put_back_by_hand_doesnt_revive_its_old_timer(table, client, fight):
+    """Review D3."""
+    g1, dm = fight["g1"]["id"], auth(table["tokens"]["dm"])
+    timed(client, table, g1, kind="start", anchor=fight["entry"][g1], turns=1)
+    client.patch(f"{table['base']}/tokens/{g1}", json={"conditions": []}, headers=dm)
+    client.patch(f"{table['base']}/tokens/{g1}", json={"conditions": ["poisoned"]}, headers=dm)
+    assert view(client, table, "dm")["initiative"]["effects"] == []
+    nxt(client, table)                                     # Goblin 1's turn starts
+    assert "poisoned" in token(client, table, g1)["conditions"]
+
+
+def test_a_sheet_edit_that_lifts_a_condition_drops_its_timer(table, client, fight):
+    pc, cid = fight["pc"]["id"], table["cid"]
+    timed(client, table, pc, "frightened", kind="end", turns=3)
+    url = f"/api/campaigns/{cid}/characters/{fight['char']['id']}"
+    ch = client.get(url, headers=auth(table["tokens"]["player"])).json()
+    r = client.put(url, json={"version": ch["version"], "sheet": {**ch["sheet"], "conditions": []}},
+                   headers=auth(table["tokens"]["player"]))
+    assert r.status_code == 200, r.text
+    assert view(client, table, "dm")["initiative"]["effects"] == []
+
+
+def test_an_unrolled_check_outlasts_older_finished_saves(table, client, fight):
+    """Review D8: KEEP_SAVES drops finished saves before a pending concentration check."""
+    from dmsuite.server.routes import table as TB
+    pc = fight["pc"]["id"]
+    conc(client, table, pc, "Bless", "player")
+    hurt(client, table, pc, amount=2)                      # Aria's check waits for her roll
+    for _ in range(TB.KEEP_SAVES):
+        post(client, table, "/saves", ability="dex", dc=10, label="trap", tokens=[fight["g1"]["id"]])
+    labels = [sv["label"] for sv in view(client, table, "dm")["saves"]]
+    assert len(labels) == TB.KEEP_SAVES and "Aria: concentration (Bless)" in labels
+
+
+def test_hp_above_0_on_the_sheet_clears_the_death_count(table, client, fight, face):
+    """Review D9."""
+    pc, cid = fight["pc"]["id"], table["cid"]
+    hurt(client, table, pc, amount=28)
+    face(3)
+    death(client, table, pc, "dm")
+    url = f"/api/campaigns/{cid}/characters/{fight['char']['id']}"
+    ch = client.get(url, headers=auth(table["tokens"]["dm"])).json()
+    sheet = {**ch["sheet"], "hp": {"current": 5, "temp": 0}}
+    assert client.put(url, json={"version": ch["version"], "sheet": sheet}, headers=auth(table["tokens"]["dm"])).status_code == 200
+    assert state(client, table, pc)["failure"] == 0

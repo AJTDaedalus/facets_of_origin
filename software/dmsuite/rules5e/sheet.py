@@ -134,6 +134,8 @@ class Sheet(BaseModel):
             raise ValueError("list each class once")
         if self.concentration is not None:
             self.concentration = self.concentration.strip() or None
+        if self.hp.current is not None and self.hp.current > 0 and self.death_saves != DeathSaves():
+            self.death_saves = DeathSaves()                  # up from 0 by any route (review D9)
         if set(self.conditions) & R.INCAPACITATING:          # an incapacitated caster loses it (T3.16)
             self.concentration = None
         return self

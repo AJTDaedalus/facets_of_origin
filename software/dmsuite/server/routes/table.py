@@ -527,6 +527,7 @@ def build(app) -> APIRouter:
         evs = []
         for t in toks:
             after = full_token(s, t, looks)
+            forget_timers(s, cid, t.id, set(before[t.id]["conditions"]) - set(after["conditions"]))   # review D3
             if after != before[t.id]:
                 evs += token_events(s, cid, actor, t.id, t.scene_id, before[t.id], after, snaps[t.scene_id])
                 snaps[t.scene_id] = snap_if_dynamic(s, cid, t.scene_id, looks)
@@ -712,6 +713,7 @@ def build(app) -> APIRouter:
                 conds.discard("unconscious")
             if ds.dead and not sheet.death_saves.dead:
                 logs.append(f"{name} is dead")
+            forget_timers(s, cid, tok.id, set(sheet.conditions) - conds)
             ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp), "death_saves": ds,
                                                 "conditions": sorted(conds)}).model_dump()
             ch.version += 1
@@ -725,7 +727,7 @@ def build(app) -> APIRouter:
             else:
                 _, evs = new_save(s, cid, actor, [tok], "con", max(10, amount // 2), f"{name}: concentration ({spell})",
                                   looks, link={"concentration": tok.id, "spell": spell},
-                                  public_label=f"{name}: concentration" if tok.kind != "pc" else None)
+                                  gm_only=tok.kind != "pc")      # nothing of a monster's concentration (D4)
         s.flush()
         after = full_token(s, tok, looks)
         return after, amount, mult, notes, [*(note(s, cid, actor, t, tok) for t in logs),
@@ -741,7 +743,12 @@ def build(app) -> APIRouter:
         if tok.kind != "pc" or tok.character_id is None:
             return None
         ch = s.get(Character, tok.character_id)
-        return (ch, Sheet.model_validate(ch.sheet)) if ch is not None else None
+        if ch is None:
+            return None
+        try:
+            return ch, Sheet.model_validate(ch.sheet)
+        except Exception:               # a sheet that no longer validates falls back to the token (review D1)
+            return None
 
     def put_sheet(ch: Character, sheet: Sheet, **update) -> None:
         ch.sheet = sheet.model_copy(update=update).model_dump()
@@ -762,8 +769,25 @@ def build(app) -> APIRouter:
         else:
             tok.concentration = spell
 
-    def set_conditions(s, cid: int, actor: int, tok: Token, conds: set[str], name: str) -> list:
-        """Store a token's conditions; an incapacitating one ends its concentration. Returns log events."""
+    def forget_timers(s, cid: int, tid: int, gone: set[str], tr: Tracker | None = None) -> None:
+        """A condition taken off drops its timers (P3-D10), so putting it back later doesn't revive them (review
+        D3). `tr` is the tracker in hand, if the caller is changing it; otherwise the stored one changes."""
+        if not gone:
+            return
+        st = state(s, cid) if tr is None else None
+        t = tr or Tracker(st.initiative)
+        hit = [ef["id"] for ef in t.effects if ef["token"] == tid and ef["condition"] in gone]
+        for fid in hit:
+            t.drop_effect(fid)
+        if st is not None and hit:
+            st.initiative = t.to_dict()
+
+    def set_conditions(s, cid: int, actor: int, tok: Token, conds: set[str], name: str,
+                       tr: Tracker | None = None, was: set[str] | None = None) -> list:
+        """Store a token's conditions; an incapacitating one ends its concentration, and one taken off drops its
+        timers. Returns log events."""
+        was = set(conditions_of(s, tok)) if was is None else was
+        forget_timers(s, cid, tok.id, was - conds, tr)
         got = pc_sheet(s, tok)
         if got:
             put_sheet(*got, conditions=sorted(conds))
@@ -788,10 +812,10 @@ def build(app) -> APIRouter:
         tok = s.get(Token, tid) if tid is not None else None
         return tok if tok is not None and tok.campaign_id == cid else None
 
-    def lift(s, cid: int, actor: int, tok: Token, condition: str, looks, why: str) -> list:
+    def lift(s, cid: int, actor: int, tok: Token, condition: str, looks, why: str, tr: Tracker | None = None) -> list:
         """Take a condition off a token, with a log line."""
         def fn(name):
-            set_conditions(s, cid, actor, tok, set(conditions_of(s, tok)) - {condition}, name)
+            set_conditions(s, cid, actor, tok, set(conditions_of(s, tok)) - {condition}, name, tr)
             return [note(s, cid, actor, why.format(name=name, condition=condition), tok)]
         return changing(s, cid, actor, tok, looks, fn)
 
@@ -807,7 +831,7 @@ def build(app) -> APIRouter:
         for ef in expired:
             tok = campaign_token(s, cid, ef["token"])
             if tok is not None and ef["condition"] in conditions_of(s, tok):
-                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} is no longer {condition}")
+                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} is no longer {condition}", tr)
         saves = (state(s, cid).saves or [])
         for ef in due:
             tok = campaign_token(s, cid, ef["token"])
@@ -847,7 +871,7 @@ def build(app) -> APIRouter:
             p_before, g_before = (player_views(s, cid, tr, looks), tr.to_dict()) if own else (None, None)
             ef = tr.drop_effect(link["effect"])
             if ef is not None and ef["condition"] in conditions_of(s, tok):
-                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} saves and is no longer {condition}")
+                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} saves and is no longer {condition}", tr)
             if own:
                 st.initiative = tr.to_dict()
                 evs += initiative_events(s, cid, actor, p_before, tr, looks, g_before)
@@ -1088,9 +1112,10 @@ def build(app) -> APIRouter:
                 before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
                 for e in [e for e in tr.order() if e.get("token") in gone]:
                     tr.remove(e["id"])
-                st.initiative = tr.to_dict()
                 s.delete(sc)
                 s.flush()
+                events += run_timers(s, cid, user.id, tr, looks)          # review D2
+                st.initiative = tr.to_dict()
                 return events + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
             s.delete(sc)
             return events
@@ -1313,11 +1338,12 @@ def build(app) -> APIRouter:
                 patch = fields["vision"]
                 fields["vision"] = {} if patch is None else \
                     {k: v for k, v in {**(tok.vision or {}), **patch}.items() if v is not None}
+            was = set(tok.conditions or [])
             for k, v in fields.items():
                 setattr(tok, k, v)
             if tok.hp is not None and tok.hp_max is not None and tok.hp > tok.hp_max:
                 tok.hp = tok.hp_max
-            logs = set_conditions(s, cid, user.id, tok, set(tok.conditions or []), tok.name) \
+            logs = set_conditions(s, cid, user.id, tok, set(tok.conditions or []), tok.name, was=was) \
                 if "conditions" in fields else []
             s.flush()
             after = full_token(s, tok, looks)
@@ -1591,7 +1617,7 @@ def build(app) -> APIRouter:
             if cond in conditions_of(s, tok):
                 return []
             return changing(s, cid, user.id, tok, looks,
-                            lambda name: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, name))
+                            lambda name: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, name, tr))
         return await change_initiative(cid, user, True, fn)
 
     @r.delete("/initiative/effects/{fid}")
@@ -1644,6 +1670,7 @@ def build(app) -> APIRouter:
             if nat == 20:
                 ds, hp, result = DeathSaves(), 1, "natural 20: back up with 1 HP"
                 conds.discard("unconscious")
+                forget_timers(s, cid, tok.id, {"unconscious"} & set(sheet.conditions))
             elif nat == 1:
                 ds.failure, result = min(3, ds.failure + 2), "two failures"
             elif r.total >= 10:
@@ -2039,10 +2066,10 @@ def build(app) -> APIRouter:
         on hidden things doesn't show its label, DC or damage (review C4)."""
         if uid is None:
             return sv
+        if sv.get("gm_only"):
+            return None
         seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
-        out = {k: v for k, v in sv.items() if k not in ("entries", "public_label", "link")}
-        if sv.get("public_label"):
-            out["label"] = sv["public_label"]
+        out = {k: v for k, v in sv.items() if k not in ("entries", "link")}
         out["entries"] = []
         for e in sv["entries"]:
             t = seen_now.get(e["token"])
@@ -2073,12 +2100,20 @@ def build(app) -> APIRouter:
             st.saves = [sv if x.get("id") == sv["id"] else x for x in have]
             return []
         allx = [*have, sv]
-        st.saves = allx[-KEEP_SAVES:]
-        return allx[:-KEEP_SAVES]
+        if len(allx) <= KEEP_SAVES:
+            st.saves = allx
+            return []
+
+        def pending(x):                 # an unrolled concentration or save-ends check is kept if it can be (D8)
+            return bool(x.get("link")) and any(e["roll"] is None for e in x["entries"])
+        order = sorted(range(len(allx) - 1), key=lambda i: (pending(allx[i]), i))
+        drop = set(order[:len(allx) - KEEP_SAVES])
+        st.saves = [x for i, x in enumerate(allx) if i not in drop]
+        return [x for i, x in enumerate(allx) if i in drop]
 
     def new_save(s, cid: int, actor: int, toks: list[Token], ability: str, dc: int, label: str, looks,
                  half: bool = False, damage: dict | None = None, link: dict | None = None,
-                 public_label: str | None = None, tr: Tracker | None = None) -> tuple[dict, list]:
+                 gm_only: bool = False, tr: Tracker | None = None) -> tuple[dict, list]:
         """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11)."""
         entries = []
         for tok in toks:
@@ -2092,8 +2127,8 @@ def build(app) -> APIRouter:
               "damage": damage, "entries": entries}
         if link:
             sv["link"] = link
-        if public_label:
-            sv["public_label"] = public_label
+        if gm_only:
+            sv["gm_only"] = True
         evs = settle(s, cid, actor, sv, looks, tr)
         dropped = store_save(state(s, cid), sv)
         gone = [ev for old in dropped for ev in save_events(s, cid, actor, old, removed=True)]

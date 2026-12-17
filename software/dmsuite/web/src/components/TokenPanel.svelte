@@ -19,7 +19,12 @@
     error = "";
     try { await f(); changed(); } catch (e) { error = (e as Error).message; }
   }
-  const hit = (sign: number) => run(() => api("POST", `${url}/damage`, { amount: sign * Math.abs(amount) }));
+  // a critical hit on a dying PC is two death save failures (T3.15, review D5)
+  let crit = $state(false);
+  const hit = (sign: number) => run(async () => {
+    await api("POST", `${url}/damage`, { amount: sign * Math.abs(amount), ...(sign > 0 && crit ? { crit: true } : {}) });
+    crit = false;
+  });
   const patch = (body: object) => run(() => api("PATCH", url, body));
   // Your own character's attacks, rolled from the map against a chosen target (T2.14)
   let attacks = $state<any[]>([]);
@@ -79,6 +84,7 @@
       <input type="number" min="0" bind:value={amount} data-testid="tp-amount" />
       <button class="small" onclick={() => hit(1)} data-testid="tp-damage">Damage</button>
       <button class="small ghost" onclick={() => hit(-1)} data-testid="tp-heal">Heal</button>
+      {#if token.kind === "pc" && token.hp === 0}<label class="small-text"><input type="checkbox" bind:checked={crit} data-testid="tp-crit" /> crit</label>{/if}
     </div>
   {/if}
   {#if (token.conditions ?? []).length}<div class="row">{#each token.conditions as c}<span class="tag">{c}</span>{/each}</div>{/if}

@@ -1622,7 +1622,7 @@ and `docs/DESIGN_dm_suite.md`.
   concentration.
 - **P3-D12. Death saves follow the 2014 rules**, which the owner's table plays. A PC dropped to 0 HP
   gains Unconscious. Players roll their PC's death save on its turn, once a round, while combat runs;
-  GMs roll any time. The sheet keeps the successes, failures, and whether the PC is stable or dead.
+  GMs roll any time, without the once-a-round limit, to cover a missed or out-of-combat save. The sheet keeps the successes, failures, and whether the PC is stable or dead.
   Regaining HP from 0 clears the count and Unconscious. Only GMs can heal a dead PC (a raise-dead spell
   is theirs to rule on).
 - **P3-D13. Concentration is stored where the token's numbers are:** on the sheet for PCs and on the

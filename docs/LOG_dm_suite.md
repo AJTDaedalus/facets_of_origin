@@ -224,3 +224,10 @@ Decisions P3-D10 to P3-D13 are in `docs/DECISIONS.md`.
 - **Concentration (T3.16).** It's stored on the sheet for PCs and on the token for others (migration 0008). Damage asks for a CON save at max(10, half). Dropping to 0 HP, or an incapacitating condition, ends it without a save, as does a new spell. Players never get a monster's spell: the token field is hidden and the save shows only "concentration".
 - **Log notes.** A new `note` event puts lines in the log, such as "Goblin 2 is no longer prone". Notes about PCs go to everyone, the rest to GMs.
 - **Tests.** `test_durations.py` (17, pure) and `test_combat_state.py` (25, API). The Phase 3 browser flow adds Aria concentrating on Bless and rolling the check, a prone timer running out after a round, and Aria dropping to 0 and rolling a death save from the tracker. The Death save button hides after her roll. Two of the flow's first failures came from my test: Aria has 12 HP at level 1, so 12 damage ended concentration outright, and her log skips a hidden goblin's turn.
+- Review (`docs/REVIEW_dmsuite_p3_conditions.md`, D1–D12) found no rules bugs and 4 Important issues:
+  - a PC sheet that no longer validated broke `GET /table` once a timer touched it
+  - scene delete skipped the timers
+  - a condition put back by hand revived its old timer
+  - a monster's concentration check showed players that it was concentrating, plus the DC and the outcome
+
+  All four are fixed, and each has a test that failed before the fix. I also fixed four nits: a crit box for damage at 0 HP, linked checks kept when old saves drop off, the death count cleared when a sheet edit sets HP above 0, and the P3-D12 wording. The review file says which were left and why.
