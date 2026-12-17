@@ -28,7 +28,7 @@ def test_create_and_derive(world, client):
     assert d["saves"]["str"] == 5 and d["saves"]["dex"] == 2
     assert d["skills"]["athletics"] == 5 and d["passive_perception"] == 13
     assert d["attacks"][0] == {"name": "Longsword", "to_hit": 5, "damage": "1d8+3", "damage_type": "slashing",
-                               "ability": "str", "slug": "longsword"}
+                               "ability": "str", "slug": "longsword", "magical": False}
     assert d["hit_dice_max"] == {"d10": 3} and d["speed"] == 30
     assert c["sheet"]["hp"]["current"] == d["max_hp"]                  # a new character starts at full HP
 
