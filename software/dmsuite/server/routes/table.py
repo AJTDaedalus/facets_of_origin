@@ -28,6 +28,7 @@ from dmsuite.rules5e.dice import roll as roll_dice
 from dmsuite.table import fog as F
 from dmsuite.table import light as L
 from dmsuite.table import view as PV
+from dmsuite.table import templates as TP
 from dmsuite.table import walls as W
 from dmsuite.table.movement import can_move
 from dmsuite.table.initiative import Tracker
@@ -160,6 +161,26 @@ class Damage(BaseModel):
     card: int | None = Field(None, ge=1)
 
 
+class NewTemplate(BaseModel):
+    """An area template (T3.12); see dmsuite.table.templates."""
+    model_config = {"extra": "forbid"}
+    shape: str
+    origin: list[float] = Field(min_length=2, max_length=2)
+    size: float
+    angle: float = 0
+    width: float = 5
+    color: str = "#e0583a"
+
+
+class TemplateEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    origin: list[float] | None = Field(None, min_length=2, max_length=2)
+    size: float | None = None
+    angle: float | None = None
+    width: float | None = None
+    color: str | None = None
+
+
 class NewDrawing(BaseModel):
     points: list[tuple[float, float]] = Field(min_length=2, max_length=2000)
     color: str = "#d03030"
@@ -191,6 +212,8 @@ class InitNext(BaseModel):
 
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
+MAX_TEMPLATES = 100
+MAX_TEMPLATES_EACH = 10
 MAX_COMBATANTS = 60
 MAX_SEGMENTS = 5000
 MAX_LIGHTS = 200
@@ -561,6 +584,19 @@ def build(app) -> APIRouter:
         await emit(cid, evs)
         return out
 
+    def templates_for(sc: Scene, tokens: list[dict], uid: int | None, view: "PV.View | None") -> list[dict]:
+        """A scene's templates with their outlines and the tokens they catch (T3.12, P3-D8). `tokens` are the
+        ones the viewer gets, so a player's hits name only tokens they see. A player (`uid`) is shown their
+        own templates and those reaching ground they know of."""
+        block = W.blocking(W.normalize(sc.walls), "move")
+        out = []
+        for t in sc.templates or []:
+            if uid is not None and t.get("by") != uid and view is not None and view.geom is not None \
+                    and not TP.polygon(t).intersects(view.geom):
+                continue
+            out.append({**t, "outline": TP.outline(t), "hits": TP.caught(t, tokens, block)})
+        return out
+
     def token_of(s, cid: int, tid: int) -> Token:
         tok = s.get(Token, tid)
         if tok is None or tok.campaign_id != cid:
@@ -838,6 +874,7 @@ def build(app) -> APIRouter:
                 if as_ is not None:
                     out["as"] = as_
             tokens, drawings = [], []
+            known_view = None
             views = Views(s, looks)
             out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, uid, cid, views)
             if sc is not None:
@@ -864,6 +901,8 @@ def build(app) -> APIRouter:
                     # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
                                 for lit in [[pt for pt in d.get("points", []) if known_view.point(pt[0], pt[1])]] if lit]
+            out["templates"] = templates_for(sc, tokens, None if gm else uid, known_view if not gm else None) \
+                if sc is not None else []
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
 
     # --- tokens ---------------------------------------------------------------------------------------
@@ -1477,6 +1516,94 @@ def build(app) -> APIRouter:
             sc.drawings = []
             return [as_dict(append(s, cid, user.id, "drawings.cleared", {"scene": sid}, "gm")),
                     table_notice(s, cid, user.id)]
+        await emit(cid, await db.write(save))
+        return {"ok": True}
+
+    # --- templates (T3.12) ----------------------------------------------------------------------------
+    def viewer_templates(s, cid: int, sc: Scene, uid: int, gm: bool) -> list[dict]:
+        looks = Looks(cid)
+        views = Views(s, looks)
+        if gm:
+            toks = [full_token(s, tok, looks, views) for tok in
+                    s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
+            return templates_for(sc, toks, None, None)
+        view = views.get(sc.id, uid)
+        toks = [p for t in views.tokens(sc.id) for p in [project_token(t, False, uid, view)] if p]
+        known_view = PV.View(known(s, sc, uid, view)[0]) if sc.vision == "dynamic" else view
+        return templates_for(sc, toks, uid, known_view)
+
+    def template_events(s, cid: int, actor: int, sid: int, t: dict | None, tid: str) -> list:
+        ev = ("template.changed", {"scene": sid, "template": t}) if t else ("template.removed", {"scene": sid, "id": tid})
+        return [as_dict(append(s, cid, actor, ev[0], ev[1], "gm")), table_notice(s, cid, actor)]
+
+    def checked_template(sc: Scene, t: dict) -> dict:
+        try:
+            out = TP.clean(t, sc.cols, sc.rows)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        if not COLOR.match(t.get("color") or ""):
+            raise HTTPException(422, "colours are #rrggbb")
+        return {**out, "color": t["color"]}
+
+    @r.post("/scenes/{sid}/templates")
+    async def place_template(cid: int, sid: int, body: NewTemplate, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc = scene_of(s, cid, sid)
+            if not gm and shown_scene_id(s, cid, user.id) != sid:
+                raise HTTPException(404, "no such scene")
+            t = checked_template(sc, body.model_dump())
+            have = list(sc.templates or [])
+            if len(have) >= MAX_TEMPLATES:
+                raise HTTPException(422, f"a scene holds at most {MAX_TEMPLATES} templates; clear some first")
+            if not gm and sum(1 for x in have if x.get("by") == user.id) >= MAX_TEMPLATES_EACH:
+                raise HTTPException(422, f"you have {MAX_TEMPLATES_EACH} templates here; remove some first")
+            t = {"id": secrets.token_hex(4), "by": user.id, **t}
+            sc.templates = [*have, t]
+            s.flush()
+            mine = next(x for x in viewer_templates(s, cid, sc, user.id, gm) if x["id"] == t["id"])
+            return mine, template_events(s, cid, user.id, sid, t, t["id"])
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    def own_template(s, cid: int, sid: int, tid: str, uid: int, gm: bool) -> tuple[Scene, dict]:
+        sc = scene_of(s, cid, sid)
+        t = next((x for x in (sc.templates or []) if x.get("id") == tid), None)
+        if t is None or (not gm and shown_scene_id(s, cid, uid) != sid):
+            raise HTTPException(404, "no such template")
+        if not gm and t.get("by") != uid:
+            raise HTTPException(403, "you can change only your own templates")
+        return sc, t
+
+    @r.patch("/scenes/{sid}/templates/{tid}")
+    async def move_template(cid: int, sid: int, tid: str, body: TemplateEdit, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc, t = own_template(s, cid, sid, tid, user.id, gm)
+            new = {**t, **body.model_dump(exclude_none=True)}
+            new = {"id": t["id"], "by": t["by"], **checked_template(sc, new)}
+            sc.templates = [new if x.get("id") == tid else x for x in sc.templates]
+            s.flush()
+            mine = next(x for x in viewer_templates(s, cid, sc, user.id, gm) if x["id"] == tid)
+            return mine, template_events(s, cid, user.id, sid, new, tid)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/scenes/{sid}/templates/{tid}")
+    async def remove_template(cid: int, sid: int, tid: str, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def save(s):
+            sc, _ = own_template(s, cid, sid, tid, user.id, gm)
+            sc.templates = [x for x in sc.templates if x.get("id") != tid]
+            return template_events(s, cid, user.id, sid, None, tid)
         await emit(cid, await db.write(save))
         return {"ok": True}
 

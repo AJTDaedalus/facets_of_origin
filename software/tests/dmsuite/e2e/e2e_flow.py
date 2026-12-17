@@ -669,5 +669,17 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         expect(dm.get_by_test_id("token")).to_have_count(2)
         dm.get_by_test_id("view-as").select_option("")
         expect(dm.get_by_test_id("token")).to_have_count(3)
+
+        # T3.12: Aria drops a 10 ft sphere on Goblin 2 by her torchlight; both tables see whom it catches
+        p1.get_by_test_id("tool-template").click()
+        p1.get_by_test_id("tpl-shape").select_option("sphere")
+        p1.get_by_test_id("tpl-size").fill("10")
+        click_square(p1, 1, 7)
+        for pg in (p1, dm):
+            expect(pg.get_by_test_id("template")).to_have_count(1)
+            expect(pg.get_by_test_id("tpl-row")).to_contain_text("10 ft sphere: Goblin 2")
+            expect(pg.get_by_test_id("caught")).to_have_count(1)
+        p1.get_by_test_id("tpl-remove").click()
+        expect(dm.get_by_test_id("template")).to_have_count(0)
         assert errors == []
         browser.close()

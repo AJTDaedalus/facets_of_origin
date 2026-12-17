@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { aim, outline, type Draft as TplDraft, type Shape as TplShape } from "../lib/templates";
   // The table's map (TASKS T2.4-T2.8), drawn in SVG (DECISIONS P2-D1): the scene image and grid, tokens,
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
   // choose what everyone, or one player, is shown. Positions from the server are in squares.
@@ -25,7 +26,19 @@
   let tokens = $state<any[]>([]);
   let drawings = $state<any[]>([]);
   let diagonals = $state<Rule>("five");
-  let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog" | "walls">("move");
+  let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog" | "walls" | "template">("move");
+  // area templates (T3.12): the stored ones, and one being placed (origin on pointer down, aim on drag)
+  let templates = $state<any[]>([]);
+  let tplShape = $state<TplShape>("sphere");
+  let tplSize = $state(20);
+  let tplWidth = $state(5);
+  let tplDraft = $state<TplDraft | null>(null);
+  const caughtBy = $derived(new Set(templates.flatMap((t) => t.hits ?? [])));
+  async function removeTemplate(id: string) {
+    error = "";
+    try { await api("DELETE", `/api/campaigns/${campaign}/scenes/${scene!.id}/templates/${id}`); await load(); }
+    catch (e) { error = (e as Error).message; }
+  }
   let selected = $state<number | null>(null);
   let penColor = $state("#d03030");
   let gmLayer = $state(false);
@@ -150,7 +163,7 @@
       settleClaims();
       if (dragTok && !tokens.some((x) => x.id === dragTok!.id)) dragTok = null;
       if (selected !== null && !tokens.some((x) => x.id === selected)) selected = null;
-      drawings = t.drawings; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
+      drawings = t.drawings; templates = t.templates ?? []; diagonals = t.diagonals; initiative = t.initiative; fog = t.fog ?? null;
       vision = t.vision ?? null; doors = t.doors ?? [];
       if (selSeg !== null && !(t.scene?.walls?.segments ?? []).some((w: Seg) => w.id === selSeg)) selSeg = null;
       if (selLight !== null && !(t.scene?.walls?.lights ?? []).some((l: Light) => l.id === selLight)) selLight = null;
@@ -259,6 +272,11 @@
     if (tool === "ruler") { ruler = { x1: at.x, y1: at.y, x2: at.x, y2: at.y }; return; }
     if (tool === "draw") { pen = [[Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))]]; return; }
     if (tool === "fog" && isGm && !viewAs) { fogBox = { x1: at.x, y1: at.y, x2: at.x, y2: at.y, hide: ev.shiftKey }; return; }
+    if (tool === "template") {
+      tplDraft = { shape: tplShape, origin: [snapHalf(at.x, ev.altKey), snapHalf(at.y, ev.altKey)], size: tplSize, angle: 0,
+                   width: tplWidth };
+      return;
+    }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
     if (tool === "walls" && isGm && !viewAs) { wallDown(at, ev.altKey); return; }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
@@ -320,6 +338,7 @@
     }
     if (ruler) { const at = sq(ev); ruler = { ...ruler, x2: at.x, y2: at.y }; return; }
     if (fogBox) { const at = sq(ev); fogBox = { ...fogBox, x2: at.x, y2: at.y }; return; }
+    if (tplDraft) { tplDraft = { ...tplDraft, angle: aim(tplDraft.origin, sq(ev), ev.altKey) }; return; }
     if (pen) { const raw = sq(ev);                // keep the stroke on the map (review K7)
                const at = { x: Math.min(scene!.cols, Math.max(0, raw.x)), y: Math.min(scene!.rows, Math.max(0, raw.y)) };
                const last = pen[pen.length - 1];
@@ -344,6 +363,13 @@
       const r = [Math.floor(Math.min(b.x1, b.x2)), Math.floor(Math.min(b.y1, b.y2)),
                  Math.ceil(Math.max(b.x1, b.x2)), Math.ceil(Math.max(b.y1, b.y2))];
       if (r[2] > r[0] && r[3] > r[1]) await setFog(b.hide ? { hide: r } : { reveal: r });
+      return;
+    }
+    if (tplDraft) {
+      const t = tplDraft; tplDraft = null;
+      try { await api("POST", `/api/campaigns/${campaign}/scenes/${scene!.id}/templates`,
+                      { shape: t.shape, origin: t.origin, size: t.size, angle: t.angle, width: t.width }); await load(); }
+      catch (e) { error = (e as Error).message; }
       return;
     }
     if (pen) {
@@ -481,7 +507,7 @@
         <button class="ghost small" onclick={() => zoom(0.8)}>+</button>
         <button class="ghost small" onclick={() => zoom(1.25)}>−</button>
         <button class="ghost small" onclick={fit}>Fit</button>
-        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
+        {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ["template", "Template"], ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
           <button class="small" class:ghost={tool !== k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
         {/each}
         {#if tool === "draw"}
@@ -489,6 +515,15 @@
           {#if isGm}<label class="row small-text"><input type="checkbox" bind:checked={gmLayer} /> GM layer</label>{/if}
           <button class="ghost small" onclick={eraseMine}>Undo my last</button>
           {#if isGm}<button class="ghost small" onclick={clearAll}>Clear all</button>{/if}
+        {/if}
+        {#if tool === "template"}
+          <select bind:value={tplShape} data-testid="tpl-shape">
+            {#each ["sphere", "cone", "cube", "line"] as k}<option value={k}>{k}</option>{/each}</select>
+          <label class="row small-text">{tplShape === "sphere" ? "radius" : tplShape === "cube" ? "side" : "length"}
+            <input type="number" min="5" max="1000" step="5" bind:value={tplSize} data-testid="tpl-size" /> ft</label>
+          {#if tplShape === "line"}<label class="row small-text">width
+            <input type="number" min="5" max="60" step="5" bind:value={tplWidth} /> ft</label>{/if}
+          <span class="muted small-text">press at the origin, drag to aim</span>
         {/if}
         {#if tool === "fog" && isGm}
           <label class="row small-text"><input type="checkbox" checked={fog?.enabled ?? false}
@@ -573,6 +608,16 @@
                     fill="none" stroke={d.color} stroke-width={d.width * scene.grid} stroke-linecap="round" stroke-linejoin="round"
                     stroke-dasharray={d.layer === "gm" ? `${scene.grid / 4} ${scene.grid / 6}` : undefined} data-testid="drawing" />
         {/each}
+        {#each templates as t (t.id)}
+          <polygon points={t.outline.map((p: number[]) => `${p[0] * scene!.grid},${p[1] * scene!.grid}`).join(" ")}
+                   fill={t.color} fill-opacity="0.18" stroke={t.color} stroke-width={scene.grid * 0.04} pointer-events="none"
+                   data-testid="template" data-shape={t.shape} />
+        {/each}
+        {#if tplDraft}
+          <polygon points={outline(tplDraft).map((p) => `${p[0] * scene!.grid},${p[1] * scene!.grid}`).join(" ")}
+                   fill="#e0583a" fill-opacity="0.12" stroke="#e0583a" stroke-dasharray={`${scene.grid / 6}`}
+                   stroke-width={scene.grid * 0.04} pointer-events="none" />
+        {/if}
         {#if pen}<polyline points={pen.map((p) => `${p[0] * scene!.grid},${p[1] * scene!.grid}`).join(" ")} fill="none"
                            stroke={penColor} stroke-width={0.08 * scene.grid} stroke-linecap="round" />{/if}
         {#each tokens as t (t.id)}
@@ -591,6 +636,8 @@
             {#if t.id === turnToken}<circle r={r * 1.12} fill="none" stroke="#ffd84a" stroke-width={g * 0.1}
                                             stroke-dasharray={`${g / 6} ${g / 10}`} data-testid="turn-ring" />{/if}
             <circle r={r * 0.92} fill="none" stroke={t.id === selected ? "#ffd84a" : "#111"} stroke-width={t.id === selected ? g * 0.08 : g * 0.04} />
+            {#if caughtBy.has(t.id)}<circle r={r * 1.05} fill="none" stroke="#e0583a" stroke-width={g * 0.06}
+                                            stroke-dasharray={`${g / 8}`} data-testid="caught" />{/if}
             {#if t.hp !== undefined && t.hp !== null && t.hp_max}
               <rect x={-r * 0.8} y={r * 0.78} width={r * 1.6} height={g * 0.12} fill="#300" />
               <rect x={-r * 0.8} y={r * 0.78} width={r * 1.6 * Math.max(0, Math.min(1, t.hp / t.hp_max))} height={g * 0.12}
@@ -659,6 +706,18 @@
         {/each}
       </svg>
       <div class="under">
+        {#if templates.length}
+          <div class="stack small-text" data-testid="templates">
+            {#each templates as t (t.id)}
+              {@const names = tokens.filter((k) => (t.hits ?? []).includes(k.id)).map((k) => k.name)}
+              <div class="row" data-testid="tpl-row"><span class="swatch" style:background={t.color}></span>
+                <span class="grow">{t.size} ft {t.shape}: {names.length ? names.join(", ") : "no one"}</span>
+                {#if isGm && !viewAs || t.by === me}
+                  <button class="ghost small" onclick={() => removeTemplate(t.id)} data-testid="tpl-remove">Remove</button>{/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
         {#if sel}<TokenPanel {campaign} token={sel} isGm={isGm && !viewAs} {me} changed={load} {roll}
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
                                          .map((t) => ({ id: t.id, name: t.name }))} />{/if}
@@ -690,6 +749,7 @@
   .under > :global(*) { flex: 1; min-width: 240px; }
   .tok { cursor: pointer; }
   .door circle { cursor: pointer; }
+  .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; }
   .hidden-tok { opacity: 0.45; }
   .gm-tok circle { stroke-dasharray: 4 3; }
   .ping { animation: ping 2s ease-out forwards; transform-box: fill-box; transform-origin: center; }
