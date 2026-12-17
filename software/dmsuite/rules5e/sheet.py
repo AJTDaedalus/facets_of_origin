@@ -241,7 +241,7 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         "initiative": checks["dex"],
         "ac": ac, "attacks": attacks, "spellcasting": casting, "slots": slots,
         "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
-        "speed": speed, "effects": effects,
+        "speed": speed, "effects": effects, "darkvision": R.darkvision_of_race(race),
         "class_line": " / ".join(f"{(info[c].get('name') or c.title())} {l}" for c, l in classes.items()),
     }
 

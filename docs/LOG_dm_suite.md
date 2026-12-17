@@ -127,3 +127,28 @@
   root: clicks outside the scrolled viewport, moves onto occupied squares, and claims released too early.
   It then passed 8 runs in a row.
 - Verified with `python -m dmsuite check`: 445 pytest tests and both browser flows.
+
+## 2026-12-16: Phase 3 planned; vision on the server (T3.1–T3.6)
+
+- Phase 2 merged as #49–#53. The Phase 3 plan is in `docs/TASKS_dm_suite.md` (T3.1–T3.18, five PRs) with
+  decisions P3-D1 to P3-D9.
+- T3.1: `table/walls.py` turns the stored `.dd2vtt` walls into typed segments (wall, door, window) and
+  lights in feet, with a `rev` for caching. A raw file always gives the same rev.
+- T3.2: `table/vision.py`. A first version subtracted each wall's shadow with shapely. It was exact but
+  took 44 ms on a mapgen cave (173 segments), so I replaced it with an angular ray sweep in numpy
+  (6 to 14 ms on the cave, under 1 ms on a cellar). The differential test against a brute-force ray cast
+  caught one bug in the sweep: where two walls cross, or a wall leaves the map, no ray was aimed, so
+  the polygon cut the corner. The lines are now noded with shapely first. I ran the differential test
+  once at 1,500 random layouts, and it passed. The suite runs 60.
+- T3.3: `table/light.py`, covering ambient light, scene lights and carried lights blocked by walls,
+  darkvision from the stat block or the race (moved into `rules5e/core.py`), blindsight, and blindness.
+- T3.4: `table/view.py` and the routes. Each player's view is the union of what their tokens see, plus
+  any area the GM revealed. Under dynamic vision, players get bare `table.changed` notices on `u:<id>`,
+  only when their own view or the tokens they get changed. Explored areas are kept per player and
+  scene (migration 0006). The API tests found a real bug: where a wall meets a lit area, the
+  intersection left zero-area lines, which were stored as "explored". Only polygon parts are kept now.
+- T3.5–T3.6: wall, door and light editing for GMs. Players open unlocked doors they can see and
+  stand next to. Secret doors look like walls to players. Players' moves need a path that crosses no
+  wall, window or closed door, within the straight distance plus half again.
+- Sheet edits and level-ups didn't tell the table anything, a Phase 2 gap. They now send the token
+  events, so a PC who becomes blinded loses their view.

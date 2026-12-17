@@ -4,6 +4,7 @@ Players only ever receive the scene they're shown, projected for them (DESIGN D-
 that scene uses. GMs can look at any scene of their campaign.
 """
 import asyncio
+import json
 import math
 import secrets
 from pathlib import Path
@@ -20,9 +21,13 @@ from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.rules5e.core import CONDITIONS
 from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
-from dmsuite.storage.models import Asset, Campaign, Character, Membership, Scene, TableState, Token, User
+from dmsuite.storage.models import Asset, Campaign, Character, Explored, Membership, Scene, TableState, Token, User
 from dmsuite.rules5e.dice import roll as roll_dice
 from dmsuite.table import fog as F
+from dmsuite.table import light as L
+from dmsuite.table import view as PV
+from dmsuite.table import walls as W
+from dmsuite.table.movement import can_move
 from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
 from dmsuite.table.events import append, as_dict
@@ -41,7 +46,24 @@ class ImportBody(BaseModel):
 
 
 class SceneEdit(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    model_config = {"extra": "forbid"}
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    light: Literal["bright", "dim", "dark"] | None = None
+    vision: Literal["manual", "dynamic"] | None = None
+
+
+class CustomLight(BaseModel):
+    model_config = {"extra": "forbid"}
+    bright: int = Field(ge=0, le=300)
+    dim: int = Field(ge=0, le=300)
+
+
+class TokenVision(BaseModel):
+    """None for darkvision or blindsight means the stat block's or race's own (in feet)."""
+    model_config = {"extra": "forbid"}
+    darkvision: int | None = Field(default=None, ge=0, le=300)
+    blindsight: int | None = Field(default=None, ge=0, le=300)
+    light: Literal["torch", "lantern", "light", "candle"] | CustomLight | None = None
 
 
 class Activate(BaseModel):
@@ -83,6 +105,39 @@ class TokenEdit(BaseModel):
     controllers: list[int] | None = Field(default=None, max_length=10)
     art: str | None = None
     color: str | None = None
+    vision: TokenVision | None = None
+
+
+Point2 = tuple[float, float]
+
+
+class WallEdit(BaseModel):
+    """One change to a scene's walls. `op` is add, move, set or delete for wall segments, and add_light,
+    set_light or delete_light for lights. Positions in squares, light radii in feet."""
+    model_config = {"extra": "forbid"}
+    op: Literal["add", "move", "set", "delete", "add_light", "set_light", "delete_light"]
+    id: int | None = None
+    kind: Literal["wall", "door", "window"] | None = None
+    a: Point2 | None = None
+    b: Point2 | None = None
+    closed: bool | None = None
+    locked: bool | None = None
+    secret: bool | None = None
+    x: float | None = None
+    y: float | None = None
+    dim: int | None = Field(default=None, ge=0, le=300)
+    bright: int | None = Field(default=None, ge=0, le=300)
+    color: str | None = None
+
+
+class WallEdits(BaseModel):
+    model_config = {"extra": "forbid"}
+    edits: list[WallEdit] = Field(min_length=1, max_length=200)
+
+
+class DoorEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    closed: bool
 
 
 class FogEdit(BaseModel):
@@ -129,18 +184,25 @@ class InitNext(BaseModel):
 MAX_DRAWINGS = 500
 MAX_DRAWINGS_EACH = 100
 MAX_COMBATANTS = 60
+MAX_SEGMENTS = 5000
+MAX_LIGHTS = 200
 SIZES_OK = (0.5, 1, 2, 3, 4)
 
 
 def scene_for_gm(sc: Scene) -> dict:
-    w = sc.walls or {}
-    return {**scene_for_player(sc), "source": sc.source,
-            "walls": {k: len(v) for k, v in w.items() if isinstance(v, list)}}
+    return {**scene_for_player(sc), "source": sc.source, "walls": W.normalize(sc.walls)}
 
 
 def scene_for_player(sc: Scene) -> dict:
     return {"id": sc.id, "name": sc.name, "asset": sc.asset, "width": sc.width, "height": sc.height,
-            "grid": sc.grid, "cols": sc.cols, "rows": sc.rows}
+            "grid": sc.grid, "cols": sc.cols, "rows": sc.rows, "light": sc.light or "bright",
+            "vision": sc.vision or "manual"}
+
+
+def scene_dict(sc: Scene) -> dict:
+    """What the vision code reads of a scene."""
+    return {"id": sc.id, "walls": sc.walls, "fog": sc.fog or {}, "light": sc.light or "bright",
+            "vision": sc.vision or "manual", "cols": sc.cols, "rows": sc.rows}
 
 
 def build(app) -> APIRouter:
@@ -201,12 +263,22 @@ def build(app) -> APIRouter:
                 self.look = Lookup(app.state.compendium, app.state.packs, self.cid)
             return self.look
 
-    def full_token(s, tok: Token, looks: Looks) -> dict:
+    def monster_data(cid: int, slug: str | None, looks) -> dict:
+        if not slug:
+            return {}
+        looks.get()
+        e = app.state.packs.index.get("monster", slug, campaign_id=cid) or app.state.compendium.get("monster", slug)
+        return (e or {}).get("data") or {}
+
+    def base_token(s, tok: Token, looks: Looks) -> dict:
+        """A token as GMs see it, without `fogged` (which depends on the players' views)."""
+        vis = dict(tok.vision or {})
         out = {"id": tok.id, "scene": tok.scene_id, "kind": tok.kind, "name": tok.name, "x": tok.x, "y": tok.y,
                "size": tok.size, "layer": tok.layer, "hidden": tok.hidden, "hp": tok.hp, "hp_max": tok.hp_max,
                "temp_hp": tok.temp_hp, "ac": tok.ac, "conditions": list(tok.conditions or []),
                "controllers": sorted(set(tok.controllers or [])), "art": tok.art, "color": tok.color,
-               "monster": tok.monster, "character": tok.character_id}
+               "monster": tok.monster, "character": tok.character_id, "vision": vis, "light": vis.get("light")}
+        senses = {"darkvision": 0, "blindsight": 0}
         if tok.kind == "pc" and tok.character_id is not None:
             ch = s.get(Character, tok.character_id)
             if ch is not None:
@@ -215,30 +287,154 @@ def build(app) -> APIRouter:
                     d = derive(sheet, looks.get())
                     out.update(name=sheet.name, hp=sheet.hp.current, hp_max=d["max_hp"], temp_hp=sheet.hp.temp,
                                ac=d["ac"], conditions=sorted(sheet.conditions))
+                    senses["darkvision"] = d.get("darkvision", 0)
                 except Exception:
                     pass
                 out["controllers"] = sorted(set(out["controllers"]) | {ch.owner_id})
-        if tok.kind != "pc":                        # players always see their party; fog hides the rest
-            sc = s.get(Scene, tok.scene_id)
-            out["fogged"] = not F.token_visible(sc.fog if sc else None, tok.x, tok.y, tok.size)
+        elif tok.kind == "monster":
+            senses = L.senses_of_monster(monster_data(tok.campaign_id, tok.monster, looks))
+        for k in ("darkvision", "blindsight"):            # the GM's settings win over the defaults
+            if isinstance(vis.get(k), int) and not isinstance(vis.get(k), bool):
+                senses[k] = vis[k]
+        out["senses"] = senses
         return out
 
-    def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None) -> list:
-        """The GM copy, and for players a bare notice if what players could see changed. Players then fetch
-        their own projected table, so nothing from a scene they aren't shown reaches them (review K1)."""
+    class Views:
+        """Each player's view of each scene, worked out once per request or write (DECISIONS P3-D1). Make a
+        new one after changing anything a view depends on."""
+        def __init__(self, s, looks: Looks):
+            self.s, self.looks = s, looks
+            self.toks: dict[int, list] = {}
+            self.memo: dict[tuple, tuple] = {}
+            self.lits: dict[int, object] = {}
+            self.scenes: dict[int, Scene | None] = {}
+
+        def scene(self, sid: int) -> Scene | None:
+            if sid not in self.scenes:
+                self.scenes[sid] = self.s.get(Scene, sid)
+            return self.scenes[sid]
+
+        def tokens(self, sid: int) -> list[dict]:
+            if sid not in self.toks:
+                self.toks[sid] = [base_token(self.s, t, self.looks) for t in
+                                  self.s.scalars(select(Token).where(Token.scene_id == sid).order_by(Token.id))]
+            return self.toks[sid]
+
+        def full(self, sid: int, uid: int) -> tuple:
+            if (sid, uid) not in self.memo:
+                sc = self.scene(sid)
+                if sc is None:
+                    self.memo[(sid, uid)] = (PV.View(PV.Polygon(), "none"), PV.Polygon())
+                else:
+                    d = scene_dict(sc)
+                    toks = self.tokens(sid) if d["vision"] == "dynamic" else []
+                    if d["vision"] == "dynamic" and d["light"] == "dark" and sid not in self.lits:
+                        self.lits[sid] = PV.scene_lit(W.normalize(d["walls"]), (d["cols"], d["rows"]), "dark", toks)
+                    self.memo[(sid, uid)] = PV.player_view(d, toks, uid, self.lits.get(sid))
+            return self.memo[(sid, uid)]
+
+        def get(self, sid: int, uid: int) -> PV.View:
+            return self.full(sid, uid)[0]
+
+    def watchers(s, cid: int, sid: int) -> list[int]:
+        """Players (and spectators) shown this scene."""
+        return [u for u in player_ids(s, cid) if shown_scene_id(s, cid, u) == sid]
+
+    def full_token(s, tok: Token, looks: Looks, views: "Views | None" = None) -> dict:
+        """A token as GMs get it: `fogged` is true when no player shown its scene can see it."""
+        out = base_token(s, tok, looks)
+        if tok.kind != "pc":                        # players always see their party; fog hides the rest
+            views = views or Views(s, looks)
+            out["fogged"] = not any(views.get(tok.scene_id, u).token(out) for u in watchers(s, tok.campaign_id, tok.scene_id)) \
+                if (views.scene(tok.scene_id) and views.scene(tok.scene_id).vision == "dynamic") else \
+                not F.token_visible(views.scene(tok.scene_id).fog if views.scene(tok.scene_id) else None, tok.x, tok.y, tok.size)
+        return out
+
+    def seen(full: dict, uid: int, views: "Views") -> dict | None:
+        """A token as one player gets it, or None."""
+        return project_token(full, False, uid, views.get(full["scene"], uid))
+
+    def snapshot(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None) -> dict:
+        """For each player shown the scene: their view and the tokens they get, to compare after a change."""
+        views = views or Views(s, looks)
+        out = {}
+        for u in watchers(s, cid, sid):
+            v = views.get(sid, u)
+            toks = frozenset(json.dumps(p, sort_keys=True) for t in views.tokens(sid)
+                             for p in [project_token(t, False, u, v)] if p is not None)
+            out[u] = (v.sig, toks)
+        return out
+
+    def scene_notices(s, cid: int, actor: int | None, sid: int, before: dict, looks: Looks) -> list:
+        """A bare `table.changed` to each player whose view of the scene changed, and the explored areas
+        brought up to date (DECISIONS P3-D3)."""
+        s.flush()
+        views = Views(s, looks)
+        after = snapshot(s, cid, sid, looks, views)
+        evs = [as_dict(append(s, cid, actor, "table.changed", {}, f"u:{u}"))
+               for u in sorted(set(before) | set(after)) if before.get(u) != after.get(u)]
+        remember_explored(s, cid, sid, looks, views)
+        return evs
+
+    def remember_explored(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None) -> None:
+        sc = s.get(Scene, sid)
+        if sc is None or sc.vision != "dynamic":
+            return
+        views = views or Views(s, looks)
+        for u in watchers(s, cid, sid):
+            own = views.full(sid, u)[1]
+            if own.is_empty:
+                continue
+            row = s.get(Explored, (sid, u))
+            if row is None:
+                row = Explored(scene_id=sid, user_id=u, area=None)
+                s.add(row)
+            new = PV.remember(row.area, own)
+            if new is not row.area:
+                row.area = new
+
+    def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None,
+                     snap: dict | None = None) -> list:
+        """The GM copy, and for players bare notices if what they could see changed. Players then fetch their
+        own projected table, so nothing from a scene they aren't shown reaches them (review K1)."""
         evs = []
         if after is not None:
             evs.append(as_dict(append(s, cid, actor, "token.changed", {"token": after}, "gm")))
         else:
             evs.append(as_dict(append(s, cid, actor, "token.removed", {"id": tid, "scene": scene}, "gm")))
+        if snap is not None:
+            return evs + scene_notices(s, cid, actor, scene, snap, Looks(cid))
         viewers = {None, *(before or {}).get("controllers", []), *(after or {}).get("controllers", [])}
         if any((project_token(before, False, v) if before else None) != (project_token(after, False, v) if after else None)
                for v in viewers):
             evs.append(table_notice(s, cid, actor))
         return evs
 
+    def snap_if_dynamic(s, cid: int, sid: int, looks: Looks) -> dict | None:
+        sc = s.get(Scene, sid)
+        return snapshot(s, cid, sid, looks) if sc is not None and sc.vision == "dynamic" else None
+
     def table_notice(s, cid: int, actor: int | None) -> dict:
         return as_dict(append(s, cid, actor, "table.changed", {}, "players"))
+
+    def character_changed(s, cid: int, actor: int, char_id: int, change) -> list:
+        """Run `change()` on a character's sheet and tell the table about each of its tokens: the GM copy, and
+        players' notices as for any token change (a blinded PC sees nothing under dynamic vision)."""
+        looks = Looks(cid)
+        toks = list(s.scalars(select(Token).where(Token.character_id == char_id)))
+        before = {t.id: full_token(s, t, looks) for t in toks}
+        snaps = {sid: snap_if_dynamic(s, cid, sid, looks) for sid in {t.scene_id for t in toks}}
+        change()
+        s.flush()
+        evs = []
+        for t in toks:
+            after = full_token(s, t, looks)
+            if after != before[t.id]:
+                evs += token_events(s, cid, actor, t.id, t.scene_id, before[t.id], after, snaps[t.scene_id])
+                snaps[t.scene_id] = snap_if_dynamic(s, cid, t.scene_id, looks)
+        return evs
+
+    app.state.character_changed = character_changed
 
     def check_place(sc: Scene, x: float, y: float, size: float) -> None:
         for v, n, what in ((x, sc.cols, "x"), (y, sc.rows, "y")):
@@ -263,17 +459,19 @@ def build(app) -> APIRouter:
         return sorted(set(conds))
 
     # --- initiative helpers ----------------------------------------------------------------------------
-    def tracker_view(s, tr: Tracker, gm: bool, looks, uid: int | None = None, cid: int | None = None) -> dict:
+    def tracker_view(s, tr: Tracker, gm: bool, looks, uid: int | None = None, cid: int | None = None,
+                     views: "Views | None" = None) -> dict:
         """GMs get everything. A player doesn't see entries for tokens they can't see or that are on a scene
         they aren't shown, the dex and tiebreak, or whose turn it is while such a combatant has it."""
         if gm:
             return tr.to_dict()
         scene = shown_scene_id(s, cid, uid) if cid is not None else None
+        views = views or Views(s, looks)
         shown = []
         for e in tr.order():
             if e.get("token") is not None:
                 tok = s.get(Token, e["token"])
-                if tok is None or tok.scene_id != scene or project_token(full_token(s, tok, looks), False, uid) is None:
+                if tok is None or tok.scene_id != scene or seen(base_token(s, tok, looks), uid, views) is None:
                     continue
             pc = e.get("token") is not None and tok is not None and tok.kind == "pc"
             # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
@@ -293,7 +491,8 @@ def build(app) -> APIRouter:
                                                                  Membership.role.in_(("player", "spectator")))))
 
     def player_views(s, cid: int, tr: Tracker, looks) -> dict:
-        return {u: tracker_view(s, tr, False, looks, u, cid) for u in player_ids(s, cid)}
+        views = Views(s, looks)
+        return {u: tracker_view(s, tr, False, looks, u, cid, views) for u in player_ids(s, cid)}
 
     def initiative_events(s, cid: int, actor: int, before_players: dict, tr: Tracker, looks,
                           before_gm: dict | None = None) -> list:
@@ -347,7 +546,8 @@ def build(app) -> APIRouter:
     def visible_here(s, tok: Token, full: dict, uid: int) -> None:
         """For players: a token that's hidden, on the GM layer or on a scene they aren't shown answers like a
         missing one, so status codes don't tell them apart (review K2)."""
-        if project_token(full, False, uid) is None or shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id:
+        if shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id or \
+                seen(full, uid, Views(s, Looks(tok.campaign_id))) is None:
             raise HTTPException(404, "no such token")
 
     # --- assets -----------------------------------------------------------------------------------------
@@ -360,9 +560,9 @@ def build(app) -> APIRouter:
             if allowed and m.role not in GM:
                 sid = shown_scene_id(s, cid, user.id)
                 sc = s.get(Scene, sid) if sid is not None else None
+                views = Views(s, Looks(cid))
                 allowed = sc is not None and (sc.asset == h or any(       # fog counts too (review F6)
-                    project_token(full_token(s, t, Looks(cid)), False, user.id) is not None
-                    for t in s.scalars(select(Token).where(Token.scene_id == sc.id, Token.art == h))))
+                    seen(t, user.id, views) is not None for t in views.tokens(sc.id) if t["art"] == h))
         p = store.path(h) if allowed else None
         if p is None:
             raise HTTPException(404, "no such image")
@@ -442,15 +642,53 @@ def build(app) -> APIRouter:
     @r.patch("/scenes/{sid}")
     async def edit_scene(cid: int, sid: int, body: SceneEdit, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
-        name = body.name.strip()
-        if not name:
+        fields = body.model_dump(exclude_unset=True)
+        if not fields or any(v is None for v in fields.values()):
+            raise HTTPException(422, "nothing to change")
+        if "name" in fields and not fields["name"].strip():
             raise HTTPException(422, "a scene needs a name")
+        looks = Looks(cid)
 
         def save(s):
             sc = scene_of(s, cid, sid)
-            sc.name = name
-            return scene_for_gm(sc)
-        return await db.write(save)
+            snap = snapshot(s, cid, sid, looks)
+            if "name" in fields:
+                sc.name = fields["name"].strip()
+            for k in ("light", "vision"):
+                if k in fields:
+                    setattr(sc, k, fields[k])
+            evs = []
+            if set(fields) & {"light", "vision"}:
+                evs = [as_dict(append(s, cid, user.id, "scene.settings", {"scene": sid, "light": sc.light,
+                                                                          "vision": sc.vision}, "gm"))]
+                evs += scene_notices(s, cid, user.id, sid, snap, looks)
+            return scene_for_gm(sc), evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/scenes/{sid}/explored")
+    async def forget_explored(cid: int, sid: int, user: int | None = None, me: User = Depends(current_user)):
+        """Clear what players have explored of a scene: one player's, or everyone's."""
+        require_role(app, me, cid, GM)
+        looks = Looks(cid)
+
+        def save(s):
+            scene_of(s, cid, sid)
+            snap = snapshot(s, cid, sid, looks)
+            q = select(Explored).where(Explored.scene_id == sid)
+            if user is not None:
+                q = q.where(Explored.user_id == user)
+            for row in s.scalars(q):
+                s.delete(row)
+            s.flush()
+            # nothing in the snapshot covers the memory, so tell everyone shown the scene
+            evs = [as_dict(append(s, cid, me.id, "table.changed", {}, f"u:{u}")) for u in watchers(s, cid, sid)
+                   if user is None or u == user]
+            remember_explored(s, cid, sid, looks)
+            return evs
+        await emit(cid, await db.write(save))
+        return {"ok": True}
 
     @r.delete("/scenes/{sid}")
     async def delete_scene(cid: int, sid: int, user: User = Depends(current_user)):
@@ -539,19 +777,35 @@ def build(app) -> APIRouter:
                 sc = sc if sc is not None and sc.campaign_id == cid else None
                 out = {"scene": scene_for_player(sc) if sc else None}
             tokens, drawings = [], []
-            out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, user.id, cid)
+            views = Views(s, looks)
+            out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, user.id, cid, views)
             if sc is not None:
-                for tok in s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id)):
-                    p = project_token(full_token(s, tok, looks), gm, user.id)
-                    if p is not None:
-                        tokens.append(p)
                 if gm:
+                    tokens = [full_token(s, tok, looks, views) for tok in
+                              s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
                     drawings = list(sc.drawings or [])
-                else:                               # the lit part of each table drawing (review F3)
+                    fog = sc.fog or {}
+                    out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
+                else:
+                    view = views.get(sc.id, user.id)
+                    tokens = [p for t in views.tokens(sc.id) for p in [project_token(t, False, user.id, view)] if p]
+                    known = view
+                    if sc.vision == "dynamic":
+                        row = s.get(Explored, (sc.id, user.id))
+                        explored = PV.from_json(row.area if row else None)
+                        known = PV.View(view.geom if explored is None else PV.unary_union([view.geom, explored]))
+                        out["vision"] = {"visible": PV.to_json(view.geom), "explored": PV.to_json(explored)}
+                        near = known.geom.buffer(0.1) if known.geom is not None and not known.geom.is_empty else None
+                        out["doors"] = [d for d in W.player_doors(W.normalize(sc.walls))
+                                        if near is not None and near.intersects(PV.LineString([d["a"], d["b"]]))]
+                        # the client's fog shows what the player knows: what they see and what they've seen
+                        out["fog"] = {"enabled": True, "revealed": PV.to_json(known.geom)}
+                    else:
+                        fog = sc.fog or {}
+                        out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
+                    # the part of each table drawing the player knows of (review F3)
                     drawings = [{**d, "points": lit} for d in (sc.drawings or []) if d.get("layer") == "token"
-                                for lit in [F.lit_points(sc.fog, d.get("points", []))] if lit]
-                fog = sc.fog or {}
-                out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
+                                for lit in [[pt for pt in d.get("points", []) if known.point(pt[0], pt[1])]] if lit]
             return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
 
     # --- tokens ---------------------------------------------------------------------------------------
@@ -609,10 +863,11 @@ def build(app) -> APIRouter:
                 tok.hp, tok.hp_max, tok.ac = body.hp_max, body.hp_max, body.ac
             check_place(sc, body.x, body.y, tok.size)
             tok.x, tok.y = body.x, body.y
+            snap = snap_if_dynamic(s, cid, sc.id, looks)
             s.add(tok)
             s.flush()
             after = full_token(s, tok, looks)
-            return after, token_events(s, cid, user.id, tok.id, sc.id, None, after)
+            return after, token_events(s, cid, user.id, tok.id, sc.id, None, after, snap)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -624,6 +879,8 @@ def build(app) -> APIRouter:
         fields = body.model_dump(exclude_unset=True)
         if not fields:
             raise HTTPException(422, "nothing to change")
+        if "vision" in fields:
+            fields["vision"] = body.vision.model_dump(exclude_none=False) if body.vision is not None else {}
         if not gm and set(fields) - {"x", "y"}:
             raise HTTPException(403, "players can only move tokens")
         if "color" in fields and (fields["color"] is None or not COLOR.match(fields["color"])):
@@ -647,6 +904,11 @@ def build(app) -> APIRouter:
             sc = s.get(Scene, tok.scene_id)
             size = fields.get("size", tok.size)
             check_place(sc, fields.get("x", tok.x), fields.get("y", tok.y), size)
+            if not gm and ("x" in fields or "y" in fields):            # walls stop players (P3-D4)
+                w = W.normalize(sc.walls)
+                if not can_move(W.blocking(w, "move"), (tok.x, tok.y), (fields.get("x", tok.x), fields.get("y", tok.y)),
+                                size, sc.cols, sc.rows, key=w["rev"]):
+                    raise HTTPException(422, "a wall or a closed door is in the way")
             if "conditions" in fields:
                 fields["conditions"] = check_conditions(fields["conditions"])
             if "controllers" in fields:
@@ -655,13 +917,15 @@ def build(app) -> APIRouter:
                 check_art(s, cid, fields["art"])
             if "name" in fields:
                 fields["name"] = fields["name"].strip() or tok.name
+            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
             for k, v in fields.items():
                 setattr(tok, k, v)
             if tok.hp is not None and tok.hp_max is not None and tok.hp > tok.hp_max:
                 tok.hp = tok.hp_max
             s.flush()
             after = full_token(s, tok, looks)
-            return project_token(after, gm, user.id), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
+            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            return (after if gm else seen(after, user.id, Views(s, looks))), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -691,6 +955,7 @@ def build(app) -> APIRouter:
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
             hp, temp = apply(before["hp"], before["temp_hp"] or 0, before["hp_max"])
+            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
             if tok.kind == "pc" and tok.character_id is not None:
                 ch = s.get(Character, tok.character_id)
                 sheet = Sheet.model_validate(ch.sheet)
@@ -700,7 +965,8 @@ def build(app) -> APIRouter:
                 tok.hp, tok.temp_hp = hp, temp
             s.flush()
             after = full_token(s, tok, looks)
-            return project_token(after, gm, user.id), token_events(s, cid, user.id, tok.id, tok.scene_id, before, after)
+            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            return (after if gm else seen(after, user.id, Views(s, looks))), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -713,18 +979,22 @@ def build(app) -> APIRouter:
         def save(s):
             tok = token_of(s, cid, tid)
             before = full_token(s, tok, looks)
-            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, None)
+            sid = tok.scene_id
+            snap = snap_if_dynamic(s, cid, sid, looks)
             st = s.get(TableState, cid)
-            if st is not None and any(e.get("token") == tid for e in (st.initiative or {}).get("entries", [])):
-                tr = Tracker(st.initiative)
+            tr = Tracker(st.initiative) if st is not None else None
+            fighting = tr is not None and any(e.get("token") == tid for e in tr.entries)
+            if fighting:                       # what players saw of the tracker, while the token was there
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
+            s.delete(tok)
+            s.flush()
+            evs = token_events(s, cid, user.id, tid, sid, before, None, snap)
+            if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
                     tr.remove(e["id"])
                 st.initiative = tr.to_dict()
-                s.delete(tok)
                 s.flush()
-                return evs + initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
-            s.delete(tok)
+                evs += initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
             return evs
         await emit(cid, await db.write(save))
         return {"ok": True}
@@ -742,8 +1012,8 @@ def build(app) -> APIRouter:
         tok = s.get(Token, e["token"])
         if tok is None or tok.kind != "pc":
             return False
-        full = full_token(s, tok, looks)
-        return uid in full["controllers"] and project_token(full, False, uid) is not None
+        full = base_token(s, tok, looks)
+        return uid in full["controllers"] and seen(full, uid, Views(s, looks)) is not None
 
     @r.post("/initiative/add")
     async def init_add(cid: int, body: InitAdd, user: User = Depends(current_user)):
@@ -878,6 +1148,124 @@ def build(app) -> APIRouter:
     async def init_end(cid: int, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         return await change_initiative(cid, user, True, lambda s, tr: tr.end())
+
+    # --- walls, doors and lights (T3.5) ---------------------------------------------------------------
+    def on_map(sc: Scene, *pts) -> None:
+        for p in pts:
+            if p is None or not all(math.isfinite(v) for v in p) or not (0 <= p[0] <= sc.cols and 0 <= p[1] <= sc.rows):
+                raise HTTPException(422, "points must be on the map")
+
+    def apply_wall_edit(sc: Scene, w: dict, e: WallEdit) -> dict:
+        segs, lights = list(w["segments"]), list(w["lights"])
+        if e.op == "add":
+            on_map(sc, e.a, e.b)
+            if e.a == e.b:
+                raise HTTPException(422, "a wall needs two different ends")
+            if len(segs) >= MAX_SEGMENTS:
+                raise HTTPException(422, f"a scene holds at most {MAX_SEGMENTS} walls")
+            nid = max((x["id"] for x in segs), default=0) + 1
+            segs.append(W.segment(nid, e.a, e.b, e.kind or "wall", closed=e.closed is not False,
+                                  locked=bool(e.locked), secret=bool(e.secret)))
+        elif e.op in ("move", "set", "delete"):
+            i = next((n for n, x in enumerate(segs) if x["id"] == e.id), None)
+            if i is None:
+                raise HTTPException(404, f"no wall {e.id}")
+            if e.op == "delete":
+                segs.pop(i)
+            else:
+                x = dict(segs[i])
+                if e.op == "move":
+                    on_map(sc, *(p for p in (e.a, e.b) if p is not None))
+                    x["a"], x["b"] = list(e.a or x["a"]), list(e.b or x["b"])
+                    if x["a"] == x["b"]:
+                        raise HTTPException(422, "a wall needs two different ends")
+                for k in ("kind", "closed", "locked", "secret"):
+                    if getattr(e, k) is not None:
+                        x[k] = getattr(e, k)
+                segs[i] = x
+        elif e.op == "add_light":
+            on_map(sc, (e.x, e.y) if e.x is not None and e.y is not None else None)
+            if e.dim is None:
+                raise HTTPException(422, "a light needs its dim radius in feet")
+            if len(lights) >= MAX_LIGHTS:
+                raise HTTPException(422, f"a scene holds at most {MAX_LIGHTS} lights")
+            nid = max((x["id"] for x in lights), default=0) + 1
+            lights.append(W.light(nid, e.x, e.y, e.dim, e.bright, e.color or "#ffffff"))
+        else:
+            i = next((n for n, x in enumerate(lights) if x["id"] == e.id), None)
+            if i is None:
+                raise HTTPException(404, f"no light {e.id}")
+            if e.op == "delete_light":
+                lights.pop(i)
+            else:
+                x = dict(lights[i])
+                if e.x is not None or e.y is not None:
+                    on_map(sc, (e.x if e.x is not None else x["x"], e.y if e.y is not None else x["y"]))
+                    x["x"], x["y"] = (e.x if e.x is not None else x["x"]), (e.y if e.y is not None else x["y"])
+                dim = e.dim if e.dim is not None else x["dim"]
+                lights[i] = W.light(x["id"], x["x"], x["y"], dim,
+                                    e.bright if e.bright is not None else min(x["bright"], dim), e.color or x["color"])
+        return {**w, "segments": segs, "lights": lights}
+
+    async def change_walls(cid: int, sid: int, user: User, fn, kind: str, payload) -> dict:
+        looks = Looks(cid)
+
+        def save(s):
+            sc = scene_of(s, cid, sid)
+            snap = snapshot(s, cid, sid, looks)
+            w, extra = fn(s, sc, W.normalize(sc.walls))
+            sc.walls = W.bump(w)
+            evs = [as_dict(append(s, cid, user.id, kind, {"scene": sid, **payload(extra)}, "gm"))]
+            return sc.walls, evs + scene_notices(s, cid, user.id, sid, snap, looks)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/scenes/{sid}/walls")
+    async def edit_walls(cid: int, sid: int, body: WallEdits, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        for e in body.edits:
+            if e.color is not None and not COLOR.match(e.color):
+                raise HTTPException(422, "colours are #rrggbb")
+
+        def fn(s, sc, w):
+            for e in body.edits:
+                w = apply_wall_edit(sc, w, e)
+            return w, None
+        return await change_walls(cid, sid, user, fn, "walls.changed", lambda _: {})
+
+    @r.post("/scenes/{sid}/doors/{did}")
+    async def use_door(cid: int, sid: int, did: int, body: DoorEdit, user: User = Depends(current_user)):
+        """GMs open and close any door. A player opens or closes a door they can see, standing within 5 ft of
+        it, unless it's locked."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+
+        def fn(s, sc, w):
+            i = next((n for n, x in enumerate(w["segments"]) if x["id"] == did and x["kind"] == "door"), None)
+            door = w["segments"][i] if i is not None else None
+            if not gm:
+                if door is None or door["secret"] or shown_scene_id(s, cid, user.id) != sid:
+                    raise HTTPException(404, "no such door")
+                views = Views(s, Looks(cid))
+                view = views.get(sid, user.id)
+                line = PV.LineString([door["a"], door["b"]])
+                if view.geom is not None and (view.geom.is_empty or not view.geom.buffer(0.1).intersects(line)):
+                    raise HTTPException(404, "no such door")
+                near = [t for t in PV.eyes(views.tokens(sid), user.id)
+                        if line.distance(PV.Point(PV.centre(t))) <= (t["size"] or 1) / 2 + 1 + 1e-6]
+                if not near:
+                    raise HTTPException(422, "stand next to the door to open or close it")
+                if door["locked"]:
+                    raise HTTPException(409, "the door is locked")
+            elif door is None:
+                raise HTTPException(404, "no such door")
+            segs = list(w["segments"])
+            segs[i] = {**door, "closed": body.closed}
+            return {**w, "segments": segs}, door
+        await change_walls(cid, sid, user, fn, "door.changed",
+                           lambda d: {"id": did, "closed": body.closed})
+        return {"id": did, "closed": body.closed}
 
     # --- fog ------------------------------------------------------------------------------------------
     @r.post("/scenes/{sid}/fog")
