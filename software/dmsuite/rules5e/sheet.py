@@ -38,6 +38,8 @@ class HP(BaseModel):
 class DeathSaves(BaseModel):
     success: int = Field(0, ge=0, le=3)
     failure: int = Field(0, ge=0, le=3)
+    stable: bool = False                         # T3.15
+    dead: bool = False
 
 
 class Resource(BaseModel):
@@ -80,6 +82,7 @@ class Sheet(BaseModel):
     hit_dice_used: dict[Literal["d4", "d6", "d8", "d10", "d12"], int] = {}
     death_saves: DeathSaves = DeathSaves()
     conditions: list[str] = []
+    concentration: str | None = Field(None, max_length=80)        # the spell (T3.16)
     # damage defences (T3.11), by type
     resistances: list[DamageType] = Field([], max_length=13)
     immunities: list[DamageType] = Field([], max_length=13)
@@ -129,6 +132,12 @@ class Sheet(BaseModel):
             raise ValueError("total character level can't pass 20")
         if len({c.cls for c in self.classes}) != len(self.classes):
             raise ValueError("list each class once")
+        if self.concentration is not None:
+            self.concentration = self.concentration.strip() or None
+        if self.hp.current is not None and self.hp.current > 0 and self.death_saves != DeathSaves():
+            self.death_saves = DeathSaves()                  # up from 0 by any route (review D9)
+        if set(self.conditions) & R.INCAPACITATING:          # an incapacitated caster loses it (T3.16)
+            self.concentration = None
         return self
 
 

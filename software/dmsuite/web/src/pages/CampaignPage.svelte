@@ -27,7 +27,7 @@
   let lastPoint = $state<any>(null);
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
-  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed"]);
+  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -205,6 +205,8 @@
             <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
           {:else if e.type === "time.advanced"}
             <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
+          {:else if e.type === "note"}
+            <span class="muted" data-testid="log-note">{e.payload.text}</span>
           {:else if e.type === "initiative.changed"}
             <span class="turn" data-testid="log-turn">round {e.payload.round}: {e.payload.turn}'s turn</span>
           {:else if e.type === "roll" && e.payload.card}
@@ -217,6 +219,7 @@
               {#if c.hit !== undefined}<span class="tag" class:hit={c.hit} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
               {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
               {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
+              {#if c.result}<span class="tag" data-testid="card-result">{c.result}</span>{/if}
               <span class="muted">{e.payload.text}</span>
               {#if c.kind === "damage" && c.target_id}
                 {#if applied.has(c.id)}

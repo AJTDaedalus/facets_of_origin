@@ -173,6 +173,7 @@ class Token(Base):
     art: Mapped[str | None] = mapped_column(String(64), default=None)
     color: Mapped[str] = mapped_column(String(7), default="#8a5a2b")
     vision: Mapped[dict] = mapped_column(JSON, default=dict)               # darkvision, blindsight, light
+    concentration: Mapped[str | None] = mapped_column(String(80), default=None)   # a PC's is on its sheet
 
 
 class Explored(Base):

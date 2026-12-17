@@ -191,6 +191,8 @@ def long_rest(hp: int, max_hp: int, hit_dice: dict[str, int], hit_dice_max: dict
 
 CONDITIONS = ("blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
               "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious", "exhaustion")
+# conditions that leave a creature incapacitated, which ends its concentration (T3.16)
+INCAPACITATING = frozenset({"incapacitated", "paralyzed", "petrified", "stunned", "unconscious"})
 
 
 def condition_effects(conditions: list[str], exhaustion: int = 0) -> dict:

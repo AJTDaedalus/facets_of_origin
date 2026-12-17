@@ -19,7 +19,12 @@
     error = "";
     try { await f(); changed(); } catch (e) { error = (e as Error).message; }
   }
-  const hit = (sign: number) => run(() => api("POST", `${url}/damage`, { amount: sign * Math.abs(amount) }));
+  // a critical hit on a dying PC is two death save failures (T3.15, review D5)
+  let crit = $state(false);
+  const hit = (sign: number) => run(async () => {
+    await api("POST", `${url}/damage`, { amount: sign * Math.abs(amount), ...(sign > 0 && crit ? { crit: true } : {}) });
+    crit = false;
+  });
   const patch = (body: object) => run(() => api("PATCH", url, body));
   // Your own character's attacks, rolled from the map against a chosen target (T2.14)
   let attacks = $state<any[]>([]);
@@ -53,6 +58,12 @@
     patch({ vision: { darkvision: n } });
   }
 
+  // concentration (T3.16): GMs for any token, a player for their own PC
+  let spell = $state("");
+  $effect(() => { tokId; untrack(() => { spell = token.concentration ?? ""; }); });
+  const canConc = $derived(isGm || (mine && token.kind === "pc"));
+  const concentrate = (name: string | null) => run(() => api("POST", `${url}/concentration`, { spell: name }));
+
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
     patch({ conditions: now.includes(c) ? now.filter((x) => x !== c) : [...now, c] });
@@ -73,9 +84,17 @@
       <input type="number" min="0" bind:value={amount} data-testid="tp-amount" />
       <button class="small" onclick={() => hit(1)} data-testid="tp-damage">Damage</button>
       <button class="small ghost" onclick={() => hit(-1)} data-testid="tp-heal">Heal</button>
+      {#if token.kind === "pc" && token.hp === 0}<label class="small-text"><input type="checkbox" bind:checked={crit} data-testid="tp-crit" /> crit</label>{/if}
     </div>
   {/if}
   {#if (token.conditions ?? []).length}<div class="row">{#each token.conditions as c}<span class="tag">{c}</span>{/each}</div>{/if}
+  {#if token.concentration}<div class="row"><span class="tag" data-testid="tp-conc">concentrating: {token.concentration}</span>
+    {#if canConc}<button class="ghost small" onclick={() => concentrate(null)} data-testid="tp-conc-end">End</button>{/if}</div>
+  {:else if canConc}
+    <form class="row small-text" onsubmit={(e) => { e.preventDefault(); if (spell.trim()) concentrate(spell.trim()); }}>
+      <input placeholder="Concentrating on…" maxlength="80" bind:value={spell} data-testid="tp-conc-spell" />
+      <button class="small ghost" disabled={!spell.trim()} data-testid="tp-conc-set">Set</button></form>
+  {/if}
   {#if isGm}
     {#if token.kind !== "pc"}
       <details><summary class="small-text">Conditions</summary>

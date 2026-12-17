@@ -21,8 +21,8 @@ from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.rules5e import damage as DMG
 from dmsuite.rules5e import saves as SV
-from dmsuite.rules5e.core import CONDITIONS
-from dmsuite.rules5e.sheet import HP, Lookup, Sheet, derive
+from dmsuite.rules5e.core import CONDITIONS, INCAPACITATING
+from dmsuite.rules5e.sheet import HP, DeathSaves, Lookup, Sheet, derive
 from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
                                     User)
 from dmsuite.rules5e.dice import roll as roll_dice
@@ -32,6 +32,7 @@ from dmsuite.table import view as PV
 from dmsuite.table import templates as TP
 from dmsuite.table import walls as W
 from dmsuite.table.movement import can_move
+from dmsuite.table import initiative as IN
 from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
 from dmsuite.table.events import Viewer, append, as_dict, can_see
@@ -160,6 +161,25 @@ class Damage(BaseModel):
     magical: bool = False
     multiplier: float | None = None           # the GM's call: 0, 0.5, 1 or 2
     card: int | None = Field(None, ge=1, le=2**62)
+    crit: bool = False                        # a critical hit at 0 HP is two death save failures (T3.15)
+
+
+class EffectAdd(BaseModel):
+    """A condition with a timer (T3.14, P3-D10). `anchor` is the combatant whose turns count: by default the
+    current one, or for a save-ends condition the token's own entry."""
+    model_config = {"extra": "forbid"}
+    token: int = Field(ge=1, le=2**31 - 1)
+    condition: str = Field(max_length=40)
+    kind: str = Field(max_length=8)
+    anchor: str | None = Field(None, max_length=40)
+    turns: int = Field(1, ge=1, le=100)
+    ability: str | None = Field(None, max_length=3)
+    dc: int | None = Field(None, ge=1, le=40)
+
+
+class Concentrate(BaseModel):
+    model_config = {"extra": "forbid"}
+    spell: str | None = Field(None, max_length=80)
 
 
 class NewTemplate(BaseModel):
@@ -337,7 +357,8 @@ def build(app) -> APIRouter:
                "size": tok.size, "layer": tok.layer, "hidden": tok.hidden, "hp": tok.hp, "hp_max": tok.hp_max,
                "temp_hp": tok.temp_hp, "ac": tok.ac, "conditions": list(tok.conditions or []),
                "controllers": sorted(set(tok.controllers or [])), "art": tok.art, "color": tok.color,
-               "monster": tok.monster, "character": tok.character_id, "vision": vis, "light": vis.get("light")}
+               "monster": tok.monster, "character": tok.character_id, "vision": vis, "light": vis.get("light"),
+               "concentration": tok.concentration}
         senses = {"darkvision": 0, "blindsight": 0}
         if tok.kind == "pc" and tok.character_id is not None:
             ch = s.get(Character, tok.character_id)
@@ -346,7 +367,8 @@ def build(app) -> APIRouter:
                     sheet = Sheet.model_validate(ch.sheet)
                     d = derive(sheet, looks.get())
                     out.update(name=sheet.name, hp=sheet.hp.current, hp_max=d["max_hp"], temp_hp=sheet.hp.temp,
-                               ac=d["ac"], conditions=sorted(sheet.conditions))
+                               ac=d["ac"], conditions=sorted(sheet.conditions), concentration=sheet.concentration,
+                               death=sheet.death_saves.model_dump())
                     senses["darkvision"] = d.get("darkvision", 0)
                 except Exception:
                     pass
@@ -505,6 +527,7 @@ def build(app) -> APIRouter:
         evs = []
         for t in toks:
             after = full_token(s, t, looks)
+            forget_timers(s, cid, t.id, set(before[t.id]["conditions"]) - set(after["conditions"]))   # review D3
             if after != before[t.id]:
                 evs += token_events(s, cid, actor, t.id, t.scene_id, before[t.id], after, snaps[t.scene_id])
                 snaps[t.scene_id] = snap_if_dynamic(s, cid, t.scene_id, looks)
@@ -539,8 +562,16 @@ def build(app) -> APIRouter:
                      views: "Views | None" = None) -> dict:
         """GMs get everything. A player doesn't see entries for tokens they can't see or that are on a scene
         they aren't shown, the dex and tiebreak, or whose turn it is while such a combatant has it."""
+        names = {e["id"]: e["name"] for e in tr.entries}
+
+        def live(ef):                  # a timer whose condition was taken off by hand isn't shown (P3-D10)
+            tok = s.get(Token, ef["token"])
+            return tok is not None and ef["condition"] in conditions_of(s, tok)
         if gm:
-            return tr.to_dict()
+            out = tr.to_dict()
+            out.pop("marks", None)
+            out["effects"] = [{**ef, "text": IN.describe(ef, names.get(ef["anchor"]))} for ef in tr.effects if live(ef)]
+            return out
         scene = shown_scene_id(s, cid, uid) if cid is not None else None
         views = views or Views(s, looks)
         shown = []
@@ -552,9 +583,20 @@ def build(app) -> APIRouter:
             pc = e.get("token") is not None and tok is not None and tok.kind == "pc"
             # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
             shown.append({"id": e["id"], "name": e["name"], "init": e.get("init") if pc else None,
-                          "rolled": e.get("init") is not None, "pc": pc, "token": e.get("token")})
+                          "rolled": e.get("init") is not None, "pc": pc, "token": e.get("token"),
+                          "death_rolled": pc and e.get("death_round") == tr.round})
         cur = tr.cur if any(e["id"] == tr.cur for e in shown) else None
-        return {"active": tr.active, "round": tr.round, "current": cur, "entries": shown}
+        shown_ids = {e["id"] for e in shown}
+        effects = []
+        for ef in tr.effects:
+            tok = s.get(Token, ef["token"])
+            if tok is None or tok.scene_id != scene or not live(ef) or \
+                    seen(base_token(s, tok, looks), uid, views) is None:
+                continue
+            anchor = names.get(ef["anchor"]) if ef["anchor"] in shown_ids else None
+            effects.append({"id": ef["id"], "token": ef["token"], "condition": ef["condition"],
+                            "text": IN.describe(ef, anchor, gm=False)})
+        return {"active": tr.active, "round": tr.round, "current": cur, "entries": shown, "effects": effects}
 
     def announce(view: dict, before: dict) -> dict:
         """The state, plus whose turn it now is when the turn or round moved (the log shows it)."""
@@ -605,9 +647,10 @@ def build(app) -> APIRouter:
             tr = Tracker(st.initiative)
             uid = user.id
             before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
-            extra = fn(s, tr) or []
+            extra = list(fn(s, tr) or [])
+            extra += run_timers(s, cid, user.id, tr, looks)
             st.initiative = tr.to_dict()
-            evs = list(extra) + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
+            evs = extra + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
             return tracker_view(s, tr, gm, looks, uid, cid), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
@@ -627,33 +670,217 @@ def build(app) -> APIRouter:
         return DMG.Defences(), []
 
     def hurt(s, cid: int, actor: int, tok: Token, before: dict, amount: int, kind: str | None, magical: bool,
-             multiplier: float | None, looks) -> tuple[dict, int, float, list[str], list]:
+             multiplier: float | None, looks, crit: bool = False) -> tuple[dict, int, float, list[str], list]:
         """Inside a write: damage (or, negative, heal) a token with HP, after its defences. Temporary HP go
-        first and healing stops at the maximum; a PC's HP live on its sheet. Returns the token after, the
-        amount and multiplier used, the GM's notes, and the events."""
+        first and healing stops at the maximum; a PC's HP live on its sheet, with its death saves (T3.15,
+        P3-D12). Damage to a concentrating token asks for a CON save, or ends it at 0 HP (T3.16, P3-D13).
+        Returns the token after, the amount and multiplier used, the GM's notes, and the events."""
         notes: list[str] = []
         mult: float = 1
         if amount > 0:
             d, notes = defences(s, tok, looks)
             amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
         hp, temp = before["hp"], before["temp_hp"] or 0
+        dealt = 0
         if amount >= 0:
             soak = min(temp, amount)
-            hp, temp = max(0, hp - (amount - soak)), temp - soak
+            dealt = amount - soak
+            hp, temp = max(0, hp - dealt), temp - soak
         else:
             top = before["hp_max"] if before["hp_max"] is not None else hp - amount
             hp = min(top, hp - amount)
         snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+        name, logs = before["name"], []
+        spell = concentration_of(s, tok)
         if tok.kind == "pc" and tok.character_id is not None:
             ch = s.get(Character, tok.character_id)
             sheet = Sheet.model_validate(ch.sheet)
-            ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp)}).model_dump()
+            ds, conds = sheet.death_saves.model_copy(), set(sheet.conditions)
+            most = before["hp_max"] or 0
+            if dealt > 0 and before["hp"] == 0 and not ds.dead:
+                ds.stable = False
+                if dealt >= most:                                     # massive damage
+                    ds.dead = True
+                else:
+                    ds.failure = min(3, ds.failure + (2 if crit else 1))
+                    ds.dead = ds.failure >= 3
+            elif dealt > 0 and before["hp"] > 0 and hp == 0:
+                ds = DeathSaves(dead=dealt - before["hp"] >= most)
+                conds.add("unconscious")
+                logs.append(f"{name} falls unconscious")
+            elif amount < 0 and before["hp"] == 0 and hp > 0:
+                ds = DeathSaves()                                     # healing clears the count (P3-D12)
+                conds.discard("unconscious")
+            if ds.dead and not sheet.death_saves.dead:
+                logs.append(f"{name} is dead")
+            forget_timers(s, cid, tok.id, set(sheet.conditions) - conds)
+            ch.sheet = sheet.model_copy(update={"hp": HP(current=hp, temp=temp), "death_saves": ds,
+                                                "conditions": sorted(conds)}).model_dump()
             ch.version += 1
         else:
             tok.hp, tok.temp_hp = hp, temp
+        evs = []
+        if spell and amount > 0:
+            if hp == 0 or INCAPACITATING & set(conditions_of(s, tok)):
+                set_concentration(s, tok, None)
+                logs.append(f"{name} loses concentration on {spell}")
+            else:
+                _, evs = new_save(s, cid, actor, [tok], "con", max(10, amount // 2), f"{name}: concentration ({spell})",
+                                  looks, link={"concentration": tok.id, "spell": spell},
+                                  gm_only=tok.kind != "pc")      # nothing of a monster's concentration (D4)
         s.flush()
         after = full_token(s, tok, looks)
-        return after, amount, mult, notes, token_events(s, cid, actor, tok.id, tok.scene_id, before, after, snap)
+        return after, amount, mult, notes, [*(note(s, cid, actor, t, tok) for t in logs),
+                                            *token_events(s, cid, actor, tok.id, tok.scene_id, before, after, snap),
+                                            *evs]
+
+    # --- conditions, death saves and concentration (T3.14-T3.16) ------------------------------------------
+    def note(s, cid: int, actor: int, text: str, tok: Token | None) -> dict:
+        """A line in the log: for everyone about a PC, for GMs about anything else."""
+        return as_dict(append(s, cid, actor, "note", {"text": text}, "all" if tok is not None and tok.kind == "pc" else "gm"))
+
+    def pc_sheet(s, tok: Token) -> "tuple[Character, Sheet] | None":
+        if tok.kind != "pc" or tok.character_id is None:
+            return None
+        ch = s.get(Character, tok.character_id)
+        if ch is None:
+            return None
+        try:
+            return ch, Sheet.model_validate(ch.sheet)
+        except Exception:               # a sheet that no longer validates falls back to the token (review D1)
+            return None
+
+    def put_sheet(ch: Character, sheet: Sheet, **update) -> None:
+        ch.sheet = sheet.model_copy(update=update).model_dump()
+        ch.version += 1
+
+    def conditions_of(s, tok: Token) -> list[str]:
+        got = pc_sheet(s, tok)
+        return list(got[1].conditions) if got else list(tok.conditions or [])
+
+    def concentration_of(s, tok: Token) -> str | None:
+        got = pc_sheet(s, tok)
+        return got[1].concentration if got else tok.concentration
+
+    def set_concentration(s, tok: Token, spell: str | None) -> None:
+        got = pc_sheet(s, tok)
+        if got:
+            put_sheet(*got, concentration=spell)
+        else:
+            tok.concentration = spell
+
+    def forget_timers(s, cid: int, tid: int, gone: set[str], tr: Tracker | None = None) -> None:
+        """A condition taken off drops its timers (P3-D10), so putting it back later doesn't revive them (review
+        D3). `tr` is the tracker in hand, if the caller is changing it; otherwise the stored one changes."""
+        if not gone:
+            return
+        st = state(s, cid) if tr is None else None
+        t = tr or Tracker(st.initiative)
+        hit = [ef["id"] for ef in t.effects if ef["token"] == tid and ef["condition"] in gone]
+        for fid in hit:
+            t.drop_effect(fid)
+        if st is not None and hit:
+            st.initiative = t.to_dict()
+
+    def set_conditions(s, cid: int, actor: int, tok: Token, conds: set[str], name: str,
+                       tr: Tracker | None = None, was: set[str] | None = None) -> list:
+        """Store a token's conditions; an incapacitating one ends its concentration, and one taken off drops its
+        timers. Returns log events."""
+        was = set(conditions_of(s, tok)) if was is None else was
+        forget_timers(s, cid, tok.id, was - conds, tr)
+        got = pc_sheet(s, tok)
+        if got:
+            put_sheet(*got, conditions=sorted(conds))
+        else:
+            tok.conditions = sorted(conds)
+        spell = concentration_of(s, tok)
+        if spell and conds & INCAPACITATING:
+            set_concentration(s, tok, None)
+            return [note(s, cid, actor, f"{name} loses concentration on {spell}", tok)]
+        return []
+
+    def changing(s, cid: int, actor: int, tok: Token, looks, fn) -> list:
+        """Run `fn()` (which returns events) on a token, then announce the change to the token."""
+        before = full_token(s, tok, looks)
+        snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+        extra = list(fn(before["name"]) or [])
+        s.flush()
+        after = full_token(s, tok, looks)
+        return extra + token_events(s, cid, actor, tok.id, tok.scene_id, before, after, snap)
+
+    def campaign_token(s, cid: int, tid) -> Token | None:
+        tok = s.get(Token, tid) if tid is not None else None
+        return tok if tok is not None and tok.campaign_id == cid else None
+
+    def lift(s, cid: int, actor: int, tok: Token, condition: str, looks, why: str, tr: Tracker | None = None) -> list:
+        """Take a condition off a token, with a log line."""
+        def fn(name):
+            set_conditions(s, cid, actor, tok, set(conditions_of(s, tok)) - {condition}, name, tr)
+            return [note(s, cid, actor, why.format(name=name, condition=condition), tok)]
+        return changing(s, cid, actor, tok, looks, fn)
+
+    def run_timers(s, cid: int, actor: int, tr: Tracker, looks) -> list:
+        """After the turn moves: take off conditions whose timers ran out, ask for save-ends saves that are
+        due, and tell the GM about timers dropped with a combatant or the fight (P3-D10, P3-D11)."""
+        for ef in list(tr.effects):                   # a condition taken off by hand drops its timer
+            tok = campaign_token(s, cid, ef["token"])
+            if tok is None or ef["condition"] not in conditions_of(s, tok):
+                tr.drop_effect(ef["id"])
+        expired, due = tr.tick()
+        evs = []
+        for ef in expired:
+            tok = campaign_token(s, cid, ef["token"])
+            if tok is not None and ef["condition"] in conditions_of(s, tok):
+                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} is no longer {condition}", tr)
+        saves = (state(s, cid).saves or [])
+        for ef in due:
+            tok = campaign_token(s, cid, ef["token"])
+            if tok is None:
+                continue
+            waiting = any((sv.get("link") or {}).get("effect") == ef["id"] and sv["entries"][0]["roll"] is None
+                          for sv in saves)
+            if not waiting:
+                name = full_token(s, tok, looks)["name"]
+                _, more = new_save(s, cid, actor, [tok], ef["ability"], ef["dc"],
+                                   f"{name}: {ef['condition']} (save ends)", looks, link={"effect": ef["id"]}, tr=tr)
+                evs += more
+        for ef in tr.take_dropped():
+            tok = campaign_token(s, cid, ef["token"])
+            if tok is not None and ef["condition"] in conditions_of(s, tok):
+                name = full_token(s, tok, looks)["name"]
+                evs.append(note(s, cid, actor, f"the timer on {name}'s {ef['condition']} condition was dropped; "
+                                               "the condition stays", None))
+        return evs
+
+    def settle(s, cid: int, actor: int, sv: dict, looks, tr: Tracker | None = None) -> list:
+        """What a linked one-token save does once rolled (P3-D11): a success ends a save-ends condition, a
+        failure ends concentration. `tr` is the tracker in hand, if the caller is changing it."""
+        link = sv.get("link") or {}
+        e = sv["entries"][0]
+        if not link or e["roll"] is None or sv.get("settled"):
+            return []
+        sv["settled"] = True
+        tok = campaign_token(s, cid, e["token"])
+        if tok is None:
+            return []
+        evs = []
+        if "effect" in link and e["success"]:
+            own = tr is None
+            st = state(s, cid)
+            tr = tr or Tracker(st.initiative)
+            p_before, g_before = (player_views(s, cid, tr, looks), tr.to_dict()) if own else (None, None)
+            ef = tr.drop_effect(link["effect"])
+            if ef is not None and ef["condition"] in conditions_of(s, tok):
+                evs += lift(s, cid, actor, tok, ef["condition"], looks, "{name} saves and is no longer {condition}", tr)
+            if own:
+                st.initiative = tr.to_dict()
+                evs += initiative_events(s, cid, actor, p_before, tr, looks, g_before)
+        if "concentration" in link and not e["success"] and concentration_of(s, tok) == link.get("spell"):
+            def fn(name):
+                set_concentration(s, tok, None)
+                return [note(s, cid, actor, f"{name} loses concentration on {link['spell']}", tok)]
+            evs += changing(s, cid, actor, tok, looks, fn)
+        return evs
 
     def templates_for(sc: Scene, tokens: list[dict], uid: int | None, view: "PV.View | None") -> list[dict]:
         """A scene's templates with their outlines and the tokens they catch (T3.12, P3-D8). `tokens` are the
@@ -885,9 +1112,10 @@ def build(app) -> APIRouter:
                 before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
                 for e in [e for e in tr.order() if e.get("token") in gone]:
                     tr.remove(e["id"])
-                st.initiative = tr.to_dict()
                 s.delete(sc)
                 s.flush()
+                events += run_timers(s, cid, user.id, tr, looks)          # review D2
+                st.initiative = tr.to_dict()
                 return events + initiative_events(s, cid, user.id, before, tr, looks, before_gm)
             s.delete(sc)
             return events
@@ -1110,13 +1338,16 @@ def build(app) -> APIRouter:
                 patch = fields["vision"]
                 fields["vision"] = {} if patch is None else \
                     {k: v for k, v in {**(tok.vision or {}), **patch}.items() if v is not None}
+            was = set(tok.conditions or [])
             for k, v in fields.items():
                 setattr(tok, k, v)
             if tok.hp is not None and tok.hp_max is not None and tok.hp > tok.hp_max:
                 tok.hp = tok.hp_max
+            logs = set_conditions(s, cid, user.id, tok, set(tok.conditions or []), tok.name, was=was) \
+                if "conditions" in fields else []
             s.flush()
             after = full_token(s, tok, looks)
-            evs = token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            evs = logs + token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
             return (after if gm else seen(after, user.id, Views(s, looks))), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
@@ -1169,7 +1400,10 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "this token has no hit points")
             amount, kind, magical, key = from_card(s) if body.card is not None else \
                 (body.amount, body.type, body.magical, None)
-            after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier, looks)
+            if amount < 0 and not gm and (before.get("death") or {}).get("dead"):
+                raise HTTPException(409, "that character is dead; bringing them back is the GM's call")
+            after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier,
+                                                   looks, crit=body.crit)
             applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
             if body.card is not None:
                 # GMs get the amount; everyone else only that the card is spent, so every log drops its
@@ -1204,6 +1438,7 @@ def build(app) -> APIRouter:
             if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
                     tr.remove(e["id"])
+                evs += run_timers(s, cid, user.id, tr, looks)
                 st.initiative = tr.to_dict()
                 s.flush()
                 evs += initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
@@ -1355,6 +1590,141 @@ def build(app) -> APIRouter:
             except ValueError as err:
                 raise HTTPException(409, str(err))
         return await change_initiative(cid, user, gm, fn)
+
+    @r.post("/initiative/effects")
+    async def add_effect(cid: int, body: EffectAdd, user: User = Depends(current_user)):
+        """Put a condition on a token with a timer (T3.14, P3-D10)."""
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+
+        def fn(s, tr: Tracker):
+            tok = token_of(s, cid, body.token)
+            cond, = check_conditions([body.condition])
+            anchor = body.anchor
+            if anchor is None and body.kind == "save":
+                anchor = next((e["id"] for e in tr.entries if e.get("token") == tok.id), None)
+                if anchor is None:
+                    raise HTTPException(422, "a save-ends condition needs the token in the initiative order")
+            elif anchor is None:
+                anchor = tr.cur
+                if anchor is None:
+                    raise HTTPException(422, "say whose turns the timer counts, or start combat")
+            try:
+                tr.add_effect({"token": tok.id, "condition": cond, "kind": body.kind, "anchor": anchor,
+                               "turns": body.turns, "ability": body.ability, "dc": body.dc})
+            except ValueError as err:
+                raise HTTPException(422, str(err))
+            if cond in conditions_of(s, tok):
+                return []
+            return changing(s, cid, user.id, tok, looks,
+                            lambda name: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, name, tr))
+        return await change_initiative(cid, user, True, fn)
+
+    @r.delete("/initiative/effects/{fid}")
+    async def drop_effect(cid: int, fid: str, user: User = Depends(current_user)):
+        """Drop a timer; the condition stays."""
+        require_role(app, user, cid, GM)
+
+        def fn(s, tr: Tracker):
+            if tr.drop_effect(fid) is None:
+                raise HTTPException(404, "no such timer")
+        return await change_initiative(cid, user, True, fn)
+
+    @r.post("/tokens/{tid}/death-save")
+    async def death_save(cid: int, tid: int, user: User = Depends(current_user)):
+        """A dying PC's death save (T3.15, P3-D12): a player on their PC's turn, once a round, while combat
+        runs; a GM any time. The result goes to the sheet and to everyone's log."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def save(s):
+            tok = token_of(s, cid, tid)
+            before = full_token(s, tok, looks)
+            if not gm:
+                visible_here(s, tok, before, user.id)
+                if user.id not in before["controllers"]:
+                    raise HTTPException(403, "you roll death saves only for your own character")
+            got = pc_sheet(s, tok)
+            if got is None:
+                raise HTTPException(422, "only player characters make death saves")
+            ch, sheet = got
+            ds = sheet.death_saves.model_copy()
+            if before["hp"] != 0 or ds.stable or ds.dead:
+                raise HTTPException(409, "only a dying character rolls death saves")
+            st = state(s, cid)
+            tr = Tracker(st.initiative)
+            evs = []
+            if not gm:
+                cur = tr.current()
+                if not tr.active or cur is None or cur.get("token") != tid:
+                    raise HTTPException(409, "roll your death save on your turn")
+                if cur.get("death_round") == tr.round:
+                    raise HTTPException(409, "you've rolled your death save this round")
+                p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
+                cur["death_round"] = tr.round
+                st.initiative = tr.to_dict()
+            r = roll_dice("d20")
+            nat = r.parts[0]["dice"][0]["v"]
+            conds, hp = set(sheet.conditions), 0
+            if nat == 20:
+                ds, hp, result = DeathSaves(), 1, "natural 20: back up with 1 HP"
+                conds.discard("unconscious")
+                forget_timers(s, cid, tok.id, {"unconscious"} & set(sheet.conditions))
+            elif nat == 1:
+                ds.failure, result = min(3, ds.failure + 2), "two failures"
+            elif r.total >= 10:
+                ds.success, result = ds.success + 1, "success"
+            else:
+                ds.failure, result = ds.failure + 1, "failure"
+            if ds.success >= 3:
+                ds, result = DeathSaves(stable=True), "success: stable"
+            if ds.failure >= 3:
+                ds.dead, result = True, f"{result}: dead"
+            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+            put_sheet(ch, sheet, death_saves=ds, conditions=sorted(conds), hp=HP(current=hp, temp=sheet.hp.temp))
+            s.flush()
+            after = full_token(s, tok, looks)
+            card = {"kind": "death", "nat": nat, "crit": nat == 20, "fumble": nat == 1, "result": result}
+            payload = {"expr": r.expr, "label": f"{before['name']}: death save", "total": r.total, "text": r.text,
+                       "secret": False, "parts": r.parts, "card": card}
+            evs.append(as_dict(append(s, cid, user.id, "roll", payload, "all")))
+            evs += token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            if not gm:
+                evs += initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
+            return {"result": result, "total": r.total, "death": ds.model_dump()}, evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.post("/tokens/{tid}/concentration")
+    async def concentrate(cid: int, tid: int, body: Concentrate, user: User = Depends(current_user)):
+        """Start concentrating on a spell (ending any other), or stop (T3.16, P3-D13)."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+        spell = (body.spell or "").strip() or None
+
+        def save(s):
+            tok = token_of(s, cid, tid)
+            before = full_token(s, tok, looks)
+            if not gm:
+                visible_here(s, tok, before, user.id)
+                if user.id not in before["controllers"] or tok.kind != "pc":
+                    raise HTTPException(403, "you can only change your own character's concentration")
+            if spell and INCAPACITATING & set(conditions_of(s, tok)):
+                raise HTTPException(409, "an incapacitated creature can't concentrate")
+            old = concentration_of(s, tok)
+
+            def fn(name):
+                set_concentration(s, tok, spell)
+                return [note(s, cid, user.id, f"{name} stops concentrating on {old}", tok)] if old and old != spell else []
+            evs = changing(s, cid, user.id, tok, looks, fn)
+            after = full_token(s, tok, looks)
+            return (after if gm else seen(after, user.id, Views(s, looks))), evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
 
     @r.post("/initiative/end")
     async def init_end(cid: int, user: User = Depends(current_user)):
@@ -1696,8 +2066,10 @@ def build(app) -> APIRouter:
         on hidden things doesn't show its label, DC or damage (review C4)."""
         if uid is None:
             return sv
+        if sv.get("gm_only"):
+            return None
         seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
-        out = {k: v for k, v in sv.items() if k != "entries"}
+        out = {k: v for k, v in sv.items() if k not in ("entries", "link")}
         out["entries"] = []
         for e in sv["entries"]:
             t = seen_now.get(e["token"])
@@ -1728,8 +2100,39 @@ def build(app) -> APIRouter:
             st.saves = [sv if x.get("id") == sv["id"] else x for x in have]
             return []
         allx = [*have, sv]
-        st.saves = allx[-KEEP_SAVES:]
-        return allx[:-KEEP_SAVES]
+        if len(allx) <= KEEP_SAVES:
+            st.saves = allx
+            return []
+
+        def pending(x):                 # an unrolled concentration or save-ends check is kept if it can be (D8)
+            return bool(x.get("link")) and any(e["roll"] is None for e in x["entries"])
+        order = sorted(range(len(allx) - 1), key=lambda i: (pending(allx[i]), i))
+        drop = set(order[:len(allx) - KEEP_SAVES])
+        st.saves = [x for i, x in enumerate(allx) if i not in drop]
+        return [x for i, x in enumerate(allx) if i in drop]
+
+    def new_save(s, cid: int, actor: int, toks: list[Token], ability: str, dc: int, label: str, looks,
+                 half: bool = False, damage: dict | None = None, link: dict | None = None,
+                 gm_only: bool = False, tr: Tracker | None = None) -> tuple[dict, list]:
+        """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11)."""
+        entries = []
+        for tok in toks:
+            full = full_token(s, tok, looks)
+            e = {"token": tok.id, "name": full["name"], "kind": tok.kind,
+                 "bonus": save_bonus(s, tok, ability, looks), "roll": None, "success": None, "applied": None}
+            if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
+                roll_save(e, dc)
+            entries.append(e)
+        sv = {"id": secrets.token_hex(4), "by": actor, "ability": ability, "dc": dc, "label": label, "half": half,
+              "damage": damage, "entries": entries}
+        if link:
+            sv["link"] = link
+        if gm_only:
+            sv["gm_only"] = True
+        evs = settle(s, cid, actor, sv, looks, tr)
+        dropped = store_save(state(s, cid), sv)
+        gone = [ev for old in dropped for ev in save_events(s, cid, actor, old, removed=True)]
+        return sv, evs + gone + save_events(s, cid, actor, sv)
 
     @r.post("/saves")
     async def ask_save(cid: int, body: SaveAsk, user: User = Depends(current_user)):
@@ -1757,21 +2160,9 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, f"the template catches {len(ids)}; a save takes at most {MAX_SAVE_TOKENS}")
             else:
                 ids = list(dict.fromkeys(body.tokens))
-            entries = []
-            for tid in ids:
-                tok = token_of(s, cid, tid)
-                full = full_token(s, tok, looks)
-                e = {"token": tid, "name": full["name"], "kind": tok.kind,
-                     "bonus": save_bonus(s, tok, body.ability, looks), "roll": None, "success": None, "applied": None}
-                if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
-                    roll_save(e, body.dc)
-                entries.append(e)
-            sv = {"id": secrets.token_hex(4), "by": user.id, "ability": body.ability, "dc": body.dc,
-                  "label": body.label, "half": body.half, "damage": body.damage.model_dump() if body.damage else None,
-                  "entries": entries}
-            dropped = store_save(state(s, cid), sv)
-            gone = [ev for old in dropped for ev in save_events(s, cid, user.id, old, removed=True)]
-            return sv, gone + save_events(s, cid, user.id, sv)
+            toks = [token_of(s, cid, tid) for tid in ids]
+            return new_save(s, cid, user.id, toks, body.ability, body.dc, body.label, looks, half=body.half,
+                            damage=body.damage.model_dump() if body.damage else None)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1797,8 +2188,9 @@ def build(app) -> APIRouter:
             if e["roll"] is not None:
                 raise HTTPException(409, "that save has been rolled")
             roll_save(e, sv["dc"], body.mode)
+            more = settle(s, cid, user.id, sv, Looks(cid))
             store_save(st, sv)
-            return save_view(s, cid, sv, None if gm else user.id), save_events(s, cid, user.id, sv)
+            return save_view(s, cid, sv, None if gm else user.id), more + save_events(s, cid, user.id, sv)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
