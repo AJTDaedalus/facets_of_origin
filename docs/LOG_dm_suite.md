@@ -515,3 +515,20 @@ Recap view fetches the recap, and when that answer came back after the DM had st
 the text (and the publish then had nothing to publish). A load no longer replaces text the GM has
 typed, and saving or publishing drops any load still in flight. `test_recap_typed_before_a_slow_load_is_kept`
 holds that GET for 1.5 s; it fails without the fix and passes with it.
+
+## Phase 5: print (T5.10–T5.11), 2026-12-18
+
+**T5.10.** `GET /codex-print?paths=a,b|kind=npc&version=gm|players` returns the chosen entries (by path in
+that order, or by kind in title order, at most 200). The GM version renders every secret block marked as
+a secret; the players' version is what players see in the codex, revealed entries and revealed blocks
+only, with links resolving only to shown entries. Reveals are campaign-wide, so one handout serves every
+player. Players get only the players' version and aren't told how many entries were left out. The print
+page (`#/campaign/<id>/print?...`, `PrintPage.svelte`) renders them with the codex's renderer and print
+CSS: one entry to a page, links as plain text, images fetched with the login token, and a
+`data-print-ready` mark. `python -m dmsuite print` starts the app on a free local port, signs in as the
+campaign's DM with a 15-minute token, and saves that page as an A4 PDF through Playwright's Chromium
+(P5-D7). A test reads the PDF's text back: the shown entry is there, and the secret and the hidden entry
+aren't.
+
+**T5.11.** The codex entry view gains Print and "Print every <kind>" buttons, with a version choice for
+GMs. They open the print page in a new tab.

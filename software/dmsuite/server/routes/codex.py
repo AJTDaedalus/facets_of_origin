@@ -162,6 +162,49 @@ def build(app) -> APIRouter:
             out["front"] = e.front
         return out
 
+    # --- print (T5.10, DECISIONS P5-D7) --------------------------------------------------------------
+    @r.get("/codex-print")
+    def print_entries(cid: int, paths: str | None = Query(None, max_length=20000), kind: str | None = Query(None, max_length=60),
+                      version: str | None = Query(None), user: User = Depends(current_user)):
+        """Entries for the print page: chosen by path (in that order) or by kind (in title order). The GM
+        version marks every secret block; the players' version is what players see in the codex, so a
+        handout can't hold a block they haven't been shown. Players get only their own version, and
+        aren't told how many entries were left out."""
+        m = require_role(app, user, cid, ANY)
+        gm = m.role in GM
+        if version not in (None, "gm", "players"):
+            raise HTTPException(422, "version is gm or players")
+        version = version or ("gm" if gm else "players")
+        if version == "gm" and not gm:
+            raise HTTPException(403, "only GMs print the GM version")
+        if (paths is None) == (kind is None):
+            raise HTTPException(422, "choose entries by paths or by kind")
+        b, vis = book(cid), reveals(cid)
+        snap = b.snap
+        if paths is not None:
+            wanted = [p for p in paths.split(",") if p]
+            if len(wanted) > 200:
+                raise HTTPException(422, "at most 200 entries at a time")
+            found = [snap.entries[p] for p in dict.fromkeys(wanted) if p in snap.entries]
+        else:
+            found = sorted((e for e in snap.entries.values() if e.kind == kind), key=lambda e: e.title.lower())[:200]
+        as_gm = version == "gm"
+        shown = [e for e in found if as_gm or e.path in vis]
+
+        def target(t: str):
+            p = b.resolve(t, snap)
+            return p if p and (as_gm or p in vis) else None
+        out = []
+        for e in shown:
+            mine = vis.get(e.path, set())
+            out.append({**summary(e), "text": e.render(mine, gm=as_gm), "image": image_path(b, e) is not None,
+                        "links": [{"target": l.target, "label": l.label, "resolved": target(l.target)}
+                                  for l in e.visible_links(mine, as_gm)]})
+        res = {"title": campaign_meta(cid).get("title") or "Codex", "version": version, "entries": out}
+        if gm:
+            res["left_out"] = len(found) - len(shown)
+        return res
+
     # --- handouts shown to the table (T2.13) ---------------------------------------------------------
     class ShowBody(BaseModel):
         path: str = Field(max_length=300)
