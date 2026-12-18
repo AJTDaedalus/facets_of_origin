@@ -544,3 +544,10 @@ music continues with no GM tab open (the earlier design needed the GM's browser 
 track). Also fixed: overlapping loads in the player, one object URL kept at a time, hashing off the
 writer thread, a quieter GM panel, pause kept across skips, no repeat at a shuffled wrap, loop and
 shuffle kept across a stop, no events for no-op changes, and playing by path.
+
+**Gate after merging #65.** `test_phase5_ambient_audio` failed on every run: the page's
+Content-Security-Policy had no `media-src`, so `default-src 'self'` blocked the `blob:` URL the player
+plays from, and every player showed "can't play this file". The CSP now allows `media-src 'self' blob:`,
+with a unit test. With playback working, one run in two had the late joiner 1.5 s behind, because a seek
+made before the file had buffered landed short. The player now puts itself back in step (more than 0.5 s
+off) when playback starts and every 5 seconds. Five runs in a row passed after that.

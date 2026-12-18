@@ -91,13 +91,25 @@
 
   async function enable() { blocked = false; seq++; await sync(seq); }
 
+  // A seek made before the file has buffered can land short, and clocks drift; when playback starts and
+  // every few seconds after, a player more than half a second off the shared position is put back in step.
+  function correct() {
+    if (!el || !st?.playing || st.paused !== null || el.paused || current?.hash !== st.track) return;
+    const pos = Math.max(0, serverNow() - (st.started ?? 0));
+    const dur = el.duration;
+    if (Number.isFinite(dur) && pos >= dur) return;
+    if (Math.abs(el.currentTime - pos) > 0.5) el.currentTime = pos;
+  }
+  const drift = setInterval(correct, 5000);
+
   onDestroy(() => {
+    clearInterval(drift);
     if (endTimer) clearTimeout(endTimer);
     if (current) URL.revokeObjectURL(current.url);
   });
 </script>
 
-<audio bind:this={el} data-testid="audio-el" preload="auto"></audio>
+<audio bind:this={el} data-testid="audio-el" preload="auto" onplaying={correct}></audio>
 {#if st?.playing}
   <div class="panel row audio" data-testid="audio-player">
     <span class="muted small-text" data-testid="audio-status">{status === "blocked" ? "music is playing" : status}</span>

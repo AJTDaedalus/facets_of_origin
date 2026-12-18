@@ -414,3 +414,9 @@ def test_player_payloads_hold_only_the_public_keys(client, band):
             assert set(e["payload"]) == {"playing", "track", "started", "paused", "loop"}
     assert set(client.get(f"{band['base']}/audio/state", headers=pl).json()) == \
         {"playing", "track", "started", "paused", "loop", "now"}
+
+
+def test_the_page_may_play_audio_from_a_blob(client):
+    """The player fetches a track with the login token and plays it from an object URL (T5.6)."""
+    csp = client.get("/").headers["content-security-policy"]
+    assert "media-src 'self' blob:" in csp
