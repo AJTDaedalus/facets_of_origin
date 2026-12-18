@@ -1,7 +1,7 @@
 """SQLAlchemy models. Live state only: authored campaign content stays in files (DESIGN D-S2)."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -74,6 +74,28 @@ class Event(Base):
     type: Mapped[str] = mapped_column(String(40))
     audience: Mapped[str] = mapped_column(String(40), default="all")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    # the number of the session running when it was written, if any (T4.1, P4-D1). A session's number never
+    # changes, and only a planned session (which has no events) can be deleted.
+    session: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
+class GameSession(Base):
+    """One game night (T4.1, P4-D1). At most one per campaign is `running`, enforced by a partial unique index.
+    `date_start` and `date_end` are the in-world dates, written year-month-day."""
+    __tablename__ = "game_session"
+    __table_args__ = (UniqueConstraint("campaign_id", "number"),
+                      Index("one_running_session", "campaign_id", unique=True,
+                            sqlite_where=text("status = 'running'")))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    number: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(10), default="planned")
+    started: Mapped[datetime | None] = mapped_column(default=None)
+    ended: Mapped[datetime | None] = mapped_column(default=None)
+    plan: Mapped[str | None] = mapped_column(String(300), default=None)
+    date_start: Mapped[str | None] = mapped_column(String(20), default=None)
+    date_end: Mapped[str | None] = mapped_column(String(20), default=None)
 
 
 class Character(Base):

@@ -92,3 +92,11 @@ class Calendar:
         y, mo, d = date
         return {"year": y, "month": mo, "day": d, "label": self.label(date),
                 "weekday": self.weekdays[self.ordinal(date) % len(self.weekdays)]}
+
+
+def today_of(s, campaign_id: int, cal: Calendar):
+    """The campaign's current in-world date, read inside a database session (the date play starts on until the
+    DM advances it)."""
+    from dmsuite.storage.models import KeyValue
+    kv = s.get(KeyValue, f"calendar:{campaign_id}")
+    return (cal.parse(kv.value) if kv else None) or cal.start
