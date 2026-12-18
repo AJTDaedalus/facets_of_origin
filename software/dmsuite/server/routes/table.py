@@ -336,6 +336,16 @@ def build(app) -> APIRouter:
         """One rules lookup per request, made on first use (it may read the campaign's packs)."""
         def __init__(self, cid: int):
             self.cid, self.look = cid, None
+            self.sheets: dict[tuple, tuple] = {}
+
+        def derived(self, ch: Character) -> tuple:
+            """A character's sheet and derived numbers, once per version in this request (review V5, T3.17).
+            Every sheet write bumps the version."""
+            k = (ch.id, ch.version)
+            if k not in self.sheets:
+                sheet = Sheet.model_validate(ch.sheet)
+                self.sheets[k] = (sheet, derive(sheet, self.get()))
+            return self.sheets[k]
 
         def get(self) -> Lookup:
             if self.look is None:
@@ -364,8 +374,7 @@ def build(app) -> APIRouter:
             ch = s.get(Character, tok.character_id)
             if ch is not None:
                 try:
-                    sheet = Sheet.model_validate(ch.sheet)
-                    d = derive(sheet, looks.get())
+                    sheet, d = looks.derived(ch)
                     out.update(name=sheet.name, hp=sheet.hp.current, hp_max=d["max_hp"], temp_hp=sheet.hp.temp,
                                ac=d["ac"], conditions=sorted(sheet.conditions), concentration=sheet.concentration,
                                death=sheet.death_saves.model_dump())
@@ -390,6 +399,7 @@ def build(app) -> APIRouter:
             self.memo: dict[tuple, tuple] = {}
             self.lits: dict[int, object] = {}
             self.scenes: dict[int, Scene | None] = {}
+            self.keys: dict[tuple, str] = {}             # (scene, player): the view's cache key (T3.17)
 
         def scene(self, sid: int) -> Scene | None:
             if sid not in self.scenes:
@@ -410,9 +420,8 @@ def build(app) -> APIRouter:
                 else:
                     d = scene_dict(sc)
                     toks = self.tokens(sid) if d["vision"] == "dynamic" else []
-                    if d["vision"] == "dynamic" and d["light"] == "dark" and sid not in self.lits:
-                        self.lits[sid] = PV.scene_lit(W.normalize(d["walls"]), (d["cols"], d["rows"]), "dark", toks)
-                    self.memo[(sid, uid)] = PV.player_view(d, toks, uid, self.lits.get(sid))
+                    view, own, self.keys[(sid, uid)] = PV.cached_view(d, toks, uid)    # kept between requests (T3.17)
+                    self.memo[(sid, uid)] = (view, own)
             return self.memo[(sid, uid)]
 
         def get(self, sid: int, uid: int) -> PV.View:
@@ -453,7 +462,7 @@ def build(app) -> APIRouter:
     def snapshot(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None) -> dict:
         """For each player shown the scene: their view and the tokens they get, to compare after a change."""
         views = views or Views(s, looks)
-        out = {}
+        out = Snapshot()
         for u in watchers(s, cid, sid):
             v = views.get(sid, u)
             toks = frozenset(json.dumps(p, sort_keys=True) for t in views.tokens(sid)
@@ -461,6 +470,7 @@ def build(app) -> APIRouter:
             sc = views.scene(sid)
             doors = json.dumps(doors_for(sc, v.geom), sort_keys=True) if sc is not None else ""
             out[u] = (v.sig, toks, doors)          # door flags count too (review V4)
+            out.keys[u] = views.keys.get((sid, u))
         return out
 
     def scene_notices(s, cid: int, actor: int | None, sid: int, before: dict, looks: Looks) -> list:
@@ -471,10 +481,19 @@ def build(app) -> APIRouter:
         after = snapshot(s, cid, sid, looks, views)
         evs = [as_dict(append(s, cid, actor, "table.changed", {}, f"u:{u}"))
                for u in sorted(set(before) | set(after)) if before.get(u) != after.get(u)]
-        remember_explored(s, cid, sid, looks, views)
+        # a player whose view inputs didn't change saw nothing new (T3.17)
+        same = {u for u in after.keys if after.keys[u] is not None and after.keys[u] == getattr(before, "keys", {}).get(u)}
+        remember_explored(s, cid, sid, looks, views, skip=same)
         return evs
 
-    def remember_explored(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None) -> None:
+    class Snapshot(dict):
+        """Each player's view of a scene, to compare; `keys` are their view cache keys."""
+        def __init__(self):
+            super().__init__()
+            self.keys: dict[int, str | None] = {}
+
+    def remember_explored(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None,
+                          skip: set[int] = frozenset()) -> None:
         sc = s.get(Scene, sid)
         if sc is None or sc.vision != "dynamic":
             return
@@ -484,6 +503,8 @@ def build(app) -> APIRouter:
             if own.is_empty:
                 continue
             row = s.get(Explored, (sid, u))
+            if u in skip and row is not None and row.area is not None:
+                continue
             if row is None:
                 row = Explored(scene_id=sid, user_id=u, area=None)
                 s.add(row)
@@ -1028,7 +1049,8 @@ def build(app) -> APIRouter:
         def save(s):
             remember_asset(s, cid, h, sf.image)
             sc = Scene(campaign_id=cid, name=name, asset=h, width=sf.width, height=sf.height, grid=sf.grid,
-                       cols=sf.cols, rows=sf.rows, source=body.source, walls=sf.walls, drawings=[], fog={})
+                       cols=sf.cols, rows=sf.rows, source=body.source, walls=W.normalize(sf.walls),   # parsed once (T3.17)
+                       drawings=[], fog={})
             s.add(sc)
             s.flush()
             ev = as_dict(append(s, cid, user.id, "scene.imported", {"scene": sc.id, "name": name}, "gm"))
@@ -1207,10 +1229,10 @@ def build(app) -> APIRouter:
                     if sc.vision == "dynamic":
                         geom, explored = known(s, sc, uid, view)
                         known_view = PV.View(geom)
-                        out["vision"] = {"visible": PV.to_json(view.geom), "explored": PV.to_json(explored)}
+                        out["vision"] = {"visible": PV.to_wire(view.geom), "explored": PV.to_wire(explored)}
                         out["doors"] = doors_for(sc, view.geom)     # only doors in sight now (review U11)
                         # the client's fog shows what the player knows: what they see and what they've seen
-                        out["fog"] = {"enabled": True, "revealed": PV.to_json(known_view.geom)}
+                        out["fog"] = {"enabled": True, "revealed": PV.to_wire(known_view.geom)}
                     else:
                         fog = sc.fog or {}
                         out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}

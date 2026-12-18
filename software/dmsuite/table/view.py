@@ -5,9 +5,12 @@ vision a player sees what their own tokens see, plus anything the GM revealed by
 token dicts (as GMs get them), with `controllers`, `senses`, `light` and `conditions`.
 """
 import hashlib
+import json
 import math
+import threading
+from collections import OrderedDict
 
-from shapely import prepared, set_precision
+from shapely import clip_by_rect, make_valid, prepared, set_precision
 from shapely.geometry import LineString, Point, Polygon, mapping, shape  # noqa: F401
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -19,6 +22,7 @@ from dmsuite.table import walls as W
 
 MODES = ("manual", "dynamic")
 EXPLORED_POINTS = 20000
+COVER_SLACK = 0.05               # squares; the explored area is simplified at 0.02 to 0.1 anyway
 
 
 class View:
@@ -105,25 +109,122 @@ def signature(g: BaseGeometry | None) -> str:
     changed when an unseen light moved, which told players something was moving (review V2)."""
     if g is None or g.is_empty:
         return ""
+    raw = hashlib.sha1(g.wkb).hexdigest()           # the same shape object again: no need to redo it (T3.17)
+    found, sig = _recall(_SIGS, raw)
+    if found:
+        return sig
+    sig = _signature(g)
+    _remember(_SIGS, raw, sig)
+    return sig
+
+
+def _signature(g: BaseGeometry) -> str:
     # simplify drops the collinear vertices a union leaves where another area's edge met this one's
     return hashlib.sha1(set_precision(g.simplify(1e-6), 1e-6).simplify(0).normalize().wkb).hexdigest()
 
 
-def door_seen(geom: BaseGeometry | None, door: dict) -> bool:
+def door_seen(geom: BaseGeometry | None, door: dict, grown: BaseGeometry | None = None) -> bool:
     """A door counts as seen when a real stretch of it lies in the area, not just an end touching its
-    corner (review V3). None means everything is visible."""
+    corner (review V3). None means everything is visible. `grown` is `door_area(geom)`, made once for a
+    list of doors (T3.17)."""
     if geom is None:
         return True
     if geom.is_empty:
         return False
     line = LineString([door["a"], door["b"]])
-    return geom.buffer(0.05).intersection(line).length >= min(0.2, 0.5 * line.length)
+    if grown is None:
+        # only the area near the door matters: cut it to a box 0.1 around the door, then grow it by 0.05
+        # (the cut edges stay 0.05 clear of the door), rather than growing the whole view (T3.17)
+        x0, y0, x1, y1 = line.bounds
+        local = clip_by_rect(geom, x0 - 0.1, y0 - 0.1, x1 + 0.1, y1 + 0.1)
+        grown = (local if local.is_valid else make_valid(local)).buffer(0.05)
+    return grown.intersection(line).length >= min(0.2, 0.5 * line.length)
+
+
+# --- views kept between requests (T3.17) ----------------------------------------------------------------
+# A player's view depends only on the scene's walls (by rev), light, vision mode, size and fog (by rev), and
+# on where the tokens are and what they carry and see with. Keyed on all of that, a view worked out after one
+# move serves the next move's "before" and every refetch in between. Geometry only is kept, and each request
+# makes its own View (prepared geometry isn't shared between threads).
+_VIEWS: "OrderedDict[str, tuple]" = OrderedDict()
+_LITS: "OrderedDict[str, BaseGeometry | None]" = OrderedDict()
+_SIGS: "OrderedDict[str, str]" = OrderedDict()
+_LOCK = threading.Lock()
+CACHE_SIZE = 512
+
+
+def _token_key(t: dict) -> list:
+    return [t.get("id"), t.get("x"), t.get("y"), t.get("size"), t.get("layer"), t.get("hidden"), t.get("light"),
+            t.get("senses"), "blinded" in (t.get("conditions") or []), sorted(t.get("controllers") or [])]
+
+
+def _scene_key(scene: dict) -> list:
+    fog = scene.get("fog") or {}
+    walls = scene.get("walls")
+    rev = walls.get("rev") if isinstance(walls, dict) and "rev" in walls else W.normalize(walls)["rev"]
+    return [scene.get("id"), rev, scene.get("light"), scene.get("vision"), scene.get("cols"), scene.get("rows"),
+            bool(fog.get("enabled")), fog.get("rev") if fog.get("rev") else fog.get("revealed")]
+
+
+def _digest(parts) -> str:
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _remember(cache: OrderedDict, key: str, value) -> None:
+    with _LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > CACHE_SIZE:
+            cache.popitem(last=False)
+
+
+def _recall(cache: OrderedDict, key: str):
+    with _LOCK:
+        if key in cache:
+            cache.move_to_end(key)
+            return True, cache[key]
+    return False, None
+
+
+def cached_view(scene: dict, tokens: list[dict], uid: int) -> tuple[View, BaseGeometry, str]:
+    """`player_view`, remembered between requests. Same inputs, same answer. Also returns the key: the same
+    key means the same view and the same own sight."""
+    tkeys = [_token_key(t) for t in tokens]
+    skey = _scene_key(scene)
+    key = _digest([skey, uid, tkeys])
+    found, hit = _recall(_VIEWS, key)
+    if not found:
+        lit = None
+        if scene.get("vision") == "dynamic" and scene.get("light") == "dark":
+            lkey = _digest([skey, [k for t, k in zip(tokens, tkeys) if t.get("light")]])
+            have, lit = _recall(_LITS, lkey)
+            if not have:
+                lit = scene_lit(W.normalize(scene.get("walls")), (scene["cols"], scene["rows"]), "dark", tokens)
+                _remember(_LITS, lkey, lit)
+        view, seen = player_view(scene, tokens, uid, lit)
+        hit = (view.geom, view.sig, seen)
+        _remember(_VIEWS, key, hit)
+    geom, sig, seen = hit
+    return View(geom, sig), seen, key
 
 
 def to_json(g: BaseGeometry | None) -> dict | None:
     if g is None or g.is_empty:
         return None
     return mapping(g)
+
+
+WIRE_TOLERANCE = 0.02           # squares; what clients draw, as the explored memory is stored
+
+
+def to_wire(g: BaseGeometry | None) -> dict | None:
+    """A shape for a client to draw: simplified and rounded. A view straight from the sweep carries pairs of
+    corners a millionth apart, and sent whole it was 170 KB a player a refetch on a mapgen cave (T3.17).
+    It only draws the fog; which tokens and doors a player gets is still decided on the exact shape."""
+    if g is None or g.is_empty:
+        return None
+    s = V.areal(set_precision(g.simplify(WIRE_TOLERANCE), 1e-3))
+    return mapping(s) if not s.is_empty else mapping(g)
 
 
 def from_json(d) -> BaseGeometry | None:
@@ -141,7 +242,9 @@ def remember(old: dict | None, seen: BaseGeometry) -> dict | None:
     seen = V.areal(seen)
     if seen.is_empty:
         return old
-    if prev is not None and prev.buffer(1e-6).covers(seen):
+    # Already known, give or take slivers narrower than the simplification below: the union and simplify
+    # would change nothing worth storing (T3.17; they cost 8 ms a player a move on a mapgen cave).
+    if prev is not None and prev.buffer(COVER_SLACK).covers(seen):
         return old
     g = V.areal(seen if prev is None else unary_union([prev, seen]))
     for tol in (0.02, 0.05, 0.1):

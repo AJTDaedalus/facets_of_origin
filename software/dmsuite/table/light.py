@@ -5,6 +5,7 @@ of sight. In the dark it sees the parts of its line of sight that a light reache
 walls), plus darkness within its darkvision. Blindsight sees within its range whatever the light, even
 when blinded. A blinded token without blindsight sees nothing.
 """
+from shapely import clip_by_rect, make_valid
 from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -52,6 +53,22 @@ def lit(walls: dict, bounds, ambient: str, sources: list[tuple[float, float, flo
     return V.areal(unary_union([a for a in areas if not a.is_empty])) if areas else Polygon()
 
 
+def clipped(big: BaseGeometry, area: BaseGeometry) -> BaseGeometry:
+    """`big ∩ area`, piece by piece of `area`, each against `big` cut to that piece's box first. A sight
+    polygon has thousands of corners and a torch's light a few dozen, so this is much quicker (T3.17)."""
+    out = []
+    for piece in getattr(area, "geoms", [area]):
+        if piece.is_empty:
+            continue
+        near = clip_by_rect(big, *piece.bounds)
+        if not near.is_valid:                 # a rectangle clip can leave a self-touching ring
+            near = make_valid(near)
+        if not near.is_empty:
+            out.append(V.areal(near.intersection(piece)))
+    out = [g for g in out if not g.is_empty]
+    return V.areal(unary_union(out)) if out else Polygon()
+
+
 def sees(centre, senses: dict, blinded: bool, walls: dict, bounds, lit_area: BaseGeometry | None) -> BaseGeometry:
     """What a token at `centre` sees. `senses` has darkvision and blindsight in feet."""
     segs = W.blocking(walls, "sight")
@@ -63,9 +80,9 @@ def sees(centre, senses: dict, blinded: bool, walls: dict, bounds, lit_area: Bas
     if lit_area is None:
         return sight
     dark_ft = feet(senses.get("darkvision"))
-    parts = [V.areal(sight.intersection(lit_area))] if not lit_area.is_empty else []
+    parts = [clipped(sight, lit_area)] if not lit_area.is_empty else []
     if dark_ft:
-        parts.append(V.areal(sight.intersection(Point(centre).buffer(dark_ft / FEET, quad_segs=16))))
+        parts.append(clipped(sight, Point(centre).buffer(dark_ft / FEET, quad_segs=16)))
     if not near.is_empty:
         parts.append(near)
     parts = [p for p in parts if not p.is_empty]

@@ -9,6 +9,8 @@ from collections import OrderedDict, deque
 import math
 
 from shapely import STRtree
+
+from dmsuite.table import vision as V
 from shapely.geometry import LineString, Point
 
 SLACK = 1.5
@@ -41,11 +43,11 @@ def can_move(segments: list, start, end, size: float, cols: float, rows: float, 
     h = (size or 1) / 2
     a = (start[0] + h, start[1] + h)
     b = (end[0] + h, end[1] + h)
-    if segments and any(Point(b).distance(LineString(sg)) < CLEARANCE for sg in segments):
+    if segments and (V.distances(b, segments) < CLEARANCE).any():          # vectorised (T3.17)
         return False
-    under = [sg for sg in segments if Point(a).distance(LineString(sg)) < 1e-6]
-    if under:
-        segments = [sg for sg in segments if sg not in under]
+    on = V.distances(a, segments) < 1e-6 if segments else []
+    if any(on):
+        segments = [sg for sg, u in zip(segments, on) if not u]
         key = None if key is None else f"{key}|{a[0]},{a[1]}"
     tree = _tree(segments, key)
     if clear(tree, a, b):

@@ -129,4 +129,5 @@ depend on vision except T3.12's walls, so they can start once T3.2 is in.
 - T3.1–T3.6 (vision on the server) merged as #54, after review V1–V11.
 - T3.7–T3.9 (vision in the browser) merged as #55, after review U1–U11.
 - T3.10–T3.13 (attacks, damage, templates, group saves) merged as #56, after review C1–C17.
-- T3.14–T3.16 (condition timers, death saves, concentration) on `feat/dmsuite-p3-conditions`.
+- T3.14–T3.16 (condition timers, death saves, concentration) merged as #57, after review D1–D12.
+- T3.17 (performance check): `python -m dmsuite perf`; a move or a door settles in a median of 265 to 360 ms and a p95 of 380 to 490 ms, down from about 1000 to 1300 (p95). The 250 ms target isn't met yet. Results in the log.
