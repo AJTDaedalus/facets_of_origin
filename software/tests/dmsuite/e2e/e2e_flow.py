@@ -1282,3 +1282,56 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("view-journal").click()
         expect(dm.get_by_test_id("journal-notes")).to_have_value("")
         browser.close()
+
+
+def test_phase5_render_import_and_export_a_map(server):
+    """T5.2, T5.4: the DM renders the demo cellar's recipe from the app, sees its thumbnail, imports the
+    map and downloads the scene as Universal VTT, which passes the Foundry importer check."""
+    from mapgen.export import uvtt_problems
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        row = dm.get_by_test_id("recipe-row").filter(has_text="old_cellar.map.yaml")
+        expect(row.locator("img.thumb")).to_be_visible()                     # rendered when the server started
+        row.get_by_test_id("render-draft").click()
+        expect(row.get_by_test_id("render-state")).to_be_visible()
+        expect(row.get_by_test_id("render-state")).to_have_count(0, timeout=120_000)
+        expect(row.get_by_test_id("render-error")).to_have_count(0)
+        expect(row.locator("img.thumb")).to_be_visible()
+        row.get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        with dm.expect_download() as dl:
+            dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
+        d = json.loads(Path(dl.value.path()).read_text())
+        assert dl.value.suggested_filename.endswith(".dd2vtt")
+        assert uvtt_problems(d) == []
+        assert len(d["portals"]) == 1 and d["line_of_sight"]
+        for pg in (p1, p2):                                                   # players never see the library
+            expect(pg.get_by_test_id("map-library")).to_have_count(0)
+        browser.close()
+
+
+def test_recap_typed_before_a_slow_load_is_kept(server):
+    """The Phase 4 exit failed twice when the recap's first GET answered after the DM had typed: the
+    late answer wiped the text and nothing was published. Here that GET is held for 1.5 s."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("Slow Night")
+        dm.get_by_test_id("session-create").click()
+        dm.get_by_test_id("session-start").click()
+        expect(dm.get_by_test_id("session-status").first).to_have_text("running")
+
+        def slow(route):
+            if route.request.method == "GET":
+                time.sleep(1.5)
+            route.continue_()
+        dm.route("**/sessions/*/recap", slow)
+        dm.get_by_test_id("view-recap").click()
+        dm.get_by_test_id("recap-text").fill("They waited out the storm.")
+        dm.wait_for_timeout(2000)                                       # the held GET answers now
+        expect(dm.get_by_test_id("recap-text")).to_have_value("They waited out the storm.")
+        dm.get_by_test_id("recap-publish").click()
+        expect(dm.get_by_test_id("recap-published")).to_be_visible()
+        browser.close()

@@ -22,6 +22,9 @@
   let saved = $state("");
   let error = $state("");
   let busy = $state(false);
+  // set when the GM types in the recap: a load that comes back afterwards mustn't wipe the text (it did when
+  // the first GET of the recap answered after the GM had started typing, and the flow then published nothing)
+  let recapTouched = false;
 
   const base = $derived(`/api/campaigns/${campaign}/sessions/${number}`);
   let seq = 0;
@@ -33,8 +36,11 @@
         const t = await api("GET", `${base}/timeline`);
         if (mine === seq) lines = t.lines;
       } else if (view === "recap") {
-        try { const r = await api("GET", `${base}/recap`); if (mine === seq) { recap = r.text; published = r.published; } }
-        catch (err) { if ((err as any).status === 404 && mine === seq) { recap = ""; published = false; } else throw err; }
+        try {
+          const r = await api("GET", `${base}/recap`);
+          if (mine === seq) { if (!recapTouched) recap = r.text; published = r.published; }
+        }
+        catch (err) { if ((err as any).status === 404 && mine === seq) { if (!recapTouched) recap = ""; published = false; } else throw err; }
       } else {
         const j = await api("GET", `${base}/journal`);
         if (mine === seq) { journal = j; notes = drafts.get(draftKey) ?? j.notes; dirty = drafts.has(draftKey); }
@@ -42,12 +48,13 @@
     } catch (err) { if (mine === seq) error = (err as Error).message; }
   }
   // a new session or view starts clean (review Q4); notes being typed live on in `drafts`
-  $effect(() => { number; view; journal = null; lines = []; recap = ""; published = false; notes = ""; dirty = false; });
+  $effect(() => { number; view; journal = null; lines = []; recap = ""; published = false; notes = ""; dirty = false; recapTouched = false; });
   $effect(() => { changes; base; view; load(); });
 
   async function run(fn: () => Promise<void>) {
     if (busy) return;
     busy = true; error = ""; saved = "";
+    seq++;                                     // a load already in flight would undo what this does
     try { await fn(); } catch (err) { error = (err as Error).message; } finally { busy = false; }
   }
   const saveRecap = () => run(async () => { await api("PUT", `${base}/recap`, { text: recap }); saved = "Recap saved."; });
@@ -78,7 +85,7 @@
   {:else if view === "recap"}
     <p class="muted">Kept as <code>sessions/{number}.recap.md</code>. Players see it once it's published.
       {#if published}<span class="tag" data-testid="recap-published">published</span>{/if}</p>
-    <textarea rows="12" bind:value={recap} data-testid="recap-text"></textarea>
+    <textarea rows="12" bind:value={recap} oninput={() => (recapTouched = true)} data-testid="recap-text"></textarea>
     <div class="row">
       <button disabled={busy} onclick={saveRecap} data-testid="recap-save">Save</button>
       {#if published}<button class="ghost" disabled={busy} onclick={() => setPublished(false)} data-testid="recap-unpublish">Unpublish</button>

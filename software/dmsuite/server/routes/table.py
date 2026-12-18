@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import yaml
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -37,7 +37,7 @@ from dmsuite.table.initiative import Tracker
 from dmsuite.table.tokens import COLOR, KINDS, armor_class, hit_points, project_token, size_of
 from dmsuite.table.events import Viewer, append, as_dict, can_see
 from dmsuite.table.scenes import (MAX_IMAGE_BYTES, MAX_UVTT_BYTES, AssetStore, SceneFileError, clean_image,
-                                  map_library, read_dd2vtt, read_image_scene, resolve_source, scene_name)
+                                  export_uvtt, map_library, read_dd2vtt, read_image_scene, resolve_source, scene_name)
 
 GM = ("dm", "codm")
 UVTT = (".dd2vtt", ".uvtt")
@@ -1058,6 +1058,22 @@ def build(app) -> APIRouter:
         out, ev = await db.write(save)
         await emit(cid, [ev])
         return out
+
+    @r.get("/scenes/{sid}/export.dd2vtt")
+    async def export_scene(cid: int, sid: int, user: User = Depends(current_user)):
+        """The scene as Universal VTT, GM only (T5.3, DECISIONS P5-D2)."""
+        require_role(app, user, cid, GM)
+        with db.session() as s:
+            sc = scene_of(s, cid, sid)
+            asset, grid, walls, name = sc.asset, sc.grid, sc.walls, sc.name
+        p = store.path(asset)
+        if p is None:
+            raise HTTPException(404, "the scene's image is missing")
+        async with DECODE:
+            d = await asyncio.to_thread(lambda: json.dumps(export_uvtt(p.read_bytes(), grid, walls)))
+        safe = "".join(ch if (ch.isascii() and ch.isalnum()) or ch in " -_" else "_" for ch in name).strip() or "scene"
+        return Response(d, media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}.dd2vtt"'})
 
     @r.patch("/scenes/{sid}")
     async def edit_scene(cid: int, sid: int, body: SceneEdit, user: User = Depends(current_user)):
