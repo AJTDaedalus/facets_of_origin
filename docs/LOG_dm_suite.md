@@ -551,3 +551,28 @@ plays from, and every player showed "can't play this file". The CSP now allows `
 with a unit test. With playback working, one run in two had the late joiner 1.5 s behind, because a seek
 made before the file had buffered landed short. The player now puts itself back in step (more than 0.5 s
 off) when playback starts and every 5 seconds. Five runs in a row passed after that.
+
+## Phase 5: backups and phones (T5.7–T5.8), 2026-12-18
+
+**T5.7.** `dmsuite/backup.py` and `python -m dmsuite backup|restore`. A backup is one 0600 `.tar.gz`:
+the database through SQLite's online backup, the image store, each campaign folder outside the repo
+(without `.git` and render scratch folders), and a manifest of SHA-256 hashes plus anything left out,
+such as links. Restore checks every file against the manifest, takes campaign folders from the restored
+database, builds the new data folder beside the old one and swaps it in, undoing every step if one
+fails. It refuses a data folder that isn't empty without `--force` (which keeps the old one beside it)
+and refuses while a server runs: every open `Database` now holds a shared `flock` on `dmsuite.db.lock`,
+and restore needs it exclusive. `--packs-to DIR` restores campaign folders somewhere new and points the
+database at them. `backup_dir` and `backup_keep` in config turn on a daily backup in the server, which
+waits until the newest backup is a day old and keeps the last N by time. Backup folders inside the repo,
+the data folder or a campaign folder are refused (P5-D4).
+
+**Review (B1–B16).** `docs/REVIEW_dmsuite_p5_backup.md`. The first version trusted the manifest for
+folder paths, left archives world-readable, could leave a half-built data folder on failure, hashed pack
+files and then read them again, and released the lock before writing. All fixed, with tests.
+
+**T5.8.** Below 600 px, buttons, selects and inputs are at least 40 px tall, checkboxes 22 px, and
+images, SVG, tables and code blocks stay inside the screen. The sessions page stacks its two columns.
+`test_phase5_a_player_on_a_phone` drives a player on a 375 px phone through joining, making a character,
+rolling from the sheet, chatting, the rules, the codex and the journal, and checks at each stop that the
+page is no wider than the screen and every visible button is at least 40 px tall. When the width check
+fails, it names the elements that overflow. The map stays desktop-first (P5-D6).

@@ -1,6 +1,8 @@
 """python -m dmsuite serve [--host H] [--port P]   run the server with settings from DMSUITE_* / .env
 python -m dmsuite check                          run every local gate (see dmsuite/check.py)
-python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)"""
+python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)
+python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, images and campaign folders
+python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)"""
 import argparse
 import sys
 
@@ -17,7 +19,33 @@ def main(argv=None) -> int:
     f.add_argument("--rounds", type=int, default=5)
     f.add_argument("--seed", type=int, default=1)
     f.add_argument("--json")
+    b = sub.add_parser("backup")
+    b.add_argument("--no-packs", action="store_true")
+    b.add_argument("--out")
+    r = sub.add_parser("restore")
+    r.add_argument("archive")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("--packs-to")
     args = p.parse_args(argv)
+    if args.cmd in ("backup", "restore"):
+        from pathlib import Path
+        from dmsuite import backup as B
+        from dmsuite.server.config import Settings
+        settings = Settings()
+        try:
+            if args.cmd == "backup":
+                notes: list[str] = []
+                print(B.backup(settings, Path(args.out) if args.out else None, packs=not args.no_packs, notes=notes))
+                for line in notes:
+                    print(line)
+            else:
+                for line in B.restore(Path(args.archive), settings.data_dir, force=args.force,
+                                      packs_to=Path(args.packs_to) if args.packs_to else None):
+                    print(line)
+        except B.BackupError as e:
+            print(f"dmsuite: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.cmd == "perf":
         from dmsuite.perf import main as perf
         return perf(args.rounds, args.seed, args.json)

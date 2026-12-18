@@ -198,4 +198,5 @@ that T5.12 needs all of them.
 ## Phase 5 progress
 
 - T5.1–T5.4 (map renders, the library, Universal VTT export) merged as #65 after review M1–M15.
-- T5.5–T5.6 (audio) on `feat/dmsuite-p5-audio`.
+- T5.5–T5.6 (audio) merged as #66 after review A1–A19.
+- T5.7–T5.8 (backup and restore, phone-sized player views) on `feat/dmsuite-p5-backup`, after review B1–B16.
