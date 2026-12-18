@@ -598,3 +598,28 @@ After both fixes the Phase 3 vision and Phase 4 exit flows passed 8 runs in a ro
 run (the browser stage took 600 s against the usual 230 s, with normal machine load), the Phase 3 vision
 flow also failed once, waiting for a third turn line. That didn't recur in 11 later runs, and I haven't
 found its cause.
+
+## Phase 5: print (T5.10–T5.11), 2026-12-18
+
+**T5.10.** `GET /codex-print?paths=a,b|kind=npc&version=gm|players` returns the chosen entries (by path in
+that order, or by kind in title order, at most 200). The GM version renders every secret block marked as
+a secret; the players' version is what players see in the codex, revealed entries and revealed blocks
+only, with links resolving only to shown entries. Reveals are campaign-wide, so one handout serves every
+player. Players get only the players' version and aren't told how many entries were left out. The print
+page (`#/campaign/<id>/print?...`, `PrintPage.svelte`) renders them with the codex's renderer and print
+CSS: one entry to a page, links as plain text, images fetched with the login token, and a
+`data-print-ready` mark. `python -m dmsuite print` starts the app on a free local port, signs in as the
+campaign's DM with a 15-minute token, and saves that page as an A4 PDF through Playwright's Chromium
+(P5-D7). A test reads the PDF's text back: the shown entry is there, and the secret and the hidden entry
+aren't.
+
+**T5.11.** The codex entry view gains Print and "Print every <kind>" buttons, with a version choice for
+GMs. They open the print page in a new tab.
+
+**Review (P1–P7).** `docs/REVIEW_dmsuite_p5_print.md`. No leak in the players' version. Fixed: paths
+with commas (now a repeated `path` parameter), a cap that ran before the visibility filter, duplicates
+counted toward it, an empty PDF from an empty selection, readiness before images decoded, overlapping
+loads, the CLI's port race and unhandled browser errors, and a print tab without `noopener`. Browser
+flow `test_phase5_print_a_handout` prints a handout and the GM version from the codex. T5.10's wording
+and P5-D7 were amended: reveals are campaign-wide, so the handout is the players' view, not one
+player's.

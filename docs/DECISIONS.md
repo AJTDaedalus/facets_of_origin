@@ -1750,3 +1750,5 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   two versions. The GM's has secret blocks marked as secret, and a handout prints exactly what one chosen
   player can see, built from the same per-viewer projection as the live codex, so a handout can't leak
   a block the player hasn't been shown.
+  *Amended in T5.10:* codex reveals are campaign-wide (every player sees the same entries), so the
+  handout is the players' view, not one chosen player's; it's built from the same projection.

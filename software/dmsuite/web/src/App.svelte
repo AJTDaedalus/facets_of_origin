@@ -4,6 +4,7 @@
   import Invite from "./pages/Invite.svelte";
   import Campaigns from "./pages/Campaigns.svelte";
   import CampaignPage from "./pages/CampaignPage.svelte";
+  import PrintPage from "./pages/PrintPage.svelte";
 
   let route = $state(location.hash.slice(1) || "/");
   let me = $state<{ id: number; username: string; is_admin: boolean } | null>(null);
@@ -28,7 +29,9 @@
   }
 
   const inviteCode = $derived(route.startsWith("/invite/") ? route.slice(8) : null);
-  const campaignId = $derived(route.startsWith("/campaign/") ? Number(route.slice(10)) : null);
+  const campaignMatch = $derived(route.match(/^\/campaign\/(\d+)(\/print)?(?:\?(.*))?$/));
+  const campaignId = $derived(campaignMatch ? Number(campaignMatch[1]) : null);
+  const printQuery = $derived(campaignMatch?.[2] ? campaignMatch[3] ?? "" : null);    // T5.10
 </script>
 
 <header class="row">
@@ -47,6 +50,8 @@
     <Invite code={inviteCode} {me} onDone={loadMe} />
   {:else if !me}
     <Login onDone={loadMe} />
+  {:else if campaignId && printQuery !== null}
+    <PrintPage campaign={campaignId} query={printQuery} />
   {:else if campaignId}
     <CampaignPage id={campaignId} />
   {:else}

@@ -2,7 +2,8 @@
 python -m dmsuite check                          run every local gate (see dmsuite/check.py)
 python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)
 python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, images and campaign folders
-python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)"""
+python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)
+python -m dmsuite print CAMPAIGN (--path P ... | --kind K) [--version gm|players] --out FILE.pdf"""
 import argparse
 import sys
 
@@ -26,7 +27,24 @@ def main(argv=None) -> int:
     r.add_argument("archive")
     r.add_argument("--force", action="store_true")
     r.add_argument("--packs-to")
+    pr = sub.add_parser("print")
+    pr.add_argument("campaign", type=int)
+    pr.add_argument("--path", action="append", help="an entry's path; repeat for more")
+    pr.add_argument("--kind")
+    pr.add_argument("--version", default="gm")
+    pr.add_argument("--out", required=True)
     args = p.parse_args(argv)
+    if args.cmd == "print":
+        from pathlib import Path
+        from dmsuite.printing import PrintError, print_pdf
+        from dmsuite.server.config import Settings
+        try:
+            print(print_pdf(Settings(), args.campaign, Path(args.out), paths=args.path, kind=args.kind,
+                            version=args.version))
+        except PrintError as e:
+            print(f"dmsuite: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.cmd in ("backup", "restore"):
         from pathlib import Path
         from dmsuite import backup as B

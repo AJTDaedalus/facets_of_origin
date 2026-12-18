@@ -79,6 +79,14 @@
     }
   }
   const html = $derived(entry ? renderCodex(entry.text, entry.links) : "");
+
+  // Print (T5.11): a GM picks the GM version or a players' handout; players print their own view.
+  let printVersion = $state<"gm" | "players">("players");
+  function printOut(by: "paths" | "kind", value: string) {
+    const v = isGm ? printVersion : "players";
+    const key = by === "paths" ? "path" : "kind";
+    window.open(`#/campaign/${campaign}/print?${key}=${encodeURIComponent(value)}&version=${v}`, "_blank", "noopener");
+  }
 </script>
 
 <div class="codex">
@@ -121,6 +129,16 @@
   </aside>
   <section>
     {#if entry}
+      <div class="row printbar">
+        {#if isGm}
+          <select bind:value={printVersion} data-testid="print-version">
+            <option value="players">Handout (what players see)</option>
+            <option value="gm">GM version (secrets marked)</option>
+          </select>
+        {/if}
+        <button class="small ghost" onclick={() => printOut("paths", entry.path)} data-testid="print-entry-btn">Print</button>
+        {#if entry.kind}<button class="small ghost" onclick={() => printOut("kind", entry.kind)} data-testid="print-kind-btn">Print every {entry.kind}</button>{/if}
+      </div>
       <article class="entry" data-testid="codex-entry">
         {#if isGm}
           <div class="row gm">
