@@ -205,6 +205,8 @@
 
     <section>
       <h4>Level up</h4>
+      {#if s.levels_granted}<p class="ready" data-testid="lvl-granted">The GM has granted {s.levels_granted === 1 ? "a level" : `${s.levels_granted} levels`}.</p>{/if}
+      {#if s.xp}<p class="muted" data-testid="lvl-xp">{s.xp} XP</p>{/if}
       {#if !preview}
         <button class="small" onclick={startLevel} data-testid="lvl-start">Level up…</button>
       {:else}
@@ -215,6 +217,8 @@
           <span>→ level {preview.new_level}, +{preview.hp_gain} HP{preview.pb_change ? `, proficiency +${preview.pb_change}` : ""}
             {preview.asi ? ", ability score improvement" : ""}</span>
         </div>
+        {#if preview.advancement && !preview.advancement.ready}<p class="muted" data-testid="lvl-not-due">{preview.advancement.mode === "xp"
+          ? `Not due yet: the next level needs ${preview.advancement.next_xp} XP.` : "The GM hasn't granted a level yet."}</p>{/if}
         {#if preview.features.length}<p class="muted">New: {preview.features.map((f: any) => f.name).join(", ")}</p>{/if}
         {#if preview.needs_subclass}
           <select bind:value={subclass} onchange={previewLevel} data-testid="lvl-subclass"><option value="">choose a subclass</option>
@@ -237,6 +241,7 @@
 
 <style>
   .sheet { display: flex; flex-direction: column; gap: 0.75rem; }
+  .ready { color: #3b3; font-weight: 600; }
   h3, h4 { margin: 0.2rem 0; }
   .top { gap: 0.75rem; }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.7rem;

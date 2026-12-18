@@ -1753,6 +1753,28 @@ def build(app) -> APIRouter:
         require_role(app, user, cid, GM)
         return await change_initiative(cid, user, True, lambda s, tr: tr.end())
 
+    def leave_combat(s, cid: int, actor: int, char_ids: set[int]) -> list:
+        """Inside a write: take these characters' tokens out of the running tracker, as a rest does (T4.8)."""
+        st = s.get(TableState, cid)
+        if st is None or not st.initiative:
+            return []
+        looks = Looks(cid)
+        tr = Tracker(st.initiative)
+        toks = {t.id for t in s.scalars(select(Token).where(Token.campaign_id == cid,
+                                                            Token.character_id.in_(char_ids)))}
+        gone = [e["id"] for e in tr.entries if e.get("token") in toks]
+        if not gone:
+            return []
+        before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
+        for eid in gone:
+            tr.remove(eid)
+        evs = run_timers(s, cid, actor, tr, looks)
+        st.initiative = tr.to_dict()
+        s.flush()
+        return evs + initiative_events(s, cid, actor, before, tr, looks, before_gm)
+
+    app.state.leave_combat = leave_combat
+
     # --- walls, doors and lights (T3.5) ---------------------------------------------------------------
     def on_map(sc: Scene, *pts) -> None:
         for p in pts:

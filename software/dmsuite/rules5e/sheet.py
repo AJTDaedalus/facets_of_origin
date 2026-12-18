@@ -93,6 +93,8 @@ class Sheet(BaseModel):
     resources: list[Resource] = Field([], max_length=30)
     inventory: list[Item] = Field([], max_length=200)
     currency: dict[Literal["cp", "sp", "ep", "gp", "pp"], int] = {}
+    xp: int = Field(0, ge=0, le=10**7)                         # T4.10: kept when the campaign levels by XP
+    levels_granted: int = Field(0, ge=0, le=20)                # T4.10: milestone levels not yet taken
 
     @field_validator("hit_dice_used", "currency")
     @classmethod

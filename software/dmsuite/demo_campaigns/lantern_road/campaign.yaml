@@ -5,3 +5,4 @@ system: dnd5e-2014
 private: false
 book: book
 weather_table: Road weather
+advancement: milestone          # or xp (DECISIONS P4-D7)

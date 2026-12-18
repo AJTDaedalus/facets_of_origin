@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from dmsuite.rules5e import encounters as E
@@ -66,6 +66,14 @@ class Encounter(BaseModel):
     party_levels: list[int] | None = Field(None, max_length=12)
     links: list[str] = Field([], max_length=30)
     notes: str = Field("", max_length=20000)
+    loot: list[str] = Field([], max_length=100)              # lines of loot for the parcel builder (T4.9)
+
+    @field_validator("loot")
+    @classmethod
+    def _loot(cls, v):
+        if any(len(x) > 200 for x in v):
+            raise ValueError("each loot line is at most 200 characters")
+        return v
 
 
 def build(app) -> APIRouter:
