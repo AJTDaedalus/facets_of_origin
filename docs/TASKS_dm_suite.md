@@ -162,3 +162,7 @@ secret rolls in chat, and the event log with its audiences.
 
 Order: T4.1 first, since events need a session to belong to. T4.4–T4.7 and T4.8–T4.10 don't depend on
 each other and can follow in either order. T4.11–T4.13 need T4.1 and read the events the others write.
+
+## Phase 4 progress
+
+- T4.1–T4.3 (sessions and plans) merged after review S1–S13.
