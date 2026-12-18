@@ -469,6 +469,89 @@ timeline then hold their loot, level, the reveal, two hours passed and the recap
 secret roll, and only Bram's holds Bram's whisper. Notes saved by one player don't show for the other
 or for the DM.
 
+## Phase 5: maps (T5.1–T5.4), 2026-12-18
+
+**Plan.** The owner asked for every Phase 5 item (2026-12-18). TASKS gains T5.1–T5.12 in five PRs and
+DECISIONS gains P5-D1 to P5-D7.
+
+**T5.1.** `table/renders.py` keeps the render queue: one child process at a time (`python -m mapgen
+render`), started in its own process group so a kill takes the whole render, with the time limit and an
+address-space limit from config (`render_timeout`, `render_memory_mb`). A render that exits 0 without
+writing its PNG and `.dd2vtt` counts as failed. Errors come back with the campaign folder's path taken
+out. Each campaign keeps its last 20 jobs; a restart drops the queue (P5-D1). Recipes are `*.map.yaml`
+anywhere under `maps/` (the demo keeps them at the top), outputs go to `mapgen/` beside the recipe as on
+the command line, and a recipe edited after its render is marked stale. Routes in `routes/maps.py`:
+`GET /map-recipes`, `POST /map-recipes/render` (202, 409 while that recipe is queued or running) and
+`GET /map-renders`, all GM only, with a `map.render` event to the GMs on each state change.
+
+**T5.2.** `GET /map-library/thumb?path=` makes a 256 px PNG of a map file (an image, or a `.dd2vtt`'s
+embedded image) and caches it under `<data>/thumbs/` keyed by the path, size and modification time. The
+browser's map library (`MapLibrary.svelte`) lists recipes with Draft and Render buttons, the job's
+state or error, a thumbnail and an Import button for the output, then the other map files. The output
+rows keep the old `library-row` test ids, so the earlier flows run unchanged.
+
+**T5.3.** `scenes.export_uvtt` writes a scene as Universal VTT from its stored image (re-encoded as PNG
+when it was a JPEG) and normalized walls. Doors become portals in their current state; windows and secret
+doors become walls, as mapgen writes them, and a lock isn't kept; a light's range is its dim radius in
+squares (P5-D2). The Foundry importer conformance checks moved into `mapgen.export.uvtt_problems`, which
+mapgen's own tests now also run, and every export test runs it. `GET /scenes/{sid}/export.dd2vtt` is GM
+only. Exporting the demo import and reading it back gives the same walls, doors and lights.
+
+**T5.4.** Each scene row gains Export, which downloads through an object URL (the request needs the login
+token). `test_phase5_render_import_and_export_a_map` renders the Old Cellar from the app, imports it,
+exports it and runs the Foundry check on the download.
+
+**Review (M1–M15).** `docs/REVIEW_dmsuite_p5_maps.md`. Fixed: thumbnail requests and object URLs in
+the library panel, thumbnail decoding, the render child setting its own limits instead of a
+`preexec_fn`, one path per recipe, renders into a hidden folder so a failure keeps the last map, a
+bounded error tail without traceback frames, the recipe limit, events for finished renders only and a
+duplicate PNG row. A light's bright radius doesn't survive UVTT (one range per light) and is documented.
+An export of a very large JPEG scene builds the PNG and its base64 in memory, so it can take a few
+hundred MB for a moment.
+
+**A flaky exit flow, fixed.** `test_phase4_exit_a_whole_session` failed at "recap published" in this
+slice's first gate, as it had once during Phase 4. The cause was in `SessionRecord.svelte`: opening the
+Recap view fetches the recap, and when that answer came back after the DM had started typing it wiped
+the text (and the publish then had nothing to publish). A load no longer replaces text the GM has
+typed, and saving or publishing drops any load still in flight. `test_recap_typed_before_a_slow_load_is_kept`
+holds that GET for 1.5 s; it fails without the fix and passes with it.
+
+## Phase 5: ambient audio (T5.5–T5.6), 2026-12-18
+
+**T5.5.** `table/audio.py` lists tracks under `audio/` (MP3, Ogg, Opus, WAV, M4A, AAC, FLAC, at most
+50 MB, no hidden folders or links out) and names each by its SHA-256, cached by path, size and time.
+Scenes gain a `playlist` column (migration 0011). Playback is one state per campaign in the KV table
+(`audio:{cid}`): the playlist copied at play time, the index, the play order, the server time the track
+started and the pause position, loop and shuffle. Copying the playlist means editing it or deleting the
+scene leaves the music playing. `PUT /audio/state` plays, pauses, resumes, moves, stops and sets loop or
+shuffle, GM only; `if_index` makes a "next" from a track that already moved on a no-op. Each change is
+two `audio.changed` events: the full state for GMs and the public one (hash, start, pause, loop) for
+everyone else. `GET /audio/track/{hash}` serves a GM any track in the library and anyone else only the
+track that's playing or paused. The track's length isn't read on the server (MP3 needs a decoder for
+that); the browser knows it once the file loads.
+
+**T5.6.** `AudioPlayer.svelte` runs in every browser: it fetches the current track as a blob (the request
+needs the login token), seeks to the server's position and plays, with an Enable sound button when the
+browser blocks sound and a volume and mute kept per device. It reports each track's length, and the
+server moves the playlist on from those (see the review entry below). `AudioPanel.svelte` gives
+GMs the library, a scene's playlist (add, reorder, remove, play from a track) and the controls.
+`test_phase5_ambient_audio` plays a generated tone: both players and a late-joining tab play it in step
+(within a second), pause and stop reach them, and no page holds the file's name.
+
+**Review (A1–A19).** `docs/REVIEW_dmsuite_p5_audio.md`. The biggest change: the server now moves the
+playlist on. Browsers report each track's length, and reads settle the state past ended tracks, so
+music continues with no GM tab open (the earlier design needed the GM's browser to ask for the next
+track). Also fixed: overlapping loads in the player, one object URL kept at a time, hashing off the
+writer thread, a quieter GM panel, pause kept across skips, no repeat at a shuffled wrap, loop and
+shuffle kept across a stop, no events for no-op changes, and playing by path.
+
+**Gate after merging #65.** `test_phase5_ambient_audio` failed on every run: the page's
+Content-Security-Policy had no `media-src`, so `default-src 'self'` blocked the `blob:` URL the player
+plays from, and every player showed "can't play this file". The CSP now allows `media-src 'self' blob:`,
+with a unit test. With playback working, one run in two had the late joiner 1.5 s behind, because a seek
+made before the file had buffered landed short. The player now puts itself back in step (more than 0.5 s
+off) when playback starts and every 5 seconds. Five runs in a row passed after that.
+
 ## Phase 5: backups and phones (T5.7–T5.8), 2026-12-18
 
 **T5.7.** `dmsuite/backup.py` and `python -m dmsuite backup|restore`. A backup is one 0600 `.tar.gz`:

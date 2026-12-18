@@ -182,6 +182,43 @@ def clean_walls(d: dict) -> dict:
     return out
 
 
+def export_uvtt(image: bytes, grid: int, walls: dict) -> dict:
+    """A scene as Universal VTT (T5.3, DECISIONS P5-D2): its image as PNG, walls, doors as they stand, and
+    lights. The format has no windows, secret doors or locks, so windows and secret doors are written as
+    walls (as mapgen does) and a lock isn't kept. A light has one range in UVTT, so it's written from the dim
+    radius and reads back with bright at half of it, as every imported light has (review M6). The map size
+    comes from the image and the grid, so the two always agree (review M7)."""
+    import math
+    from dmsuite.table import walls as W
+    im = Image.open(io.BytesIO(image))
+    if im.format != "PNG":
+        buf = io.BytesIO()
+        alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info       # review M8
+        im.convert("RGBA" if alpha else "RGB").save(buf, "PNG", compress_level=3)
+        image = buf.getvalue()
+    w, h = im.size
+    pt = lambda p: {"x": round(float(p[0]), 4), "y": round(float(p[1]), 4)}
+    w_ = W.normalize(walls or {})
+    los, portals, lights = [], [], []
+    for sg in w_["segments"]:
+        if sg["kind"] == "door" and not sg.get("secret"):
+            a, b = sg["a"], sg["b"]
+            portals.append({"position": pt(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)), "bounds": [pt(a), pt(b)],
+                            "rotation": round(math.atan2(b[1] - a[1], b[0] - a[0]), 6),
+                            "closed": bool(sg["closed"]), "freestanding": False})
+        else:
+            los.append([pt(sg["a"]), pt(sg["b"])])
+    for l in w_["lights"]:
+        lights.append({"position": pt((l["x"], l["y"])), "range": round(l["dim"] / W.FEET, 4), "intensity": 1,
+                       "color": "ff" + W._color(l.get("color")).lstrip("#"), "shadows": True})
+    return {"format": 0.3,
+            "resolution": {"map_origin": {"x": 0, "y": 0}, "map_size": {"x": round(w / grid, 4), "y": round(h / grid, 4)},
+                           "pixels_per_grid": grid},
+            "line_of_sight": los, "objects_line_of_sight": [], "portals": portals,
+            "environment": {"baked_lighting": True, "ambient_light": "ffffffff"},
+            "lights": lights, "image": base64.b64encode(image).decode("ascii")}
+
+
 def read_image_scene(data: bytes, grid) -> SceneFile:
     grid = check_grid(grid)
     image = clean_image(data)

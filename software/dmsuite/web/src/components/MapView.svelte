@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import SavePanel from "./SavePanel.svelte";
+  import MapLibrary from "./MapLibrary.svelte";
   import { aim, outline, type Draft as TplDraft, type Shape as TplShape } from "../lib/templates";
   // The table's map (TASKS T2.4-T2.8), drawn in SVG (DECISIONS P2-D1): the scene image and grid, tokens,
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
   // choose what everyone, or one player, is shown. Positions from the server are in squares.
-  import { api, ApiError } from "../lib/api";
+  import { api, ApiError, token } from "../lib/api";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
   import type { Roller } from "../lib/fmt";
@@ -18,10 +19,10 @@
                  cols: number; rows: number; source?: string; light?: string; vision?: string;
                  walls?: { segments: Seg[]; lights: Light[]; rev: string } };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
-  let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]) }:
+  let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]), mapChanges = 0 }:
     { campaign: number; isGm: boolean; members: Member[]; changes: number; me: number;
       send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller;
-      ownPcs?: number[] } = $props();
+      ownPcs?: number[]; mapChanges?: number } = $props();
 
   let scene = $state<Scene | null>(null);
   let tokens = $state<any[]>([]);
@@ -187,7 +188,7 @@
   }
   let timer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    changes; preview; viewAs;
+    changes; preview; viewAs; mapChanges;
     if (timer) clearTimeout(timer);
     timer = setTimeout(load, 40);          // a burst of table events makes one reload
   });
@@ -224,6 +225,21 @@
       await api("POST", `/api/campaigns/${campaign}/table/activate`, user ? { scene: id, user } : { scene: id });
       preview = null;
       await load();
+    } catch (e) { error = (e as Error).message; }
+  }
+
+  // a download needs the login token, so it's fetched and saved from an object URL (T5.4)
+  async function exportScene(id: number, name: string) {
+    error = "";
+    try {
+      const res = await fetch(`/api/campaigns/${campaign}/scenes/${id}/export.dd2vtt`,
+                              { headers: { Authorization: `Bearer ${token() ?? ""}` } });
+      if (!res.ok) throw new Error(`export failed (${res.status})`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = `${name.replace(/[^A-Za-z0-9 _-]/g, "_") || "scene"}.dd2vtt`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) { error = (e as Error).message; }
   }
 
@@ -467,6 +483,8 @@
             <button class="ghost name" onclick={() => (preview = s.id)}>{s.name}</button>
             {#if s.id === active}<span class="tag">shown</span>
             {:else}<button class="small" onclick={() => activate(s.id)} data-testid="scene-activate">Show to all</button>{/if}
+            <button class="ghost small" onclick={() => exportScene(s.id, s.name)} title="Download as Universal VTT (.dd2vtt)"
+                    data-testid="scene-export">Export</button>
             <button class="ghost small" onclick={() => remove(s.id)} title="Delete">✕</button>
           </div>
         {/each}
@@ -481,14 +499,7 @@
         {/if}
         <h4>Map library</h4>
         <label class="row small-text">Grid for images <input type="number" min="8" max="1024" bind:value={gridPx} /> px</label>
-        {#each library as m (m.path)}
-          <div class="row scene" data-testid="library-row">
-            <span class="name small-text">{m.path}</span>
-            <button class="small" class:ghost={m.imported} onclick={() => importMap(m.path)} data-testid="library-import">
-              {m.imported ? "Import again" : "Import"}</button>
-          </div>
-        {/each}
-        {#if !library.length}<p class="muted small-text">No map files under maps/ in the campaign folder.</p>{/if}
+        <MapLibrary {campaign} changes={mapChanges} {library} onimport={importMap} />
         {#if scene}
           <h4>Add tokens</h4>
           <label class="row small-text"><input type="checkbox" bind:checked={addHidden} data-testid="add-hidden" /> add hidden</label>

@@ -167,3 +167,36 @@ each other and can follow in either order. T4.11–T4.13 need T4.1 and read the 
 
 - T4.1–T4.3 (sessions and plans) merged after review S1–S13.
 - T4.4–T4.7 (the DM screen: rules, roll tables, names, time and weather) merged after review R1–R11.
+- T4.8–T4.10 (rests, loot, XP and milestones) merged as #63 after review P1–P14.
+- T4.11–T4.14 (timeline, recap, journal and the exit) merged as #64 after review Q1–Q16. Phase 4 is
+  complete.
+
+# TASKS: DM suite, Phase 5 (pipeline and polish)
+
+From `docs/DESIGN_dm_suite.md` §4 and the decisions P5-D1 to P5-D7. The owner asked for all of it
+(2026-12-18). Five PRs, each reviewed and merged on its own: maps (T5.1–T5.4), audio (T5.5–T5.6),
+backups and phones (T5.7–T5.8), performance (T5.9), and print with the exit (T5.10–T5.12).
+
+| # | Task | Done when |
+|---|---|---|
+| T5.1 | Map renders as a job | `GET /map-recipes` (GM) lists the `*.map.yaml` recipes under `maps/` with their last outputs and whether the recipe changed since; `POST /map-recipes/render` queues a render, draft or full. One child process renders at a time with a time limit (10 minutes, set in config); the rest wait in order. `GET /map-renders` lists jobs with state (queued, running, done, failed), the error for a failure and the outputs for a success. `map.render` events go to the GM. Tests: a recipe renders and its `.dd2vtt` appears in the map library, a broken recipe reports mapgen's error, a path out of `maps/` or not ending in `.map.yaml` is refused, a second render of the same recipe while one is queued is refused (409), a render past the time limit is killed and reported, and players get 403 (P5-D1) |
+| T5.2 | Map library in the browser | The GM's map library lists recipes and map files together with a thumbnail of each rendered map (`GET /map-library/thumb?path=`, a small PNG cached by the file's hash), whether it's imported, and Render and Import buttons. A running render shows its state and a failed one its error. Tests for the thumbnail (cached, a path out of the folder refused) |
+| T5.3 | Universal VTT export | `GET /scenes/{sid}/export.dd2vtt` (GM) writes the scene's image, walls, doors with their current state and lights in Universal VTT. Tests: exporting an imported mapgen map and importing the export again gives the same walls, doors and lights; the export passes mapgen's Foundry importer conformance test; a scene from a plain image exports with no walls; players get 403 (P5-D2) |
+| T5.4 | Export in the browser | The scene panel gains an Export button that downloads the file. The browser flow renders the demo recipe, imports it, and exports it |
+| T5.5 | Audio library and playlists | Tracks are files under `audio/` (P5-D3). `GET /audio` (GM) lists them with their sizes; browsers report a track's length when it loads, and the server moves the playlist on from those. A scene has a playlist (migration 0011) the GM edits. Playback state is live (`PUT /audio/state`: play a playlist from a track, pause, resume, next, stop, loop, shuffle), sent to everyone as `audio.changed` with the track's hash and start time and no file name. `GET /audio/track/{hash}` serves a track to a player only while it's playing in their campaign. Tests: a player never sees a file name, a player can't fetch a track that isn't playing, a file outside `audio/` or of another type is refused, and a track hash from another campaign is refused |
+| T5.6 | Audio in the browser | The GM gets an audio panel (library, the active scene's playlist, play controls). Each browser plays the current track from its start time, with a one-time Enable sound button, and its own volume and mute that persist on that device. The browser flow plays a demo track and a player's page reports it playing at the right position |
+| T5.7 | Backup and restore | `python -m dmsuite backup [--no-packs] [--out DIR]` and `python -m dmsuite restore ARCHIVE [--force]` as P5-D4 sets out, and a daily backup in the server keeping the last N (config, off by default). Tests: a backup taken during writes restores to a database that opens and has every committed row, a changed file in the archive is refused, restore refuses while the database is locked by a server, `--force` moves the old folder aside, a backup folder inside the repo is refused, and rotation keeps N |
+| T5.8 | Sheets on a phone | The player's views fit a 375 px wide screen as P5-D6 sets out. A browser flow at a phone viewport opens the sheet, rolls a check, sends chat and reads the journal, and checks that no element is wider than the screen and that buttons are at least 40 px tall |
+| T5.9 | Performance pass | Profile `python -m dmsuite perf` and change what the profile points at. Done when the median and p95 for a move settling for six players are both at or under 250 ms, with the results in the log, or after three rounds with the numbers and options taken to the owner (P5-D5) |
+| T5.10 | Print view | A print page renders chosen codex entries with the codex renderer and print CSS: one entry or a category, GM version (secret blocks marked) or a handout for one player (that player's projection). `python -m dmsuite print` saves it as PDF through Playwright, or says to print from the browser when Playwright isn't installed. Tests: a handout has no block or entry the player hasn't been shown, the GM version marks every secret, and a player can't ask for the GM version or another player's handout (P5-D7) |
+| T5.11 | Print in the browser | A Print button on a codex entry and on a category, with the version to choose. The browser flow prints a handout and checks its text |
+| T5.12 | Phase 5 exit in the browser flow | The DM renders the demo recipe from the app, imports it, sets its playlist and plays a track, prints a handout for one player, exports the scene and takes a backup. A player on a phone viewport hears the track, reads the handout and rolls from their sheet. The backup restores into an empty folder and the server starts on it with the campaign intact |
+
+Order: T5.1 before T5.2, T5.3 before T5.4, T5.5 before T5.6. The PRs don't depend on each other, except
+that T5.12 needs all of them.
+
+## Phase 5 progress
+
+- T5.1–T5.4 (map renders, the library, Universal VTT export) merged as #65 after review M1–M15.
+- T5.5–T5.6 (audio) merged as #66 after review A1–A19.
+- T5.7–T5.8 (backup and restore, phone-sized player views) on `feat/dmsuite-p5-backup`, after review B1–B16.

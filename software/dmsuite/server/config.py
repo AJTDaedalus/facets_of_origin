@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     static_dir: Path = Path(__file__).resolve().parent / "static"
     backup_dir: Path | None = None       # where daily backups go (T5.7); none means no daily backup
     backup_keep: int = 7                 # how many daily backups to keep
+    render_timeout: float = 600          # seconds a map render may take (T5.1)
+    render_memory_mb: int = 4096         # address-space limit for a render; 0 for none
 
     @field_validator("campaign_roots")
     @classmethod

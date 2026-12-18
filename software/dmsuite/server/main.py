@@ -29,6 +29,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await daily
             except BaseException:
                 pass
+        if hasattr(app.state, "renders"):
+            await app.state.renders.close()
         if hasattr(app.state, "hub"):
             await app.state.hub.close()
         db.close()
@@ -42,7 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def security_headers(request, call_next):
         response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy",
-                                    "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "
+                                    "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:; "
                                     "style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; "
                                     "frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -81,6 +83,10 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(rules.build(app))
     from dmsuite.server.routes import party
     app.include_router(party.build(app))
+    from dmsuite.server.routes import audio
+    app.include_router(audio.build(app))
+    from dmsuite.server.routes import maps
+    app.include_router(maps.build(app))
     from dmsuite.server import ws
     ws.mount(app)
 

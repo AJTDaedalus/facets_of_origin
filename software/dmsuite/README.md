@@ -20,6 +20,8 @@ DMSUITE_DATA_DIR=/home/you/.local/share/dmsuite   # the database lives here; bac
 DMSUITE_CAMPAIGN_ROOTS=["/path/to/your/campaigns"] # folders holding campaign packs (JSON list)
 DMSUITE_EXTERNAL_URL=https://table.example.com     # the public address, used in invite links
 DMSUITE_PORT=8100
+DMSUITE_RENDER_TIMEOUT=600                         # seconds a map render from the app may take
+DMSUITE_RENDER_MEMORY_MB=4096                      # memory limit for a render (0 for none)
 ```
 
 Campaign packs are private. The server refuses a campaign root inside this public repository, apart
@@ -57,3 +59,9 @@ domain, `cloudflared tunnel --url http://127.0.0.1:8100` prints a temporary `try
 ```bash
 cd software && python -m dmsuite check      # frontend checks and build, pytest, and the browser flow
 ```
+
+## Ambient audio
+
+Put tracks under the campaign folder's `audio/` (MP3, Ogg, Opus, WAV, M4A, AAC or FLAC, up to 50 MB each).
+Players never see a track's file name, but the file itself reaches their browser, so if a track's title
+tag gives something away, clear the tag before the session.
