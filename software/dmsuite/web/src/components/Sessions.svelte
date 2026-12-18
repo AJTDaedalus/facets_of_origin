@@ -102,17 +102,23 @@ Notes for the night.
     } catch (err) { box.checked = !done; error = (err as Error).message; }   // the box shows what's saved (S8)
   }
 
+  // An encounter added straight after Activate waits for the activation, or it read the table before the
+  // scene was active and stopped with "activate a scene first" (a flaky step in the Phase 4 exit flow).
+  let activating: Promise<unknown> | null = null;
   async function activate(scene: number) {
     error = ""; busy = `scene-${scene}`;
-    try { await api("POST", `/api/campaigns/${campaign}/table/activate`, { scene }); }
+    const p = api("POST", `/api/campaigns/${campaign}/table/activate`, { scene });
+    activating = p;
+    try { await p; }
     catch (err) { error = (err as Error).message; }
-    finally { busy = ""; }
+    finally { if (activating === p) activating = null; busy = ""; }
   }
 
   // Adds each of the encounter's monsters to the active scene, hidden, in a row from the top-left corner.
   async function addToTable(enc: any) {
     error = ""; busy = `enc-${enc.slug}`;
     try {
+      if (activating) await activating.catch(() => undefined);
       const t = await api("GET", `/api/campaigns/${campaign}/table`);
       const scene = t.scene;
       if (!scene) throw new Error("activate a scene first");

@@ -1450,3 +1450,76 @@ def test_phase5_a_player_on_a_phone(server):
         expect(ph.get_by_test_id("journal-notes")).to_be_visible()
         fits_a_phone(ph, "the journal")
         browser.close()
+
+
+def test_a_published_recap_survives_a_session_list_reload(server):
+    """The session list reloads on every session event, and each reload handed the record a new row object.
+    That re-ran its reset with the same session and view, so a recap published just before a reload showed
+    as unpublished with no text (it failed test_phase4_exit_a_whole_session about one run in three)."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm = browser.new_context().new_page()
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("First Night")
+        dm.get_by_test_id("session-create").click()
+        dm.get_by_test_id("session-start").click()
+        expect(dm.get_by_test_id("session-end")).to_be_visible()
+        dm.get_by_test_id("view-recap").click()
+        dm.get_by_test_id("recap-text").fill("The wagon was found.")
+        dm.get_by_test_id("recap-publish").click()
+        expect(dm.get_by_test_id("recap-published")).to_be_visible()
+        # a tick reloads the list and the recap; the list's answer is held so it lands after the recap's, the
+        # order that cleared the published mark. The plan is fetched only after the new rows are in place.
+        def hold(route):
+            if route.request.method == "GET":
+                time.sleep(0.6)
+            route.continue_()
+        dm.route(f"**/api/campaigns/{cid}/sessions", hold)
+        with dm.expect_response(lambda r: r.url.endswith(f"/api/campaigns/{cid}/sessions/1/plan")):
+            status, _ = call(dm, "POST", f"/api/campaigns/{cid}/sessions/1/plan/ticks",
+                             {"text": "Recap the missing wagon", "done": True})
+        assert status == 200
+        expect(dm.get_by_test_id("recap-published")).to_be_visible()
+        expect(dm.get_by_test_id("recap-text")).to_have_value("The wagon was found.")
+        browser.close()
+
+
+def test_an_encounter_added_straight_after_activate_lands(server):
+    """Adding a plan's encounter straight after activating its scene read the table before the activation
+    landed and stopped with "activate a scene first" (it failed the Phase 4 exit flow now and then). Here the
+    activation is held so the second click always comes first."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm = browser.new_context().new_page()
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("Smoke over the Cottages")
+        dm.get_by_test_id("session-create").click()
+        expect(dm.get_by_test_id("plan-encounter")).to_contain_text("100 XP")
+
+        def hold(route):
+            time.sleep(0.8)
+            route.continue_()
+        dm.route(f"**/api/campaigns/{cid}/table/activate", hold)
+        dm.get_by_test_id("plan-activate").click(no_wait_after=True)
+        dm.get_by_test_id("plan-add-encounter").click()
+        expect(dm.get_by_test_id("plan-add-encounter")).to_be_enabled()           # disabled until it's done
+        monsters = [t for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"] if t["kind"] == "monster"]
+        assert [t["hidden"] for t in monsters] == [True, True]
+        expect(dm.get_by_text("activate a scene first")).to_have_count(0)
+        browser.close()
