@@ -6,6 +6,8 @@ unless the GM shows it; a secret roll can be shown to the table afterwards.
 """
 import json
 import threading
+
+from starlette.concurrency import run_in_threadpool
 from pathlib import Path
 
 import yaml
@@ -33,6 +35,11 @@ def srd_tables() -> list[RT.RollTable]:
         if "|" in desc:
             out += RT.from_markdown(desc, f"srd/{r['index']}", r["name"], "srd")
     return out
+
+
+def public(res: dict) -> dict:
+    """What players see of a roll."""
+    return {k: res.get(k) for k in ("table", "die", "roll", "text")}
 
 
 class RollBody(BaseModel):
@@ -80,9 +87,10 @@ def build(app) -> APIRouter:
                 if p.stat().st_size > MAX_FILE:
                     raise ValueError("the file is over 512 KB")
                 data = yaml.safe_load(p.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as e:
+            except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, RecursionError, MemoryError) as e:
+                # a deeply nested file raises RecursionError in the YAML parser (review R4)
                 t = RT.RollTable(id=tid, name=p.stem, source="pack", die="pick", broken=True)
-                t.problems.append(f"{p.name} can't be read: {str(e).splitlines()[0]}")
+                t.problems.append(f"{p.name} can't be read: {(str(e).splitlines() or [type(e).__name__])[0]}")
                 out.append(t)
                 continue
             out.append(RT.from_yaml(data, tid))
@@ -102,8 +110,12 @@ def build(app) -> APIRouter:
                 return hit[1]
         out = []
         for path, e in snap.entries.items():
-            if "|" in e.body:
-                out += RT.from_markdown(e.body, f"book/{path}", e.title, "book")
+            if "|" not in e.body:
+                continue
+            st: dict = {}
+            for seg in e.segments:            # a table inside a :::secret block is marked secret (review R9)
+                text = seg[1] if seg[0] == "text" else seg[2]
+                out += RT.from_markdown(text, f"book/{path}", e.title, "book", state=st, secret=seg[0] == "secret")
         with lock:
             book_cache[cid] = (snap, out)
         return out
@@ -123,21 +135,27 @@ def build(app) -> APIRouter:
         rows = [t.summary() for t in library(cid).tables.values()]
         return [x for x in rows if all(w in x["name"].casefold() or w in x["id"].casefold() for w in words)]
 
-    @r.post("/roll")
-    async def roll(cid: int, body: RollBody, user: User = Depends(current_user)):
-        require_role(app, user, cid, GM_ROLES)
+    def roll_now(cid: int, tid: str) -> dict:
         try:
-            res = library(cid).roll(body.id)
+            return library(cid).roll(tid)
         except KeyError:
             raise HTTPException(404, "no such table") from None
         except RT.TableError as e:
             raise HTTPException(409, str(e)) from None
-        payload = {k: res[k] for k in ("id", "table", "source", "die", "roll", "text", "nested", "problems")}
-        payload["shown"] = body.show
-        ev = await db.write(lambda s: as_dict(append(s, cid, user.id, "table.rolled", payload,
+    # reading files and rolling run off the event loop, so a heavy table can't stall the sockets (review R2)
+    app.state.roll_table = lambda cid, tid: run_in_threadpool(roll_now, cid, tid)
+
+    @r.post("/roll")
+    async def roll(cid: int, body: RollBody, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM_ROLES)
+        res = await app.state.roll_table(cid, body.id)
+        full = {k: res[k] for k in ("id", "table", "source", "die", "roll", "text", "nested", "problems")}
+        # players get the result only: the problems and nested rolls can name GM-only tables (review R1)
+        payload = {**full, "shown": False} if not body.show else {**public(full), "shown": True}
+        ev = await db.write(lambda s: as_dict(append(s, cid, user.id, "rolltable.rolled", payload,
                                                      "all" if body.show else "gm")))
         await app.state.hub.broadcast(cid, ev)
-        return {**payload, "seq": ev["seq"]}
+        return {**full, "shown": body.show, "seq": ev["seq"]}
 
     @r.post("/show")
     async def show(cid: int, body: ShowBody, user: User = Depends(current_user)):
@@ -145,15 +163,14 @@ def build(app) -> APIRouter:
 
         def save(s):
             e = s.scalar(select(Event).where(Event.campaign_id == cid, Event.seq == body.seq))
-            if e is None or e.type != "table.rolled":
+            if e is None or e.type != "rolltable.rolled":
                 raise HTTPException(404, "no such table roll")
             if e.audience != "gm" or (e.payload or {}).get("shown_as"):
                 raise HTTPException(409, "that roll is already shown")
             p = dict(e.payload)
             e.payload = {**p, "shown_as": True}
-            # players get the result, not the problems list (which can name GM-only tables)
-            out = {k: p.get(k) for k in ("table", "die", "roll", "text")}
-            return as_dict(append(s, cid, user.id, "table.rolled", {**out, "shown": True, "of": body.seq}, "all"))
+            return as_dict(append(s, cid, user.id, "rolltable.rolled",
+                                  {**public(p), "shown": True, "of": body.seq}, "all"))
         ev = await db.write(save)
         await app.state.hub.broadcast(cid, ev)
         return {"seq": ev["seq"]}

@@ -77,4 +77,5 @@ def test_demo_tables_are_marked_invented_and_roll(client):
     assert rows["pack/names/villagers"]["ok"] and rows["pack/road_weather"]["ok"]
     assert rows["pack/road_weather"]["problems"] == []
     w = client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(dm)).json()["weather"]
-    assert w
+    assert w in ("Clear and cold", "Low cloud and drizzle", "Fog on the road") or \
+        (w.startswith("Steady rain, ") and w.endswith(" hours"))

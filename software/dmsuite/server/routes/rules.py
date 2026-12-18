@@ -26,11 +26,9 @@ def load() -> list[dict]:
 
 def build(app) -> APIRouter:
     r = APIRouter(prefix="/api/rules")
-    sections: list[dict] = []
+    sections = load()            # once, when the app starts (review R5: a lazy load raced)
 
     def all_sections() -> list[dict]:
-        if not sections:
-            sections.extend(load())
         return sections
 
     def brief(x: dict) -> dict:

@@ -101,14 +101,14 @@ def test_a_roll_is_secret_by_default_and_nested_tables_resolve(tables, client):
     t, cid = tables["tokens"], tables["cid"]
     r = client.post(turl(cid, "/roll"), json={"id": "pack/weather"}, headers=auth(t["dm"])).json()
     assert r["text"] == "Fog, Dain says" and r["table"] == "Moor weather" and 1 <= r["roll"] <= 4
-    assert [e for e in events(client, t, cid, "codm") if e["type"] == "table.rolled"]
-    assert not [e for e in events(client, t, cid, "player") if e["type"] == "table.rolled"]
+    assert [e for e in events(client, t, cid, "codm") if e["type"] == "rolltable.rolled"]
+    assert not [e for e in events(client, t, cid, "player") if e["type"] == "rolltable.rolled"]
 
 
 def test_a_shown_roll_reaches_everyone(tables, client):
     t, cid = tables["tokens"], tables["cid"]
     client.post(turl(cid, "/roll"), json={"id": "book/omens/1", "show": True}, headers=auth(t["dm"]))
-    got = [e for e in events(client, t, cid, "player") if e["type"] == "table.rolled"]
+    got = [e for e in events(client, t, cid, "player") if e["type"] == "rolltable.rolled"]
     assert got and got[0]["payload"]["text"] == "A crow"
 
 
@@ -117,7 +117,7 @@ def test_showing_an_earlier_secret_roll(tables, client):
     r = client.post(turl(cid, "/roll"), json={"id": "pack/names/dwarf"}, headers=auth(t["dm"])).json()
     assert client.post(turl(cid, "/show"), json={"seq": r["seq"]}, headers=auth(t["player"])).status_code == 403
     assert client.post(turl(cid, "/show"), json={"seq": r["seq"]}, headers=auth(t["dm"])).status_code == 200
-    got = [e for e in events(client, t, cid, "player") if e["type"] == "table.rolled"]
+    got = [e for e in events(client, t, cid, "player") if e["type"] == "rolltable.rolled"]
     assert len(got) == 1 and got[0]["payload"]["text"] == "Dain" and got[0]["payload"]["shown"]
     assert client.post(turl(cid, "/show"), json={"seq": r["seq"]}, headers=auth(t["dm"])).status_code == 409
 
@@ -259,3 +259,68 @@ def test_clear_weather(world, client):
     client.post(f"/api/campaigns/{cid}/weather", json={"text": "Sun"}, headers=auth(t["dm"]))
     client.post(f"/api/campaigns/{cid}/weather", json={"clear": True}, headers=auth(t["dm"]))
     assert cal(client, t, cid)["weather"] is None
+
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_screen.md) ----------------------------------------------------
+
+def test_r1_a_shown_roll_gives_players_only_the_result(tables, client, campaigns_root):
+    t, cid = tables["tokens"], tables["cid"]
+    (campaigns_root / "vale" / "tables" / "plot.yaml").write_text(
+        "die: pick\nentries: ['{{table:Secret Ambush Plans}} {{table:names/dwarf}} [[1d99999]]']\n")
+    r = client.post(turl(cid, "/roll"), json={"id": "pack/plot", "show": True}, headers=auth(t["dm"])).json()
+    assert r["problems"] and r["nested"]                    # the GM's answer keeps them
+    got = [e for e in events(client, t, cid, "player") if e["type"] == "rolltable.rolled"]
+    assert set(got[0]["payload"]) == {"table", "die", "roll", "text", "shown"}
+    assert "Secret Ambush Plans" not in str(got[0]["payload"]).replace(got[0]["payload"]["text"], "")
+
+
+def test_r4_a_deeply_nested_yaml_file_is_reported(tables, client, campaigns_root):
+    t, cid = tables["tokens"], tables["cid"]
+    (campaigns_root / "vale" / "tables" / "deep.yaml").write_text("[" * 100000)
+    rows = {r["id"]: r for r in client.get(turl(cid), headers=auth(t["dm"])).json()}
+    assert not rows["pack/deep"]["ok"] and rows["pack/deep"]["problems"]
+    assert client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"])).status_code == 200
+
+
+def test_r4_a_broken_campaign_yaml_doesnt_break_the_calendar(world, client, campaigns_root):
+    t, cid = world["tokens"], world["cid"]
+    (campaigns_root / "vale" / "campaign.yaml").write_bytes(b"title: \xff\xfe\n")
+    assert client.get(f"/api/campaigns/{cid}/calendar", headers=auth(t["dm"])).status_code == 200
+
+
+def test_r6_weather_that_lands_on_a_gap_isnt_published(world, client, campaigns_root):
+    t, cid = world["tokens"], world["cid"]
+    folder = campaigns_root / "vale"
+    (folder / "tables").mkdir()
+    (folder / "tables" / "w.yaml").write_text("name: W\ndie: d6\nentries: [{range: '1', text: Sun}]\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
+                                          "weather_table: W\n")
+    codes = {client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"])).status_code
+             for _ in range(40)}
+    assert codes == {200, 409}
+    texts = {e["payload"]["text"] for e in events(client, t, cid, "player") if e["type"] == "weather.changed"}
+    assert texts == {"Sun"}
+
+
+def test_r7_advance_reports_what_passed_and_refuses_nothing(world, client):
+    t, cid = world["tokens"], world["cid"]
+    assert advance(client, t, cid).status_code == 422
+    advance(client, t, cid, hours=8)
+    ev = [e for e in events(client, t, cid, "player") if e["type"] == "time.advanced"][-1]
+    assert ev["payload"]["minutes"] == 480 and "days" not in ev["payload"]
+    advance(client, t, cid, days=-3650)                          # clamped at the start of year 0
+    ev = [e for e in events(client, t, cid, "player") if e["type"] == "time.advanced"][-1]
+    assert ev["payload"]["minutes"] > -3650 * 24 * 60
+
+
+def test_r9_a_book_table_in_a_secret_block_is_marked(tables, client):
+    t, cid = tables["tokens"], tables["cid"]
+    rows = {r["id"]: r for r in client.get(turl(cid), headers=auth(t["dm"])).json()}
+    assert rows["book/omens/1"]["secret"] is False and rows["book/omens/2"]["secret"] is True
+
+
+def test_r5_rules_list_has_no_duplicates(world, client):
+    rows = client.get("/api/rules", headers=auth(world["tokens"]["player"])).json()["sections"]
+    keys = [(r["kind"], r["slug"]) for r in rows]
+    assert len(keys) == len(set(keys))

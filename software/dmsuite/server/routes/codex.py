@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 from dmsuite.codex.book import Book
 from dmsuite.codex.calendar import Calendar, now_of
-from dmsuite.table.rolltables import TableError
+from starlette.concurrency import run_in_threadpool
 from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
@@ -41,7 +41,7 @@ def build(app) -> APIRouter:
             raise HTTPException(404, "no such campaign")
         try:
             meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text()) or {}
-        except (OSError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, RecursionError, yaml.YAMLError):    # review R4
             meta = {}
         return meta if isinstance(meta, dict) else {}
 
@@ -277,13 +277,17 @@ def build(app) -> APIRouter:
         delta = body.days * 24 * 60 + body.hours * 60 + body.minutes
         if abs(delta) > MAX_MINUTES:
             raise HTTPException(422, "advance by ten years at most")
+        if delta == 0:
+            raise HTTPException(422, "advance by some time")
 
         def save(s):
             # read the time inside the write, so concurrent advances add up (review Q1)
             key = f"calendar:{cid}"
             kv = s.get(KeyValue, key)
-            date, minute = now_of(s, cid, cal)
-            date, minute = cal.add_minutes(date, minute, delta)
+            date0, minute0 = now_of(s, cid, cal)
+            date, minute = cal.add_minutes(date0, minute0, delta)
+            # what actually passed, after the clamp at year 0 (review R7)
+            applied = (cal.ordinal(date) - cal.ordinal(date0)) * 24 * 60 + minute - minute0
             desc = cal.describe(date, minute)
             value = cal.format_moment(date, minute)
             if kv is None:
@@ -291,7 +295,7 @@ def build(app) -> APIRouter:
             else:
                 kv.value = value
             return as_dict(append(s, cid, user.id, "time.advanced", {
-                "days": body.days, "minutes": delta, "label": desc["label"], "weekday": desc["weekday"],
+                "minutes": applied, "label": desc["label"], "weekday": desc["weekday"],
                 "time": desc["time"]}, "all")), desc
         ev, desc = await db.write(save)
         await app.state.hub.broadcast(cid, ev)
@@ -313,14 +317,13 @@ def build(app) -> APIRouter:
             ref = campaign_meta(cid).get("weather_table")
             if not ref:
                 raise HTTPException(409, "campaign.yaml names no weather_table to roll")
-            lib = app.state.rolltables(cid)
-            t = lib.find(str(ref))
+            t = (await run_in_threadpool(app.state.rolltables, cid)).find(str(ref))
             if t is None:
                 raise HTTPException(409, f"there's no roll table called {str(ref)!r}")
-            try:
-                rolled = lib.roll(t.id)
-            except TableError as e:
-                raise HTTPException(409, str(e)) from None
+            rolled = await app.state.roll_table(cid, t.id)
+            # a gap, a broken reference or a loop isn't weather, and everyone would see it (review R6)
+            if rolled["problems"]:
+                raise HTTPException(409, "the weather roll didn't land cleanly: " + "; ".join(rolled["problems"]))
             text = rolled["text"][:200]
 
         def save(s):

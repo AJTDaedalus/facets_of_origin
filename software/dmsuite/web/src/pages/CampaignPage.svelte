@@ -31,7 +31,7 @@
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
-                                "session.started", "session.ended", "table.rolled", "weather.changed"]);
+                                "session.started", "session.ended", "rolltable.rolled", "weather.changed"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -222,7 +222,7 @@
             <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}{e.payload.time ? `, ${e.payload.time}` : ""}</span>
           {:else if e.type === "weather.changed"}
             <span class="muted" data-testid="log-weather">{e.payload.text ? `the weather: ${e.payload.text}` : "the weather is cleared"}</span>
-          {:else if e.type === "table.rolled"}
+          {:else if e.type === "rolltable.rolled"}
             <span class="card" data-testid="log-table"><span class="kind">table</span>{e.payload.table}{e.payload.roll !== null && e.payload.roll !== undefined ? ` (${e.payload.roll})` : ""}:
               <strong>{e.payload.text}</strong></span>
             {#if e.audience !== "all"}<span class="tag">secret</span>{/if}

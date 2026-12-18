@@ -29,12 +29,26 @@ from dmsuite.rules5e.dice import roll as roll_dice
 MAX_DEPTH = 5
 MAX_ROWS = 1000
 MAX_TEXT = 2000
+MAX_NESTED = 50              # nested table rolls in one top-level roll (review R2)
+MAX_INLINE = 40              # inline dice in one top-level roll
+MAX_LINE = 400               # a longer heading line isn't read as a heading
 DIE_HEAD = re.compile(r"^\s*(\d*)d(\d+|%)\s*$", re.I)
 RANGE = re.compile(r"^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$")
 DASHES = re.compile(r"[‒–—―−]")
 INLINE_DICE = re.compile(r"\[\[([^\[\]]{1,60})\]\]")
 NESTED = re.compile(r"\{\{\s*table\s*:\s*([^{}]{1,200}?)\s*\}\}")
-HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(\S.*)")      # linear: the tail is trimmed in code (review R3)
+FENCE = re.compile(r"^ {0,3}(```|~~~)")
+
+
+def _heading(line: str) -> str | None:
+    if len(line) > MAX_LINE:
+        return None
+    m = HEADING.match(line)
+    if not m:
+        return None
+    text = m.group(2).rstrip().rstrip("#").rstrip()
+    return text or None
 
 
 class TableError(ValueError):
@@ -58,6 +72,7 @@ class RollTable:
     rows: list = field(default_factory=list)
     problems: list = field(default_factory=list)
     broken: bool = False
+    secret: bool = False         # inside a book entry's :::secret block (review R9)
 
     @property
     def ok(self) -> bool:
@@ -65,7 +80,7 @@ class RollTable:
 
     def summary(self) -> dict:
         return {"id": self.id, "name": self.name, "source": self.source, "die": self.die, "rows": len(self.rows),
-                "ok": self.ok, "problems": self.problems}
+                "ok": self.ok, "problems": self.problems, "secret": self.secret}
 
     def as_json(self) -> dict:
         return {**self.summary(), "entries": [{"lo": r.lo, "hi": r.hi, "text": r.text, "weight": r.weight}
@@ -82,6 +97,8 @@ def parse_range(cell: str, top: int) -> tuple[int, int] | None:
     def num(x: str) -> int | None:
         if x == "00":
             return 100 if top == 100 else None
+        if x == "0":                                  # a d10 numbered 0-9 reads 0 as 10 (review R10)
+            return 10 if top == 10 else None
         return int(x)
     lo = num(m.group(1))
     hi = num(m.group(2)) if m.group(2) is not None else lo
@@ -153,34 +170,51 @@ def _is_separator(line: str) -> bool:
     return bool(cells) and all(re.fullmatch(r":?-+:?", c.replace(" ", "")) for c in cells)
 
 
-def from_markdown(text: str, id_prefix: str, default_name: str, source: str) -> list[RollTable]:
-    """Every rollable table in a Markdown text, named after the nearest heading above it."""
+def from_markdown(text: str, id_prefix: str, default_name: str, source: str, state: dict | None = None,
+                  secret: bool = False) -> list[RollTable]:
+    """Every rollable table in a Markdown text, named after the nearest heading above it. `state` carries the
+    table count and the last heading from one piece of a text to the next (a book entry is read in pieces,
+    so tables inside a :::secret block can be marked)."""
     lines = (text or "").replace("\r\n", "\n").split("\n")
-    out, heading, used, k, i = [], None, {}, 0, 0
+    st = state if state is not None else {}
+    st.setdefault("k", 0)
+    st.setdefault("heading", None)
+    st.setdefault("used", {})
+    out, used, i, fence = [], st["used"], 0, None
     while i < len(lines):
         line = lines[i]
-        h = HEADING.match(line)
-        if h:
-            heading = h.group(2).strip()
+        f = FENCE.match(line)
+        if f:                                         # nothing inside a code fence is a table (review R10)
+            fence = None if fence == f.group(1) else (fence or f.group(1))
             i += 1
             continue
-        if line.lstrip().startswith("|") and i + 1 < len(lines) and _is_separator(lines[i + 1]):
+        if fence:
+            i += 1
+            continue
+        h = _heading(line)
+        if h:
+            st["heading"] = h
+            i += 1
+            continue
+        if "|" in line and i + 1 < len(lines) and _is_separator(lines[i + 1]):
             head = _cells(line)
             body = []
             j = i + 2
-            while j < len(lines) and lines[j].lstrip().startswith("|"):
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
                 body.append(_cells(lines[j]))
                 j += 1
             i = j
             die = _die(head[0]) if head else None
             if die is None:
                 continue
-            k += 1
-            name = heading or default_name
+            st["k"] += 1
+            name = st["heading"] or default_name
             used[name] = used.get(name, 0) + 1
             if used[name] > 1:
                 name = f"{name} ({used[name]})"
-            t = RollTable(id=f"{id_prefix}/{k}", name=name[:120], source=source, die=die)
+            t = RollTable(id=f"{id_prefix}/{st['k']}", name=name[:120], source=source, die=die, secret=secret)
+            if len(body) > MAX_ROWS:
+                t.problems.append(f"only the first {MAX_ROWS} rows are read")
             try:
                 top = bounds(die)[1]
             except DiceError:
@@ -283,6 +317,7 @@ class Library:
         rng = rng or random.SystemRandom()
         problems: list[str] = []
         nested: list[dict] = []
+        self._budget = {"nested": MAX_NESTED, "dice": MAX_INLINE}
         out = self._roll(t, rng, [t.id], problems, nested)
         return {**out, "problems": problems, "nested": nested}
 
@@ -302,11 +337,17 @@ class Library:
             value = roll_dice(t.die, rng).total
             row = next((r for r in t.rows if r.lo <= value <= r.hi), None)
             text = row.text if row else f"(nothing on the table for {value})"
+            if row is None:
+                problems.append(f"{t.name} has no row for {value}")
         text = self._expand(text, rng, stack, problems, nested)
         return {"id": t.id, "table": t.name, "source": t.source, "die": t.die, "roll": value, "text": text}
 
     def _expand(self, text: str, rng, stack, problems, nested) -> str:
         def dice(m):
+            if self._budget["dice"] <= 0:
+                problems.append(f"more than {MAX_INLINE} inline dice in one roll")
+                return m.group(0)
+            self._budget["dice"] -= 1
             try:
                 return str(roll_dice(m.group(1), rng).total)
             except DiceError as e:
@@ -326,6 +367,10 @@ class Library:
             if len(stack) > MAX_DEPTH:
                 problems.append(f"tables nest more than {MAX_DEPTH} deep")
                 return f"(too deep: {sub.name})"
+            if self._budget["nested"] <= 0:
+                problems.append(f"more than {MAX_NESTED} nested table rolls in one roll")
+                return f"({sub.name}?)"
+            self._budget["nested"] -= 1
             try:
                 r = self._roll(sub, rng, stack + [sub.id], problems, nested)
             except TableError as e:

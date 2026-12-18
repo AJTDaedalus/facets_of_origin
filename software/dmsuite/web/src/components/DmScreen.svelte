@@ -7,7 +7,8 @@
     { campaign: number; isGm: boolean; today?: any; weather?: string | null; weatherTable?: string | null } = $props();
 
   type Section = { kind: string; slug: string; name: string; parent: string | null };
-  type Tbl = { id: string; name: string; source: string; die: string; rows: number; ok: boolean; problems: string[] };
+  type Tbl = { id: string; name: string; source: string; die: string; rows: number; ok: boolean; problems: string[];
+               secret?: boolean };
   let pane = $state<"rules" | "tables" | "names" | "today">("rules");
   let q = $state("");
   let sections = $state<Section[]>([]);
@@ -29,11 +30,19 @@
   async function openRule(s: Section) {
     try { open = await api("GET", `/api/rules/${s.kind}/${s.slug}`); } catch (err) { error = (err as Error).message; }
   }
+  // the Names pane keeps its own list, so a search in Tables doesn't empty it (review R8)
+  let names = $state<Tbl[]>([]);
   async function loadTables() {
     if (!isGm) return;
     try { tables = await api("GET", `/api/campaigns/${campaign}/rolltables?q=${encodeURIComponent(tq)}`); }
     catch (err) { error = (err as Error).message; }
   }
+  async function loadNames() {
+    try { names = (await api("GET", `/api/campaigns/${campaign}/rolltables?q=names`))
+                    .filter((t: Tbl) => t.id.startsWith("pack/names/") && t.ok); }
+    catch (err) { error = (err as Error).message; }
+  }
+  $effect(() => { if (isGm && pane === "names") loadNames(); });
   $effect(() => { q; const h = setTimeout(findRules, 200); return () => clearTimeout(h); });
   $effect(() => { tq; isGm; const h = setTimeout(loadTables, 200); return () => clearTimeout(h); });
 
@@ -58,7 +67,6 @@
     catch (err) { error = (err as Error).message; }
   }
 
-  const names = $derived(tables.filter((t) => t.id.startsWith("pack/names/") && t.ok));
   const html = $derived(open ? renderCodex(open.text, []) : "");
 </script>
 
@@ -79,7 +87,7 @@
       <!-- markdown-it with html off: SRD text is escaped, never run -->
       <div class="md scroll" data-testid="rule-text">{@html html}</div>
       {#if isGm}{#each open.tables as t}
-        <button class="small" onclick={() => roll(t.id)} data-testid="rule-table-roll">Roll {t.name}</button>
+        <button class="small" onclick={() => roll(t.id, false)} data-testid="rule-table-roll">Roll {t.name}</button>
       {/each}{/if}
     {:else}
       <input placeholder="Search the rules" bind:value={q} data-testid="rules-search" />
@@ -99,6 +107,7 @@
       {#each tables as t (t.id)}
         <div class="row item" data-testid="table-row">
           <span title={t.id}>{t.name}</span><span class="tag">{t.source}</span>
+          {#if t.secret}<span class="tag" title="inside a secret block in the book">secret</span>{/if}
           {#if t.ok}<button class="small" onclick={() => roll(t.id)} data-testid="table-roll">{t.die}</button>
           {:else}<span class="tag" title={t.problems.join("; ")}>can't roll</span>{/if}
         </div>
@@ -129,7 +138,7 @@
     </div>
   {/if}
 
-  {#if isGm && last && pane !== "rules"}
+  {#if isGm && last}
     <div class="result" data-testid="table-result">
       <strong>{last.table}</strong>{#if last.roll !== null} ({last.roll}){/if}: <span data-testid="table-result-text">{last.text}</span>
       {#if !last.shown}<span class="tag">secret</span>

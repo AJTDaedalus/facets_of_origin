@@ -211,3 +211,58 @@ def test_rolling_a_broken_or_unknown_table_raises():
         lib(bad).roll(bad.id, random.Random(1))
     with pytest.raises(KeyError):
         lib().roll("nope", random.Random(1))
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_screen.md) ----------------------------------------------------
+
+def test_r2_wide_fan_out_is_capped():
+    import time
+    ts = [RT.from_yaml({"die": "pick", "entries": [" ".join(["{{table:t%d}}" % (i + 1)] * 20)]}, f"pack/t{i}")
+          for i in range(6)]
+    ts.append(RT.from_yaml({"die": "pick", "entries": ["[[1d4]] " * 100]}, "pack/t6"))
+    start = time.perf_counter()
+    r = lib(*ts).roll("pack/t0", random.Random(1))
+    assert time.perf_counter() - start < 1
+    assert len(r["nested"]) <= RT.MAX_NESTED
+    assert any("nested table rolls" in p for p in r["problems"])
+
+
+def test_r2_inline_dice_are_capped():
+    t = RT.from_yaml({"die": "pick", "entries": ["[[1d4]] " * 100]}, "pack/d")
+    r = lib(t).roll("pack/d", random.Random(1))
+    assert r["text"].count("[[1d4]]") == 100 - RT.MAX_INLINE and any("inline dice" in p for p in r["problems"])
+
+
+def test_r3_a_long_heading_line_is_fast():
+    import time
+    text = "# a" + " " * 5000 + "x\n\n| d2 | x |\n|-|-|\n| 1-2 | y |\n"
+    start = time.perf_counter()
+    ts = RT.from_markdown(text, "p", "Default", "book")
+    assert time.perf_counter() - start < 0.5 and ts[0].name == "Default"      # too long to be a heading
+    assert RT.from_markdown("## Closed heading ##\n| d2 | x |\n|-|-|\n| 1-2 | y |\n", "p", "D", "book")[0].name \
+        == "Closed heading"
+
+
+def test_r6_a_gap_is_a_problem():
+    t = RT.from_markdown(BOOK, "book/moor", "Moor", "book")[1]
+    r = lib(t).roll(t.id, Fixed(6))
+    assert r["problems"] == ["Omens has no row for 6"]
+
+
+def test_r9_tables_carry_their_secret_flag_and_numbering_continues():
+    a = RT.from_markdown("# Open\n| d2 | x |\n|-|-|\n| 1-2 | a |\n", "b/e", "E", "book", state=(st := {}))
+    b = RT.from_markdown("| d2 | x |\n|-|-|\n| 1-2 | b |\n", "b/e", "E", "book", state=st, secret=True)
+    assert (a[0].id, a[0].secret) == ("b/e/1", False)
+    assert (b[0].id, b[0].secret, b[0].name) == ("b/e/2", True, "Open (2)")
+
+
+def test_r10_tables_without_outer_pipes_d10_zero_fences_and_truncation():
+    t = RT.from_markdown("d4 | x\n-|-\n1-2 | a\n3-4 | b\n", "p", "T", "book")[0]
+    assert t.ok and [r.text for r in t.rows] == ["a", "b"]
+    d10 = RT.from_markdown("| d10 | x |\n|-|-|\n| 1-9 | a |\n| 0 | b |\n", "p", "T", "book")[0]
+    assert d10.ok and d10.problems == [] and (d10.rows[1].lo, d10.rows[1].hi) == (10, 10)
+    fenced = "```\n| d2 | x |\n|-|-|\n| 1-2 | a |\n```\n"
+    assert RT.from_markdown(fenced, "p", "T", "book") == []
+    big = "| d2000 | x |\n|-|-|\n" + "".join(f"| {i} | r |\n" for i in range(1, 1501))
+    t = RT.from_markdown(big, "p", "T", "book")[0]
+    assert any("first 1000 rows" in p for p in t.problems)

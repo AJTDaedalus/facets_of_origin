@@ -401,3 +401,10 @@ road weather table.
 One older calendar test compared the date exactly and now expects the time of day too. Gate: 840 unit
 tests and 6 browser flows. The new flow `test_phase4_dm_screen` checks that a secret name roll doesn't
 reach players until the DM shows it.
+
+Review (`docs/REVIEW_dmsuite_p4_screen.md`, R1–R11) found GM-only details reaching players through a roll
+made with "show to the table": its problems and nested rolls can name hidden tables. It also found
+three ways to stall or crash the server from a campaign file: a table that fans out widely, a heading
+with a long run of spaces (a cubic regex), and a deeply nested YAML file. A weather roll could publish
+"(nothing on the table for 3)". All eleven are fixed with tests, and the roll event is now
+`rolltable.rolled` so the map stops reloading on every roll.

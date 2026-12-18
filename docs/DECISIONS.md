@@ -1658,7 +1658,9 @@ and `docs/DESIGN_dm_suite.md`.
   campaign brings its own as YAML in the pack, or as ordinary Markdown tables in the setting book, read
   in place like every other book entry (D-S12). The SRD's own tables, such as the madness effects, come
   from the rule sections already bundled. Rolls are made on the server so a secret roll never reaches a
-  player's browser, and a roll is secret to the GM by default.
+  player's browser, and a roll is secret to the GM by default. Showing a roll to the table counts as the GM revealing
+  that result, even when the table sits in a `:::secret` block of the book, so such tables are marked secret
+  on the DM screen. Players get only the table's name, the die, the number and the result (review R1, R9).
 - **P4-D4. In-world time counts minutes, and weather is the DM's call.** Rests, travel and torches run in
   hours, so the calendar's day count gains minutes. The suite doesn't simulate weather. The DM sets it
   by hand or rolls the table the campaign names, and everyone sees the result with the date.

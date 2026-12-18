@@ -166,3 +166,4 @@ each other and can follow in either order. T4.11–T4.13 need T4.1 and read the 
 ## Phase 4 progress
 
 - T4.1–T4.3 (sessions and plans) merged after review S1–S13.
+- T4.4–T4.7 (the DM screen: rules, roll tables, names, time and weather) merged after review R1–R11.
