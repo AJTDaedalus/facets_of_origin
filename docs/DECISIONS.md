@@ -1682,3 +1682,14 @@ and `docs/DESIGN_dm_suite.md`.
 - **P4-D9. Players' journal notes are private to the player.** The GM can't read them. That makes the
   notes a place to plan a scheme or record a guess without the DM seeing it, as a paper notebook
   would. The DM's recap is theirs to publish when they choose.
+- **P4-D10. Levelling stays open; the suite says when a level is due (2026-12-18, T4.10).** A granted
+  milestone level, or XP past the 2014 threshold, shows on the sheet, in the Level up preview and on the
+  GM's party list, and taking a level uses up one granted level. Players aren't locked out of Level up
+  when none is due. Many tables level between sessions or by a word from the DM, and the six existing
+  level-up flows assume a player can level their own PC. Only the GM sets `xp` and `levels_granted`.
+- **P4-D11. A short rest's benefits arrive when the DM calls it (T4.8).** Pact slots and short-rest
+  resources come back at once, the clock moves an hour, and a short-rest window opens in which players
+  spend hit dice one at a time until the DM ends it or calls another rest. Waiting an hour of real time
+  isn't useful, and the window keeps hit dice from being spent outside a rest. Encounter files gain a
+  `loot:` list of lines (coins like `12 sp and 30 cp`, or items with an optional count), which the loot
+  builder reads alongside typed lines and roll-table results.

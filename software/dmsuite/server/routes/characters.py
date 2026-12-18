@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
+from dmsuite.rules5e import advancement as A
 from dmsuite.rules5e.sheet import Lookup, Sheet, SheetError, check_references, derive, settle, subclass_belongs
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
@@ -75,6 +76,8 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, "the owner must be a member of this campaign")
         look = lookup(cid)
         sheet = parse(raw, look)
+        if m.role not in GM and (sheet.xp or sheet.levels_granted):
+            raise HTTPException(403, "XP and granted levels come from the GM")       # review P1
         sheet = settle(sheet, derive(sheet, look), new=True)
 
         def add(s):
@@ -101,6 +104,10 @@ def build(app) -> APIRouter:
         old = Sheet.model_validate(ch.sheet)
         if role not in GM and [c.model_dump() for c in sheet.classes] != [c.model_dump() for c in old.classes]:
             raise HTTPException(403, "players change classes and levels through Level up; GMs can edit them directly")
+        if ch.version != body.version:                # stale first, so the player is told to reload (review P6)
+            raise HTTPException(409, "someone else changed this sheet; reload it and try again")
+        if role not in GM and (sheet.xp, sheet.levels_granted) != (old.xp, old.levels_granted):
+            raise HTTPException(403, "XP and granted levels come from the GM")       # T4.10
         sheet = settle(sheet, derive(sheet, look), new=False)
 
         def save(s):
@@ -153,7 +160,8 @@ def build(app) -> APIRouter:
         except ValidationError as e:
             raise HTTPException(422, "; ".join(x["msg"] for x in e.errors()))
         after = derive(after_sheet, look)
-        return {"sheet": after_sheet, "entry": entry, "new_level": after["level"], "class_level": entry.level,
+        mode, _ = A.mode_of(app.state.campaign_meta(ch.campaign_id))
+        return {"sheet": after_sheet, "advancement": A.readiness(before["level"], sheet.xp, sheet.levels_granted, mode), "entry": entry, "new_level": after["level"], "class_level": entry.level,
                 "hp_gain": after["max_hp"] - before["max_hp"], "pb_change": after["pb"] - before["pb"],
                 "slots_before": before["slots"], "slots_after": after["slots"],
                 "asi": LU.asi_at(cls, entry.level),
@@ -177,7 +185,8 @@ def build(app) -> APIRouter:
             raise HTTPException(422, f"pick a subclass for {body.cls}: {options}")
         sheet = plan["sheet"]
         hp = sheet.hp.model_copy(update={"current": (sheet.hp.current or 0) + plan["hp_gain"]})
-        sheet = sheet.model_copy(update={"hp": hp})
+        # a milestone level the GM granted is used up by taking it (T4.10); levelling isn't locked (P4-D10)
+        sheet = sheet.model_copy(update={"hp": hp, "levels_granted": max(0, sheet.levels_granted - 1)})
         sheet = settle(sheet, derive(sheet, look), new=False)
 
         def save(s):

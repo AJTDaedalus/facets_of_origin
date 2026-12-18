@@ -1074,3 +1074,74 @@ def test_phase4_dm_screen(server):
             expect(pg.get_by_test_id("weather")).to_have_text(w)
             expect(pg.get_by_test_id("log-weather")).to_contain_text(w)
         browser.close()
+
+
+def test_phase4_rests_loot_and_levels(server):
+    """T4.8–T4.10: a short rest where a player spends a hit die, a loot parcel split with a remainder, a
+    milestone level taken on the sheet, and a long rest that moves the clock."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_fighter(p2, "Bram")
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        aria = next(c for c in call(p1, "GET", f"/api/campaigns/{cid}/characters")[1] if c["name"] == "Aria")
+        cur = call(p1, "GET", f"/api/campaigns/{cid}/characters/{aria['id']}")[1]
+        call(p1, "PUT", f"/api/campaigns/{cid}/characters/{aria['id']}",
+             {"version": cur["version"], "sheet": {**cur["sheet"], "hp": {"current": 2, "temp": 0}}})
+
+        # a short rest for both; Aria's player spends a hit die and everyone sees it
+        dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-row")).to_have_count(2)
+        dm.get_by_test_id("party-all").click()
+        dm.get_by_test_id("rest-short").click()
+        expect(dm.get_by_test_id("rest-open")).to_be_visible()
+        expect(p1.get_by_test_id("rest-prompt")).to_be_visible()
+        expect(p1.get_by_test_id("rest-hp")).to_have_text("2/12 HP")
+        p1.get_by_test_id("rest-spend").first.click()
+        expect(p1.get_by_test_id("rest-last")).to_contain_text("CON")
+        for pg in (dm, p2):
+            expect(pg.get_by_test_id("log-hitdie")).to_contain_text("Aria spends a d10")
+        expect(p2.get_by_test_id("rest-prompt")).to_be_visible()       # Bram's own dice, not Aria's
+        expect(p2.get_by_test_id("rest-prompt")).not_to_contain_text("Aria")
+        dm.get_by_test_id("rest-finish").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("rest-prompt")).to_have_count(0)
+
+        # loot: typed lines plus the encounter's own, 31 gp split two ways leaves 1 gp to place
+        dm.get_by_test_id("loot-lines").fill("31 gp\n2 x Potion of healing")
+        dm.get_by_test_id("loot-add").click()
+        expect(dm.get_by_test_id("loot-item")).to_have_count(1)
+        dm.get_by_test_id("loot-enc").select_option("cottage-goblins")
+        dm.get_by_role("button", name="Add its loot").click()
+        expect(dm.get_by_test_id("loot-item")).to_have_count(2)
+        expect(dm.get_by_test_id("loot-sp")).to_have_value("12")
+        dm.get_by_test_id("loot-award").click()
+        expect(dm.get_by_test_id("loot-remainder")).to_have_text("left over to place: 1 gp")
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log-loot")).to_contain_text("Aria: 15 cp, 6 sp, 15 gp")
+            expect(pg.get_by_test_id("log-loot")).to_contain_text("2 × Potion of healing")
+            expect(pg.get_by_test_id("log-loot")).to_contain_text("a dented copper lantern")
+        expect(dm.get_by_test_id("party-coins").first).to_have_text("15 cp, 6 sp, 15 gp")
+
+        # a milestone level: the player sees it on the sheet and takes it
+        dm.get_by_test_id("milestone-grant").click()
+        expect(p1.get_by_test_id("log-level")).to_contain_text("Aria")
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(p1.get_by_test_id("lvl-granted")).to_contain_text("a level")
+        p1.get_by_test_id("lvl-start").click()
+        p1.get_by_test_id("lvl-apply").click()
+        expect(p1.get_by_test_id("lvl-granted")).to_have_count(0)
+        party = call(dm, "GET", f"/api/campaigns/{cid}/party")[1]
+        assert {p["name"]: (p["level"], p["levels_granted"]) for p in party["pcs"]} == {"Aria": (2, 0), "Bram": (1, 1)}
+
+        # a long rest: eight hours pass for everyone
+        start = dm.get_by_test_id("clock").inner_text()
+        dm.get_by_test_id("rest-long").click()
+        expect(dm.get_by_test_id("party-notice")).to_contain_text("Long rest taken")
+        for pg in (dm, p1, p2):
+            expect(pg.get_by_test_id("clock")).not_to_have_text(start)
+        p2.get_by_test_id("tab-table").click()
+        expect(p2.get_by_test_id("log-rest").last).to_contain_text("long rest: Aria, Bram")
+        browser.close()

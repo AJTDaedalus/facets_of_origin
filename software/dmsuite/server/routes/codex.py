@@ -280,26 +280,33 @@ def build(app) -> APIRouter:
         if delta == 0:
             raise HTTPException(422, "advance by some time")
 
-        def save(s):
-            # read the time inside the write, so concurrent advances add up (review Q1)
-            key = f"calendar:{cid}"
-            kv = s.get(KeyValue, key)
-            date0, minute0 = now_of(s, cid, cal)
-            date, minute = cal.add_minutes(date0, minute0, delta)
-            # what actually passed, after the clamp at year 0 (review R7)
-            applied = (cal.ordinal(date) - cal.ordinal(date0)) * 24 * 60 + minute - minute0
-            desc = cal.describe(date, minute)
-            value = cal.format_moment(date, minute)
-            if kv is None:
-                s.add(KeyValue(key=key, value=value))
-            else:
-                kv.value = value
-            return as_dict(append(s, cid, user.id, "time.advanced", {
-                "minutes": applied, "label": desc["label"], "weekday": desc["weekday"],
-                "time": desc["time"]}, "all")), desc
-        ev, desc = await db.write(save)
+        ev, desc = await db.write(lambda s: advance_in(s, cid, user.id, cal, delta))
         await app.state.hub.broadcast(cid, ev)
         return {"today": desc}
+
+    def advance_in(s, cid: int, actor: int, cal: Calendar, delta: int, why: str | None = None) -> tuple[dict, dict]:
+        """Inside a write: move the clock by `delta` minutes and record `time.advanced`. Rests use it too (T4.8)."""
+        # read the time inside the write, so concurrent advances add up (review Q1)
+        key = f"calendar:{cid}"
+        kv = s.get(KeyValue, key)
+        date0, minute0 = now_of(s, cid, cal)
+        date, minute = cal.add_minutes(date0, minute0, delta)
+        # what actually passed, after the clamp at year 0 (review R7)
+        applied = (cal.ordinal(date) - cal.ordinal(date0)) * 24 * 60 + minute - minute0
+        desc = cal.describe(date, minute)
+        value = cal.format_moment(date, minute)
+        if kv is None:
+            s.add(KeyValue(key=key, value=value))
+        else:
+            kv.value = value
+        payload = {"minutes": applied, "label": desc["label"], "weekday": desc["weekday"], "time": desc["time"]}
+        if why:
+            payload["why"] = why
+        return as_dict(append(s, cid, actor, "time.advanced", payload, "all")), desc
+
+    app.state.calendar_of = calendar_of
+    app.state.advance_in = advance_in
+    app.state.campaign_meta = campaign_meta
 
     # --- weather (T4.7, P4-D4): set by hand or rolled from the table campaign.yaml names ------------------
     class WeatherBody(BaseModel):

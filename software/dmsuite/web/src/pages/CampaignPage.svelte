@@ -7,6 +7,8 @@
   import Encounters from "../components/Encounters.svelte";
   import Sessions from "../components/Sessions.svelte";
   import DmScreen from "../components/DmScreen.svelte";
+  import Party from "../components/Party.svelte";
+  import RestPrompt from "../components/RestPrompt.svelte";
   import MapView from "../components/MapView.svelte";
 
   let { id }: { id: number } = $props();
@@ -23,7 +25,8 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
-  let tab = $state<"table" | "sessions" | "characters" | "codex" | "encounters" | "compendium">("table");
+  let tab = $state<"table" | "sessions" | "characters" | "party" | "codex" | "encounters" | "compendium">("table");
+  let partyChanges = $state(0);
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
   let tableChanges = $state(0);
@@ -31,7 +34,8 @@
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
-                                "session.started", "session.ended", "rolltable.rolled", "weather.changed"]);
+                                "session.started", "session.ended", "rolltable.rolled", "weather.changed",
+                                "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -92,6 +96,7 @@
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
                           if (e.type.startsWith("session.") || e.type === "plan.ticked") sessionChanges += 1;
+                          if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
@@ -185,6 +190,7 @@
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "sessions"} onclick={() => (tab = "sessions")} data-testid="tab-sessions">Sessions</button>
   <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
+  {#if isGm}<button class:ghost={tab !== "party"} onclick={() => (tab = "party")} data-testid="tab-party">Party</button>{/if}
   <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
   {#if isGm}<button class:ghost={tab !== "encounters"} onclick={() => (tab = "encounters")} data-testid="tab-encounters">Encounters</button>{/if}
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
@@ -201,6 +207,8 @@
   <Codex campaign={id} {isGm} changes={codexChanges} />
 {:else if tab === "characters"}
   <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
+{:else if tab === "party"}
+  <Party campaign={id} changes={partyChanges} />
 {/if}
 <div class:hidden={tab !== "table"}>
   <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom}
@@ -228,6 +236,20 @@
             {#if e.audience !== "all"}<span class="tag">secret</span>{/if}
           {:else if e.type === "session.started" || e.type === "session.ended"}
             <span class="turn" data-testid="log-session">session {e.payload.number}, “{e.payload.title}”, {e.type === "session.started" ? "begins" : "ends"}</span>
+          {:else if e.type === "rest.taken"}
+            <span class="turn" data-testid="log-rest">{e.payload.kind} rest: {e.payload.chars.map((c: any) => c.name + (c.benefit ? "" : " (no benefit)")).join(", ")}</span>
+          {:else if e.type === "rest.hit_die"}
+            <span class="muted" data-testid="log-hitdie">{e.payload.name} spends a {e.payload.die}: {e.payload.roll} {e.payload.con >= 0 ? "+" : "−"} {Math.abs(e.payload.con)}, +{e.payload.healed} HP</span>
+          {:else if e.type === "rest.finished"}
+            <span class="muted">the short rest ends</span>
+          {:else if e.type === "loot.awarded"}
+            <span class="card" data-testid="log-loot"><span class="kind">loot</span>{e.payload.shares.map((sh: any) =>
+              `${sh.name}: ${[...Object.entries(sh.coins).map(([k, v]) => `${v} ${k}`), ...sh.items.map((i: any) => i.qty > 1 ? `${i.qty} × ${i.name}` : i.name)].join(", ")}`).join("; ")}</span>
+          {:else if e.type === "xp.awarded"}
+            <span class="card" data-testid="log-xp"><span class="kind">XP</span>{e.payload.each} each{e.payload.encounter ? ` for ${e.payload.encounter}` : ""}
+              to {e.payload.chars.map((c: any) => c.name + (c.ready ? " (level ready)" : "")).join(", ")}</span>
+          {:else if e.type === "level.granted"}
+            <span class="turn" data-testid="log-level">a new level for {e.payload.chars.map((c: any) => c.name).join(", ")}</span>
           {:else if e.type === "note"}
             <span class="muted" data-testid="log-note">{e.payload.text}</span>
           {:else if e.type === "initiative.changed"}
@@ -284,6 +306,7 @@
   </section>
 
   <aside class="stack">
+    <RestPrompt campaign={id} changes={partyChanges} />
     <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} />
     <div class="panel stack">
       <h3>Table</h3>

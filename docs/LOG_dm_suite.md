@@ -408,3 +408,32 @@ three ways to stall or crash the server from a campaign file: a table that fans 
 with a long run of spaces (a cubic regex), and a deeply nested YAML file. A weather roll could publish
 "(nothing on the table for 3)". All eleven are fixed with tests, and the roll event is now
 `rolltable.rolled` so the map stops reloading on every roll.
+
+## Phase 4: rests, loot and advancement (T4.8–T4.10), 2026-12-18
+
+**T4.8.** `rules5e/rests.py` applies the 2014 rests to a sheet. A long rest gives back all HP, clears
+temporary HP, returns half the total hit dice (at least one, largest first), every slot and pact slot,
+and short and long resources, clears death saves and takes off one level of exhaustion. A PC at 0 HP or
+dead gets no benefit and the GM is told why. A short rest restores pact slots and short-rest resources
+and opens a window (KV `rest:{cid}`) in which each player spends their PC's hit dice one at a time,
+rolled on the server with the CON modifier and never below 0 (P4-D11). `POST /rest` is GM-only, moves
+the clock 1 or 8 hours through the calendar's own advance (now shared as `app.state.advance_in`, with a
+`why` on the event), and takes the PCs' tokens out of a running initiative tracker.
+
+**T4.9.** `POST /loot/award` splits coins evenly among the ticked PCs, one denomination at a time, and
+returns what doesn't divide to the GM only. Items go to one PC each and merge by name into the
+inventory. `POST /loot/parse` turns lines into a parcel (`20 gp and 15 sp`, `2 x Potion of healing`)
+from typed text, a roll-table result, or a saved encounter's new `loot:` list. `POST /loot/magic-item`
+draws by rarity from the SRD and the campaign's pack magic items.
+
+**T4.10.** `campaign.yaml` `advancement:` is `milestone` (default) or `xp`; anything else falls back to
+milestone with a problem shown to the GM. Sheets gain `xp` and `levels_granted`, which only GMs set. XP
+is awarded by hand or from an encounter's monster XP, split evenly with the remainder reported, and the
+Level up preview says whether a level is due by the SRD 5.1 thresholds. A milestone grant adds a pending
+level that taking a level uses up. Levelling isn't locked (P4-D10).
+
+The browser gets a GM-only Party tab (party list, rests, the loot builder, XP or milestones), a rest
+prompt for players beside the map, log lines for every new event, and the granted level on the sheet.
+The demo campaign gains `advancement: milestone` and loot lines on its goblin encounter. New tests:
+`test_party_rules.py` (49, thresholds at all 20 levels), `test_party.py` (30) and the browser flow
+`test_phase4_rests_loot_and_levels`.
