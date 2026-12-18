@@ -250,7 +250,8 @@ Notes for the night.
 </div>
 
 <style>
-  .sessions { display: grid; grid-template-columns: 16rem 1fr; gap: 1rem; }
+  .sessions { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 1rem; }
+  @media (max-width: 600px) { .sessions { grid-template-columns: minmax(0, 1fr); } }   /* T5.8 */
   .item { display: flex; justify-content: space-between; text-align: left; }
   .item.active { outline: 2px solid var(--accent, #c90); }
   .checklist { list-style: none; padding-left: 0; }

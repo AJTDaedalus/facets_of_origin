@@ -5,6 +5,7 @@ Reads open their own short sessions and can run alongside a write (WAL). Every w
 concurrent WebSocket handlers can't interleave.
 """
 import asyncio
+import fcntl
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,10 +18,23 @@ T = TypeVar("T")
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
 
+def lock_path(db: Path) -> Path:
+    """Each open Database holds a shared lock on this file; `restore` (T5.7) needs it exclusive."""
+    return Path(str(db) + ".lock")
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)       # private by default (review B16)
+        self._lock = open(lock_path(self.path), "a+")
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._lock.close()
+            raise RuntimeError(f"a restore is running on {self.path.parent}") from None
+        except OSError:
+            pass                       # a filesystem without locks (review B7): run without the guard
         self.engine = create_engine(f"sqlite:///{self.path}", connect_args={"check_same_thread": False})
 
         @event.listens_for(self.engine, "connect")
@@ -69,3 +83,5 @@ class Database:
     def close(self) -> None:
         self._writer.shutdown(wait=True)
         self.engine.dispose()
+        if not self._lock.closed:
+            self._lock.close()

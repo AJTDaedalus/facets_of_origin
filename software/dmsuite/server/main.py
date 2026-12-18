@@ -16,7 +16,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        daily = None
+        if settings.backup_dir is not None and settings.backup_keep > 0:
+            import asyncio
+            from dmsuite.backup import daily as backup_daily
+            daily = asyncio.get_running_loop().create_task(
+                backup_daily(settings, settings.backup_dir, settings.backup_keep))
         yield
+        if daily is not None:                                           # review B9
+            daily.cancel()
+            try:
+                await daily
+            except BaseException:
+                pass
         if hasattr(app.state, "hub"):
             await app.state.hub.close()
         db.close()

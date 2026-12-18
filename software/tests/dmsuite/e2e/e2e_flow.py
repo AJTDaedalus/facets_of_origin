@@ -1282,3 +1282,74 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("view-journal").click()
         expect(dm.get_by_test_id("journal-notes")).to_have_value("")
         browser.close()
+
+
+PHONE = {"viewport": {"width": 375, "height": 740}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
+
+
+def fits_a_phone(pg, where):
+    """Nothing wider than the screen, and every visible button at least 40 px tall (T5.8, P5-D6)."""
+    wide = pg.evaluate("() => document.documentElement.scrollWidth")
+    culprits = [] if wide <= 375 else pg.evaluate("""() => [...document.querySelectorAll('body *')]
+        .filter(e => e.getBoundingClientRect().right > 376)
+        .map(e => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}[${e.dataset.testid || ''}] ${Math.round(e.getBoundingClientRect().right)}`)
+        .slice(-6)""")
+    assert wide <= 375, f"{where}: the page is {wide} px wide: {culprits}"
+    small = pg.evaluate("""() => [...document.querySelectorAll('button')]
+        .filter(b => b.offsetParent !== null)
+        .map(b => [b.innerText.trim() || b.title || b.dataset.testid, b.getBoundingClientRect().height])
+        .filter(([_, h]) => h > 0 && h < 40)""")
+    assert not small, f"{where}: buttons under 40 px: {small[:8]}"
+
+
+def test_phase5_a_player_on_a_phone(server):
+    """T5.8: a player on a 375 px phone makes a character, rolls from the sheet, chats, reads the rules
+    and the codex, and opens the session journal, with no sideways scrolling and buttons big enough."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm = browser.new_context().new_page()
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        dm.get_by_test_id("invite-make").click()
+        expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
+        link = dm.get_by_test_id("invite-url").input_value()
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("On the Road")
+        dm.get_by_test_id("session-create").click()
+        dm.get_by_test_id("session-start").click()
+
+        ph = browser.new_context(**PHONE).new_page()
+        ph.goto(link)
+        ph.get_by_test_id("username").fill("aria")
+        ph.get_by_test_id("password").fill("hunter2hunter2")
+        ph.get_by_test_id("submit").click()
+        fits_a_phone(ph, "the campaign list")
+        ph.get_by_test_id("campaign-link").click()
+        expect(ph.get_by_test_id("status")).to_have_text("open")
+        fits_a_phone(ph, "the table")
+        make_fighter(ph, "Aria")
+        ph.get_by_test_id("tab-characters").click()
+        ph.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(ph.get_by_test_id("sheet-ac")).to_contain_text("16")
+        fits_a_phone(ph, "the sheet")
+        ph.get_by_test_id("skill-athletics").click()
+        ph.get_by_test_id("tab-table").click()
+        expect(ph.get_by_test_id("log-line").filter(has_text="Athletics")).to_have_count(1)
+        ph.get_by_test_id("chat-input").fill("From my phone")
+        ph.get_by_test_id("chat-send").click()
+        expect(dm.get_by_test_id("log-line").filter(has_text="From my phone")).to_have_count(1)
+        fits_a_phone(ph, "the table after rolling")
+        ph.get_by_test_id("rules-search").fill("grappl")
+        expect(ph.get_by_test_id("rule-row").first).to_be_visible()
+        fits_a_phone(ph, "the rules")
+        ph.get_by_test_id("tab-codex").click()
+        fits_a_phone(ph, "the codex")
+        ph.get_by_test_id("tab-sessions").click()
+        ph.get_by_test_id("session-row").first.click()
+        expect(ph.get_by_test_id("journal-notes")).to_be_visible()
+        fits_a_phone(ph, "the journal")
+        browser.close()

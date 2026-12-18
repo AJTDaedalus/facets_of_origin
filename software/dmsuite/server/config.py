@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     login_rate_limit: str = "5/minute"
     bcrypt_rounds: int = 12
     static_dir: Path = Path(__file__).resolve().parent / "static"
+    backup_dir: Path | None = None       # where daily backups go (T5.7); none means no daily backup
+    backup_keep: int = 7                 # how many daily backups to keep
 
     @field_validator("campaign_roots")
     @classmethod
@@ -47,6 +49,13 @@ class Settings(BaseSettings):
                                  "private campaigns must live outside it")
             out.append(real)
         return out
+
+    @field_validator("backup_dir")
+    @classmethod
+    def _backups_outside_the_repo(cls, d: Path | None) -> Path | None:
+        if d is not None and is_inside(d.resolve(), REPO_ROOT):
+            raise ValueError(f"backup folder {d} is inside the public repo ({REPO_ROOT}); keep backups outside it")
+        return d.resolve() if d is not None else None
 
     @property
     def db_path(self) -> Path:
