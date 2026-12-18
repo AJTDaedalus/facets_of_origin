@@ -93,7 +93,6 @@ class GameSession(Base):
     status: Mapped[str] = mapped_column(String(10), default="planned")
     started: Mapped[datetime | None] = mapped_column(default=None)
     ended: Mapped[datetime | None] = mapped_column(default=None)
-    plan: Mapped[str | None] = mapped_column(String(300), default=None)
     date_start: Mapped[str | None] = mapped_column(String(20), default=None)
     date_end: Mapped[str | None] = mapped_column(String(20), default=None)
 

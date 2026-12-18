@@ -23,7 +23,6 @@ def upgrade():
         sa.Column('status', sa.String(10), nullable=False),
         sa.Column('started', sa.DateTime(), nullable=True),
         sa.Column('ended', sa.DateTime(), nullable=True),
-        sa.Column('plan', sa.String(300), nullable=True),
         sa.Column('date_start', sa.String(20), nullable=True),
         sa.Column('date_end', sa.String(20), nullable=True),
         sa.UniqueConstraint('campaign_id', 'number'),

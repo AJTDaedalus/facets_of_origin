@@ -1,0 +1,8 @@
+# An invented, generic encounter for the demo campaign. Not canon for any setting.
+name: Goblins in the Cottages
+monsters:
+- slug: goblin
+  count: 2
+links:
+- missing_wagon
+notes: Two goblins pick through the ruins.

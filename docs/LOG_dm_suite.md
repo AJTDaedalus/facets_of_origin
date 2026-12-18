@@ -326,3 +326,38 @@ counts days and has an advance route, encounters are saved as files in the pack 
 long rest, sheet resources say whether they reset on a short or long rest, and the bundled SRD
 rule sections hold the rules text a quick reference needs. SRD 5.1 has no treasure, weather or name
 tables, so those come from the campaign (P4-D3). Events have no session yet, which T4.1 adds first.
+
+## 2026-12-18: T4.1–T4.3, sessions and plans
+
+The owner's table levels by milestones, so P4-D7 now defaults to `advancement: milestone`, with XP still
+supported.
+
+**T4.1.** A `game_session` table (migration 0010) holds each session's number, title, status, real start
+and end times, and in-world dates. A partial unique index lets only one session per campaign be
+`running`, so two starts racing each other can't both win. Events carry the running session's number,
+set in `events.append`, so every route that writes an event tags it without knowing about sessions. I
+first stored the session's row id on the event and switched to its number, because reading the log
+would otherwise need a join for every page of events. The number never changes, and only a planned
+session, which has no events yet, can be deleted. `codex.calendar.today_of` now gives the in-world date
+to both the codex and the sessions route.
+
+**T4.2.** A plan is `sessions/<n>.md` in the campaign folder. Its front matter lists scenes by name,
+saved encounters by slug and book entries by `[[link]]`, and its `- [ ]` lines are the checklist. The
+plan route resolves each one (an encounter with its XP and rating, a book entry with its first
+paragraph, front matter fields and secrets) and lists any that don't resolve as problems. Ticks are
+kept in SQLite keyed by the item's text, and a `[x]` in the file counts until someone ticks it in the
+app. A sessions folder that leads out of the campaign folder is refused, and so is writing a plan in a
+campaign inside the repo. The codex's book and the encounter evaluator are shared with the sessions
+route through `app.state`.
+
+**T4.3.** A Sessions tab lists sessions for everyone. GMs get the plan page with the checklist,
+Activate buttons for scenes, encounters with an "Add to table (hidden)" button, NPC quick references
+with their secrets, the notes, and Start and End. Players see only the list and the session's status.
+The demo campaign gains an invented plan (`sessions/1.md`) and encounter (`encounters/cottage-goblins.yaml`).
+The new browser flow `test_phase4_session_plan` opens the plan, ticks an item and sees the tick come
+back after leaving the tab, activates the scene, adds two hidden goblins that players can't see, and
+starts the session. My first run failed because coming back to the tab forgot which session was open.
+The tab now reopens the running session, or else the next planned one. The Phase 1 flow counted one
+saved encounter and now counts two, since the demo ships one.
+
+Gate: 756 unit tests and 5 browser flows pass.
