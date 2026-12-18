@@ -69,6 +69,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(rules.build(app))
     from dmsuite.server.routes import party
     app.include_router(party.build(app))
+    from dmsuite.server.routes import audio
+    app.include_router(audio.build(app))
     from dmsuite.server import ws
     ws.mount(app)
 

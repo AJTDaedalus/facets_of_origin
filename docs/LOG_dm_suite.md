@@ -468,3 +468,32 @@ a reveal, loot, a milestone level (the demo levels by milestones; XP awards are 
 timeline then hold their loot, level, the reveal, two hours passed and the recap. Neither holds the
 secret roll, and only Bram's holds Bram's whisper. Notes saved by one player don't show for the other
 or for the DM.
+
+## Phase 5: ambient audio (T5.5–T5.6), 2026-12-18
+
+**T5.5.** `table/audio.py` lists tracks under `audio/` (MP3, Ogg, Opus, WAV, M4A, AAC, FLAC, at most
+50 MB, no hidden folders or links out) and names each by its SHA-256, cached by path, size and time.
+Scenes gain a `playlist` column (migration 0011). Playback is one state per campaign in the KV table
+(`audio:{cid}`): the playlist copied at play time, the index, the play order, the server time the track
+started and the pause position, loop and shuffle. Copying the playlist means editing it or deleting the
+scene leaves the music playing. `PUT /audio/state` plays, pauses, resumes, moves, stops and sets loop or
+shuffle, GM only; `if_index` makes a "next" from a track that already moved on a no-op. Each change is
+two `audio.changed` events: the full state for GMs and the public one (hash, start, pause, loop) for
+everyone else. `GET /audio/track/{hash}` serves a GM any track in the library and anyone else only the
+track that's playing or paused. The track's length isn't read on the server (MP3 needs a decoder for
+that); the browser knows it once the file loads.
+
+**T5.6.** `AudioPlayer.svelte` runs in every browser: it fetches the current track as a blob (the request
+needs the login token), seeks to the server's position and plays, with an Enable sound button when the
+browser blocks sound and a volume and mute kept per device. It reports each track's length, and the
+server moves the playlist on from those (see the review entry below). `AudioPanel.svelte` gives
+GMs the library, a scene's playlist (add, reorder, remove, play from a track) and the controls.
+`test_phase5_ambient_audio` plays a generated tone: both players and a late-joining tab play it in step
+(within a second), pause and stop reach them, and no page holds the file's name.
+
+**Review (A1–A19).** `docs/REVIEW_dmsuite_p5_audio.md`. The biggest change: the server now moves the
+playlist on. Browsers report each track's length, and reads settle the state past ended tracks, so
+music continues with no GM tab open (the earlier design needed the GM's browser to ask for the next
+track). Also fixed: overlapping loads in the player, one object URL kept at a time, hashing off the
+writer thread, a quieter GM panel, pause kept across skips, no repeat at a shuffled wrap, loop and
+shuffle kept across a stop, no events for no-op changes, and playing by path.
