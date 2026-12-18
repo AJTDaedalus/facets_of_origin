@@ -1,7 +1,9 @@
 """python -m dmsuite serve [--host H] [--port P]   run the server with settings from DMSUITE_* / .env
 python -m dmsuite check                          run every local gate (see dmsuite/check.py)
 python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)
-python -m dmsuite print CAMPAIGN (--paths A,B | --kind K) [--version gm|players] --out FILE.pdf"""
+python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, images and campaign folders
+python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)
+python -m dmsuite print CAMPAIGN (--path P ... | --kind K) [--version gm|players] --out FILE.pdf"""
 import argparse
 import sys
 
@@ -18,9 +20,16 @@ def main(argv=None) -> int:
     f.add_argument("--rounds", type=int, default=5)
     f.add_argument("--seed", type=int, default=1)
     f.add_argument("--json")
+    b = sub.add_parser("backup")
+    b.add_argument("--no-packs", action="store_true")
+    b.add_argument("--out")
+    r = sub.add_parser("restore")
+    r.add_argument("archive")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("--packs-to")
     pr = sub.add_parser("print")
     pr.add_argument("campaign", type=int)
-    pr.add_argument("--paths")
+    pr.add_argument("--path", action="append", help="an entry's path; repeat for more")
     pr.add_argument("--kind")
     pr.add_argument("--version", default="gm")
     pr.add_argument("--out", required=True)
@@ -30,9 +39,28 @@ def main(argv=None) -> int:
         from dmsuite.printing import PrintError, print_pdf
         from dmsuite.server.config import Settings
         try:
-            print(print_pdf(Settings(), args.campaign, Path(args.out),
-                            paths=args.paths.split(",") if args.paths else None, kind=args.kind, version=args.version))
+            print(print_pdf(Settings(), args.campaign, Path(args.out), paths=args.path, kind=args.kind,
+                            version=args.version))
         except PrintError as e:
+            print(f"dmsuite: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd in ("backup", "restore"):
+        from pathlib import Path
+        from dmsuite import backup as B
+        from dmsuite.server.config import Settings
+        settings = Settings()
+        try:
+            if args.cmd == "backup":
+                notes: list[str] = []
+                print(B.backup(settings, Path(args.out) if args.out else None, packs=not args.no_packs, notes=notes))
+                for line in notes:
+                    print(line)
+            else:
+                for line in B.restore(Path(args.archive), settings.data_dir, force=args.force,
+                                      packs_to=Path(args.packs_to) if args.packs_to else None):
+                    print(line)
+        except B.BackupError as e:
             print(f"dmsuite: {e}", file=sys.stderr)
             return 1
         return 0

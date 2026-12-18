@@ -15,3 +15,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 .error { color: var(--danger); }
 .row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: 0.75rem; }
+
+/* Phones (T5.8, DECISIONS P5-D6): big enough to tap, and nothing wider than the screen. */
+@media (max-width: 600px) {
+  button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) { min-height: 40px; }
+  input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
+  img, svg, table, pre { max-width: 100%; }
+  pre { overflow-x: auto; }
+  table { display: block; overflow-x: auto; }
+  .panel { padding: 0.75rem; }
+}

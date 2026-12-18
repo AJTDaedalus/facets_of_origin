@@ -9,6 +9,8 @@
   import DmScreen from "../components/DmScreen.svelte";
   import Party from "../components/Party.svelte";
   import RestPrompt from "../components/RestPrompt.svelte";
+  import AudioPlayer from "../components/AudioPlayer.svelte";
+  import AudioPanel from "../components/AudioPanel.svelte";
   import MapView from "../components/MapView.svelte";
 
   let { id }: { id: number } = $props();
@@ -31,6 +33,7 @@
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
   let tableChanges = $state(0);
+  let audioChanges = $state(0);
   let mapChanges = $state(0);
   let lastPoint = $state<any>(null);
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
@@ -101,6 +104,7 @@
                           if (/^(session|recap|rest|loot|xp|level|time|weather|codex|handout|rolltable)\./.test(e.type) ||
                               e.type === "chat" || e.type === "roll" || e.type === "note") recordChanges += 1;
                           if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
+                          if (e.type === "audio.changed") audioChanges += 1;
                           if (e.type === "map.render") mapChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
@@ -314,6 +318,8 @@
 
   <aside class="stack">
     <RestPrompt campaign={id} changes={partyChanges} />
+    <AudioPlayer campaign={id} {isGm} changes={audioChanges} />
+    {#if isGm}<AudioPanel campaign={id} changes={audioChanges} />{/if}
     <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} />
     <div class="panel stack">
       <h3>Table</h3>

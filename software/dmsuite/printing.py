@@ -1,6 +1,6 @@
 """`python -m dmsuite print` (TASKS T5.10, DECISIONS P5-D7): the print page saved as a PDF.
 
-    python -m dmsuite print CAMPAIGN_ID (--paths a,b | --kind npc) [--version gm|players] --out FILE.pdf
+    python -m dmsuite print CAMPAIGN_ID (--path P [--path P ...] | --kind npc) [--version gm|players] --out FILE.pdf
 
 It starts the app on a free local port in this process, signs in as the campaign's DM, opens the print
 page in headless Chromium through Playwright and saves it as PDF, the way Oraga Night's print build makes
@@ -30,7 +30,7 @@ def _bound_socket() -> socket.socket:
 def print_pdf(settings, campaign: int, out: Path, paths: list[str] | None = None, kind: str | None = None,
               version: str = "gm", timeout: float = 60) -> Path:
     if (paths is None) == (kind is None):
-        raise PrintError("choose entries with --paths or --kind")
+        raise PrintError("choose entries with --path or --kind")
     if version not in ("gm", "players"):
         raise PrintError("--version is gm or players")
     try:

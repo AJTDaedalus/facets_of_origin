@@ -16,7 +16,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        daily = None
+        if settings.backup_dir is not None and settings.backup_keep > 0:
+            import asyncio
+            from dmsuite.backup import daily as backup_daily
+            daily = asyncio.get_running_loop().create_task(
+                backup_daily(settings, settings.backup_dir, settings.backup_keep))
         yield
+        if daily is not None:                                           # review B9
+            daily.cancel()
+            try:
+                await daily
+            except BaseException:
+                pass
         if hasattr(app.state, "renders"):
             await app.state.renders.close()
         if hasattr(app.state, "hub"):
@@ -32,7 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def security_headers(request, call_next):
         response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy",
-                                    "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "
+                                    "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:; "
                                     "style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; "
                                     "frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -71,6 +83,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(rules.build(app))
     from dmsuite.server.routes import party
     app.include_router(party.build(app))
+    from dmsuite.server.routes import audio
+    app.include_router(audio.build(app))
     from dmsuite.server.routes import maps
     app.include_router(maps.build(app))
     from dmsuite.server import ws

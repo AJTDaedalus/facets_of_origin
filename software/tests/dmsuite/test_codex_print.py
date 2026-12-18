@@ -92,7 +92,7 @@ def test_print_pdf_saves_a_handout(client, codex, settings, tmp_path, app):
 
 def test_print_pdf_refuses_bad_choices(settings, tmp_path):
     from dmsuite.printing import PrintError, print_pdf
-    with pytest.raises(PrintError, match="paths or --kind"):
+    with pytest.raises(PrintError, match="--path or --kind"):
         print_pdf(settings, 1, tmp_path / "x.pdf")
     with pytest.raises(PrintError, match="gm or players"):
         print_pdf(settings, 1, tmp_path / "x.pdf", kind="npc", version="x")

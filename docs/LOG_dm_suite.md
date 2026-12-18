@@ -516,6 +516,67 @@ the text (and the publish then had nothing to publish). A load no longer replace
 typed, and saving or publishing drops any load still in flight. `test_recap_typed_before_a_slow_load_is_kept`
 holds that GET for 1.5 s; it fails without the fix and passes with it.
 
+## Phase 5: ambient audio (T5.5–T5.6), 2026-12-18
+
+**T5.5.** `table/audio.py` lists tracks under `audio/` (MP3, Ogg, Opus, WAV, M4A, AAC, FLAC, at most
+50 MB, no hidden folders or links out) and names each by its SHA-256, cached by path, size and time.
+Scenes gain a `playlist` column (migration 0011). Playback is one state per campaign in the KV table
+(`audio:{cid}`): the playlist copied at play time, the index, the play order, the server time the track
+started and the pause position, loop and shuffle. Copying the playlist means editing it or deleting the
+scene leaves the music playing. `PUT /audio/state` plays, pauses, resumes, moves, stops and sets loop or
+shuffle, GM only; `if_index` makes a "next" from a track that already moved on a no-op. Each change is
+two `audio.changed` events: the full state for GMs and the public one (hash, start, pause, loop) for
+everyone else. `GET /audio/track/{hash}` serves a GM any track in the library and anyone else only the
+track that's playing or paused. The track's length isn't read on the server (MP3 needs a decoder for
+that); the browser knows it once the file loads.
+
+**T5.6.** `AudioPlayer.svelte` runs in every browser: it fetches the current track as a blob (the request
+needs the login token), seeks to the server's position and plays, with an Enable sound button when the
+browser blocks sound and a volume and mute kept per device. It reports each track's length, and the
+server moves the playlist on from those (see the review entry below). `AudioPanel.svelte` gives
+GMs the library, a scene's playlist (add, reorder, remove, play from a track) and the controls.
+`test_phase5_ambient_audio` plays a generated tone: both players and a late-joining tab play it in step
+(within a second), pause and stop reach them, and no page holds the file's name.
+
+**Review (A1–A19).** `docs/REVIEW_dmsuite_p5_audio.md`. The biggest change: the server now moves the
+playlist on. Browsers report each track's length, and reads settle the state past ended tracks, so
+music continues with no GM tab open (the earlier design needed the GM's browser to ask for the next
+track). Also fixed: overlapping loads in the player, one object URL kept at a time, hashing off the
+writer thread, a quieter GM panel, pause kept across skips, no repeat at a shuffled wrap, loop and
+shuffle kept across a stop, no events for no-op changes, and playing by path.
+
+**Gate after merging #65.** `test_phase5_ambient_audio` failed on every run: the page's
+Content-Security-Policy had no `media-src`, so `default-src 'self'` blocked the `blob:` URL the player
+plays from, and every player showed "can't play this file". The CSP now allows `media-src 'self' blob:`,
+with a unit test. With playback working, one run in two had the late joiner 1.5 s behind, because a seek
+made before the file had buffered landed short. The player now puts itself back in step (more than 0.5 s
+off) when playback starts and every 5 seconds. Five runs in a row passed after that.
+
+## Phase 5: backups and phones (T5.7–T5.8), 2026-12-18
+
+**T5.7.** `dmsuite/backup.py` and `python -m dmsuite backup|restore`. A backup is one 0600 `.tar.gz`:
+the database through SQLite's online backup, the image store, each campaign folder outside the repo
+(without `.git` and render scratch folders), and a manifest of SHA-256 hashes plus anything left out,
+such as links. Restore checks every file against the manifest, takes campaign folders from the restored
+database, builds the new data folder beside the old one and swaps it in, undoing every step if one
+fails. It refuses a data folder that isn't empty without `--force` (which keeps the old one beside it)
+and refuses while a server runs: every open `Database` now holds a shared `flock` on `dmsuite.db.lock`,
+and restore needs it exclusive. `--packs-to DIR` restores campaign folders somewhere new and points the
+database at them. `backup_dir` and `backup_keep` in config turn on a daily backup in the server, which
+waits until the newest backup is a day old and keeps the last N by time. Backup folders inside the repo,
+the data folder or a campaign folder are refused (P5-D4).
+
+**Review (B1–B16).** `docs/REVIEW_dmsuite_p5_backup.md`. The first version trusted the manifest for
+folder paths, left archives world-readable, could leave a half-built data folder on failure, hashed pack
+files and then read them again, and released the lock before writing. All fixed, with tests.
+
+**T5.8.** Below 600 px, buttons, selects and inputs are at least 40 px tall, checkboxes 22 px, and
+images, SVG, tables and code blocks stay inside the screen. The sessions page stacks its two columns.
+`test_phase5_a_player_on_a_phone` drives a player on a 375 px phone through joining, making a character,
+rolling from the sheet, chatting, the rules, the codex and the journal, and checks at each stop that the
+page is no wider than the screen and every visible button is at least 40 px tall. When the width check
+fails, it names the elements that overflow. The map stays desktop-first (P5-D6).
+
 ## Phase 5: print (T5.10–T5.11), 2026-12-18
 
 **T5.10.** `GET /codex-print?paths=a,b|kind=npc&version=gm|players` returns the chosen entries (by path in
