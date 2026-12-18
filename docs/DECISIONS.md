@@ -1698,3 +1698,54 @@ and `docs/DESIGN_dm_suite.md`.
   saw. The live codex still hides it. A planned session has no timeline or journal for players, since
   its events can't exist yet and its title stays private until it starts. The GM's journal works like a
   player's, covering their own notes and any PCs they own, and no one reads another member's notes.
+
+## DM suite Phase 5 (2026-12-18)
+
+The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026-12-18).
+
+- **P5-D1. Maps render in a worker process, one at a time, from recipes in the pack.** A recipe is
+  `maps/recipes/<name>.map.yaml` in the campaign folder, and mapgen writes its PNG, `.dd2vtt` and
+  `meta.json` into the `mapgen/` folder beside it, as it does from the command line, so the map library
+  (which walks `maps/`) finds the result with no extra step. A full render takes about a minute and holds
+  a core, so the server runs one render at a time in a child process with a time limit, and queues the
+  rest. The queue lives in memory: a restart drops it, and the DM presses Render again, since a recipe
+  always renders to the same map. Render progress is a GM-only event. Rejected: rendering inside the
+  server process, where a slow render would stall every request, and a job table in SQLite for work
+  that's cheap to repeat.
+- **P5-D2. Export writes the scene as it stands, in Universal VTT.** A `.dd2vtt` holds the map image,
+  walls, doors with their current state and placed lights, so that's what export writes, from the
+  normalized walls (P3) and the scene's lights. Tokens, fog and drawings have no place in the format and
+  stay behind. The Foundry check is the importer conformance test mapgen already has (the fields
+  `moo-man/FVTT-DD-Import` reads), run against exported scenes too, and an export must import back into
+  the suite to the same walls, doors and lights.
+- **P5-D3. Audio comes from the pack, and players learn only what's playing.** Tracks are files under
+  the campaign's `audio/` folder (MP3, Ogg, WAV, M4A/AAC, FLAC, up to 50 MB each). A scene has a playlist
+  the DM builds from them. Playback is live state the server keeps (track, start time, paused, loop,
+  shuffle) and every browser plays from that, so a player who joins late hears the same moment. A
+  player's browser gets an opaque content hash for the current track and no file names, because a name
+  like `the_betrayal.ogg` gives away a plot, and it can fetch only a track that's playing. Volume and
+  mute are each player's own. Browsers won't play sound before a click, so players get a one-time
+  Enable sound button.
+- **P5-D4. Backups are one archive, and restore is a command, never a button.** `python -m dmsuite
+  backup` copies the database with SQLite's online backup (safe while the server runs), the asset
+  store and, unless told not to, each campaign folder, into one timestamped `.tar.gz` with a manifest
+  of SHA-256 hashes. The server can take one a day and keep the last N. The backup folder may not be
+  inside the repo checkout, for the same reason campaign folders can't (D-S7). `python -m dmsuite
+  restore` checks every hash first, refuses to run while the server holds the database, and won't
+  overwrite a data folder that isn't empty without `--force`, which first moves the old one aside.
+  Restoring from a web page would let a stolen GM login wipe the campaign.
+- **P5-D5. The performance target stays 250 ms; the pass profiles before it changes anything.** T3.17
+  measured a median of 265 to 360 ms for a move to settle for six players. The pass keeps that check as
+  the judge and doesn't loosen it. If three rounds of changes don't reach the target, the result and
+  the remaining options go to the owner.
+- **P5-D6. On a phone, a player can run their character.** At 375 px wide the sheet, dice, chat,
+  journal, rules and the codex fit with no sideways scrolling, and buttons are at least 40 px tall.
+  The map stays desktop-first: a phone can look at it but the suite doesn't build touch controls for
+  tokens or walls. The DM's tools aren't laid out for a phone.
+- **P5-D7. Print goes through the browser, from the app's own renderer.** The codex is Markdown rendered
+  by the browser's markdown-it, so a print page in the app renders chosen entries with that renderer
+  and print CSS, as Oraga Night's print build does with standalone HTML. `python -m dmsuite print`
+  saves the same page as a PDF through headless Chromium (Playwright) when it's installed. There are
+  two versions. The GM's has secret blocks marked as secret, and a handout prints exactly what one chosen
+  player can see, built from the same per-viewer projection as the live codex, so a handout can't leak
+  a block the player hasn't been shown.
