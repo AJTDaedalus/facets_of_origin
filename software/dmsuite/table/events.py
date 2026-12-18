@@ -98,3 +98,9 @@ def backlog(s, campaign_id: int, since: int, viewer: Viewer, page: int = PAGE) -
 
 def last_seq(s, campaign_id: int) -> int:
     return s.scalar(select(func.max(Event.seq)).where(Event.campaign_id == campaign_id)) or 0
+
+
+def session_events(s, campaign_id: int, number: int, viewer: Viewer) -> list[dict]:
+    """Every event of one session this viewer may see, by the live feed's rule (P4-D8)."""
+    stmt = select(Event).where(Event.campaign_id == campaign_id, Event.session == number)
+    return [as_dict(e) for e in s.scalars(_visible(stmt, viewer).order_by(Event.seq))]

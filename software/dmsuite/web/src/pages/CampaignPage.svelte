@@ -27,6 +27,7 @@
   let inviteRole = $state("player");
   let tab = $state<"table" | "sessions" | "characters" | "party" | "codex" | "encounters" | "compendium">("table");
   let partyChanges = $state(0);
+  let recordChanges = $state(0);
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
   let tableChanges = $state(0);
@@ -35,7 +36,7 @@
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
                                 "session.started", "session.ended", "rolltable.rolled", "weather.changed",
-                                "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted"]);
+                                "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted", "recap.published"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -95,7 +96,9 @@
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
-                          if (e.type.startsWith("session.") || e.type === "plan.ticked") sessionChanges += 1;
+                          if (e.type.startsWith("session.") || e.type.startsWith("recap.") || e.type === "plan.ticked") sessionChanges += 1;
+                          if (/^(session|recap|rest|loot|xp|level|time|weather|codex|handout|rolltable)\./.test(e.type) ||
+                              e.type === "chat" || e.type === "roll" || e.type === "note") recordChanges += 1;
                           if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
@@ -202,7 +205,7 @@
 {:else if tab === "encounters"}
   <Encounters campaign={id} />
 {:else if tab === "sessions"}
-  <Sessions campaign={id} {isGm} changes={sessionChanges} />
+  <Sessions campaign={id} {isGm} changes={sessionChanges} record={recordChanges} />
 {:else if tab === "codex"}
   <Codex campaign={id} {isGm} changes={codexChanges} />
 {:else if tab === "characters"}
@@ -250,6 +253,8 @@
               to {e.payload.chars.map((c: any) => c.name + (c.ready ? " (level ready)" : "")).join(", ")}</span>
           {:else if e.type === "level.granted"}
             <span class="turn" data-testid="log-level">a new level for {e.payload.chars.map((c: any) => c.name).join(", ")}</span>
+          {:else if e.type === "recap.published"}
+            <span class="turn" data-testid="log-recap">the recap of session {e.payload.number} is published</span>
           {:else if e.type === "note"}
             <span class="muted" data-testid="log-note">{e.payload.text}</span>
           {:else if e.type === "initiative.changed"}
