@@ -66,3 +66,15 @@ def test_demo_session_plan_and_encounter_are_marked_invented_and_resolve(client)
     assert [l["path"] for l in p["links"]] == ["mira_holloway", "crossroads_inn"]
     assert p["encounters"][0]["name"] == "Goblins in the Cottages" and p["encounters"][0]["total_xp"] == 100
     assert p["problems"] == ["no scene named 'ruined_cottages'"]        # until the DM imports the map
+
+
+def test_demo_tables_are_marked_invented_and_roll(client):
+    for f in ("tables/names/villagers.yaml", "tables/road_weather.yaml"):
+        assert "invented, generic" in (DEMO / f).read_text()
+    dm = bootstrap(client)
+    cid = client.post("/api/campaigns", json={"folder": str(DEMO)}, headers=auth(dm)).json()["id"]
+    rows = {r["id"]: r for r in client.get(f"/api/campaigns/{cid}/rolltables", headers=auth(dm)).json()}
+    assert rows["pack/names/villagers"]["ok"] and rows["pack/road_weather"]["ok"]
+    assert rows["pack/road_weather"]["problems"] == []
+    w = client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(dm)).json()["weather"]
+    assert w

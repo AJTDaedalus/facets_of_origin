@@ -6,6 +6,7 @@
   import Codex from "../components/Codex.svelte";
   import Encounters from "../components/Encounters.svelte";
   import Sessions from "../components/Sessions.svelte";
+  import DmScreen from "../components/DmScreen.svelte";
   import MapView from "../components/MapView.svelte";
 
   let { id }: { id: number } = $props();
@@ -30,7 +31,7 @@
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
-                                "session.started", "session.ended"]);
+                                "session.started", "session.ended", "table.rolled", "weather.changed"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -42,9 +43,14 @@
   const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
     !(e.type === "initiative.changed" && !e.payload.turn) &&
     !(e.type === "scene.changed" && (e.payload.unchanged_for ?? []).includes(myId))));     // review S12
-  let today = $state<{ label: string; weekday: string } | null>(null);
+  let today = $state<{ label: string; weekday: string; time?: string } | null>(null);
+  let weather = $state<string | null>(null);
+  let weatherTable = $state<string | null>(null);
   async function loadDate() {
-    try { today = (await api("GET", `/api/campaigns/${id}/calendar`)).today; } catch { today = null; }
+    try {
+      const c = await api("GET", `/api/campaigns/${id}/calendar`);
+      today = c.today; weather = c.weather ?? null; weatherTable = c.weather_table ?? null;
+    } catch { today = null; }
   }
   async function advance(days: number) {
     today = (await api("POST", `/api/campaigns/${id}/calendar/advance`, { days })).today;
@@ -84,7 +90,7 @@
                             ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
-                          if (e.type === "time.advanced") loadDate();
+                          if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
                           if (e.type.startsWith("session.") || e.type === "plan.ticked") sessionChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
@@ -172,7 +178,9 @@
 {/if}
 <div class="row tabs">
   <h2>{title}</h2><span class="muted">{role}</span>
-  {#if today}<span class="date" data-testid="today">{today.weekday}, {today.label}</span>{/if}
+  {#if today}<span class="date" data-testid="today">{today.weekday}, {today.label}</span>
+    <span class="date" data-testid="clock">{today.time}</span>{/if}
+  {#if weather}<span class="date" data-testid="weather">{weather}</span>{/if}
   {#if today && isGm}<button class="ghost small" onclick={() => advance(1)} data-testid="day-plus">+1 day</button>{/if}
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
   <button class:ghost={tab !== "sessions"} onclick={() => (tab = "sessions")} data-testid="tab-sessions">Sessions</button>
@@ -211,7 +219,13 @@
           {:else if e.type === "scene.changed"}
             <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
           {:else if e.type === "time.advanced"}
-            <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
+            <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}{e.payload.time ? `, ${e.payload.time}` : ""}</span>
+          {:else if e.type === "weather.changed"}
+            <span class="muted" data-testid="log-weather">{e.payload.text ? `the weather: ${e.payload.text}` : "the weather is cleared"}</span>
+          {:else if e.type === "table.rolled"}
+            <span class="card" data-testid="log-table"><span class="kind">table</span>{e.payload.table}{e.payload.roll !== null && e.payload.roll !== undefined ? ` (${e.payload.roll})` : ""}:
+              <strong>{e.payload.text}</strong></span>
+            {#if e.audience !== "all"}<span class="tag">secret</span>{/if}
           {:else if e.type === "session.started" || e.type === "session.ended"}
             <span class="turn" data-testid="log-session">session {e.payload.number}, “{e.payload.title}”, {e.type === "session.started" ? "begins" : "ends"}</span>
           {:else if e.type === "note"}
@@ -270,6 +284,7 @@
   </section>
 
   <aside class="stack">
+    <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} />
     <div class="panel stack">
       <h3>Table</h3>
       {#each members as m (m.user_id)}<div class="row"><span>{m.username}</span><span class="muted">{m.role}</span></div>{/each}

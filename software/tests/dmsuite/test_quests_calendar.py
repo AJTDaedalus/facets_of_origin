@@ -62,7 +62,8 @@ def test_handout_images_only_when_revealed_and_inside_the_book(book, client):
 def test_calendar(book, client):
     t, cid = book["tokens"], book["cid"]
     c = client.get(f"/api/campaigns/{cid}/calendar", headers=auth(t["player"])).json()
-    assert c["today"] == {"year": 1203, "month": 3, "day": 12, "label": "12 Ember 1203", "weekday": c["today"]["weekday"]}
+    assert c["today"] == {"year": 1203, "month": 3, "day": 12, "label": "12 Ember 1203", "weekday": c["today"]["weekday"],
+                          "time": "08:00"}             # T4.7 adds the time of day
     assert client.post(f"/api/campaigns/{cid}/calendar/advance", json={"days": 1}, headers=auth(t["player"])).status_code == 403
     r = client.post(f"/api/campaigns/{cid}/calendar/advance", json={"days": 20}, headers=auth(t["dm"])).json()
     assert r["today"]["label"] == "2 Thaw 1204"                                  # 12 Ember + 20 (a 30-day month) rolls the year

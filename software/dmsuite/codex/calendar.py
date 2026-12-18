@@ -4,6 +4,7 @@
       months: [{name: Thaw, days: 30}, ...]
       weekdays: [Moonday, ...]
       start: 1203-3-12          # the date play starts on (year-month-day)
+      start_time: "08:00"       # the hour it starts at (T4.7); 08:00 if left out
 
 Without one, a plain 365-day year of twelve months is used. Dates are written year-month-day with numbers.
 """
@@ -15,6 +16,9 @@ DEFAULT_MONTHS = [("January", 31), ("February", 28), ("March", 31), ("April", 30
                   ("December", 31)]
 DEFAULT_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 DATE = re.compile(r"^\s*(\d{1,6})-(\d{1,2})-(\d{1,3})\s*$")
+CLOCK = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*$")
+DAY = 24 * 60
+DEFAULT_TIME = 8 * 60
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,7 @@ class Calendar:
     months: tuple
     weekdays: tuple
     start: tuple
+    start_time: int = DEFAULT_TIME          # minutes after midnight
 
     @classmethod
     def from_config(cls, cfg) -> "Calendar":
@@ -54,7 +59,14 @@ class Calendar:
             start = cal.parse(str(cfg.get("start")))
             if start is None:
                 problems.append(f"calendar start {cfg.get('start')!r} isn't a date in this calendar; using 1-1-1")
-        return cls(cal.months, cal.weekdays, start or (1, 1, 1)), problems
+        start_time = DEFAULT_TIME
+        if isinstance(cfg, dict) and cfg.get("start_time") is not None:
+            t = parse_clock(str(cfg.get("start_time")))
+            if t is None:
+                problems.append(f"calendar start_time {cfg.get('start_time')!r} isn't a time such as 08:00; using 08:00")
+            else:
+                start_time = t
+        return cls(cal.months, cal.weekdays, start or (1, 1, 1), start_time), problems
 
     @property
     def days_in_year(self) -> int:
@@ -88,15 +100,56 @@ class Calendar:
         y, mo, d = date
         return f"{d} {self.months[mo - 1][0]} {y}"
 
-    def describe(self, date) -> dict:
+    def describe(self, date, minute: int | None = None) -> dict:
         y, mo, d = date
-        return {"year": y, "month": mo, "day": d, "label": self.label(date),
-                "weekday": self.weekdays[self.ordinal(date) % len(self.weekdays)]}
+        out = {"year": y, "month": mo, "day": d, "label": self.label(date),
+               "weekday": self.weekdays[self.ordinal(date) % len(self.weekdays)]}
+        if minute is not None:
+            out["time"] = clock(minute)
+        return out
+
+    def parse_moment(self, text: str):
+        """`year-month-day` or `year-month-day hh:mm` (T4.7); a stored date from before T4.7 has no time and
+        takes the calendar's start time. None if it doesn't parse."""
+        parts = (text or "").split()
+        if not parts or len(parts) > 2:
+            return None
+        date = self.parse(parts[0])
+        minute = parse_clock(parts[1]) if len(parts) == 2 else self.start_time
+        if date is None or minute is None:
+            return None
+        return date, minute
+
+    def add_minutes(self, date, minute: int, delta: int):
+        """Move a moment by `delta` minutes, across midnight and year ends; never before year 0."""
+        total = max(0, self.ordinal(date) * DAY + minute + delta)
+        days, minute = divmod(total, DAY)
+        return self.from_ordinal(days), minute
+
+    def format_moment(self, date, minute: int) -> str:
+        return "-".join(map(str, date)) + " " + clock(minute)
+
+
+def parse_clock(text: str) -> int | None:
+    m = CLOCK.match(text or "")
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    return h * 60 + mi if h < 24 and mi < 60 else None
+
+
+def clock(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def now_of(s, campaign_id: int, cal: Calendar):
+    """The campaign's in-world date and minute of the day, read inside a database session (where play starts
+    until the DM advances it)."""
+    from dmsuite.storage.models import KeyValue
+    kv = s.get(KeyValue, f"calendar:{campaign_id}")
+    return (cal.parse_moment(kv.value) if kv else None) or (cal.start, cal.start_time)
 
 
 def today_of(s, campaign_id: int, cal: Calendar):
-    """The campaign's current in-world date, read inside a database session (the date play starts on until the
-    DM advances it)."""
-    from dmsuite.storage.models import KeyValue
-    kv = s.get(KeyValue, f"calendar:{campaign_id}")
-    return (cal.parse(kv.value) if kv else None) or cal.start
+    """The campaign's current in-world date."""
+    return now_of(s, campaign_id, cal)[0]
