@@ -1629,3 +1629,12 @@ and `docs/DESIGN_dm_suite.md`.
   token for everything else (migration 0008). Damage asks for a CON save at DC 10 or half the damage,
   whichever is higher. Dropping to 0 HP or gaining an incapacitating condition ends it without a save.
   Players see what a PC concentrates on, but nothing of another token's concentration.
+- **P3-D14. Players get a simplified copy of their vision; the server decides on the exact one.** The
+  vision, explored and revealed shapes in `GET /table` are simplified to 0.02 squares and rounded to
+  0.001 before they're sent (`view.to_wire`). Which tokens and doors a player gets is still decided on
+  the exact polygon, so the simplification can't leak a token, and the explored memory was already
+  stored at that tolerance. Sent whole, a mapgen cave's view was about 170 KB a player a refetch, made
+  mostly of corner pairs a millionth of a square apart. The explored memory also skips an update when
+  the new sight lies within 0.05 squares of what's already known, which is less than its own
+  simplification moves the edge. P2-D1 (SVG drawing) stands: with shapes under 1 KB, drawing isn't the
+  bottleneck.

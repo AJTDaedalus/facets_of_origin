@@ -231,3 +231,46 @@ Decisions P3-D10 to P3-D13 are in `docs/DECISIONS.md`.
   - a monster's concentration check showed players that it was concentrating, plus the DC and the outcome
 
   All four are fixed, and each has a test that failed before the fix. I also fixed four nits: a crit box for damage at 0 HP, linked checks kept when old saves drop off, the death count cleared when a sheet edit sets HP above 0, and the P3-D12 wording. The review file says which were left and why.
+
+## 2026-12-17: performance check (T3.17)
+
+`python -m dmsuite perf [--rounds N] [--seed S] [--json FILE]` runs the app in-process on a 28×20-square
+scene (140×100 ft), made by tiling the `proof_cave` mapgen walls 2×2: about 700 wall segments, 8 doors,
+6 PCs with torches and 24 goblins, dark and with dynamic vision, a DM and six players. It moves tokens
+and opens doors, captures what each viewer is sent, and has each player refetch `GET /table` when told
+to, as the client does. "Settled" is the action plus every refetch it caused, one after another, which
+overstates a real server where the refetches overlap. Decision P3-D14 is in `docs/DECISIONS.md`.
+
+Results from 5 rounds with seed 1 on this WSL machine, in ms, p95 unless noted:
+
+| action | before | after | action alone (median) | refetch (median) |
+|---|---|---|---|---|
+| player move | ~1000 | 463 (median 303) | 187 | 35 |
+| DM moves a goblin | ~430 | 325 (median 261) | 151 | 37 |
+| door opened or closed | ~1300 | 417 (median 310) | 256 | 42 |
+
+A player's table was 173 KB and is now under 2 KB. The target of 250 ms isn't met for a player's move
+or a door. What's left is mostly each player's sight recomputed when a torch moves (a torch lights the
+others' view too) and the before and after snapshots that decide who gets a notice. Next steps, if
+play shows it's needed: compute a viewer's sight only inside the lit area plus darkvision, and compare
+snapshots only for players whose view inputs changed.
+
+What changed, in order of what it bought:
+- Shapes on the wire are simplified (P3-D14): the payload fell by 99% and refetches from ~85 to ~35 ms.
+- Views are cached across requests by everything they depend on (tokens' positions, senses, lights and
+  controllers, the walls' rev, and the scene's light, vision and fog), so a refetch after a notice reuses
+  the view the notice was computed from.
+- Walls are noded once per rev, and the ray sweep only tests the segments whose angle range overlaps a
+  chunk of rays: about ten times fewer tests on the cave.
+- What a token sees of each light is cached apart, so a torch moving changes one share. When most
+  shares are new (a door, or the token itself moved) it clips against all the lights at once instead.
+- Wall distance checks in sight and movement are vectorised (movement went from 37 to 2 ms a move).
+- `derive` runs once per character version per request, and scene walls are stored parsed (migration
+  0009). The door test clips the view to a box around each door before growing it.
+
+Tests: `test_perf.py` (43). Differential tests compare the culled sweep with every ray against every
+wall, keyed visibility with uncached, per-light sight with the union, and the vectorised distances with
+shapely, on random layouts. Others check that the view cache notices doors, tokens, torches, fog and
+light, the wire shape stays within tolerance, the explored slack, and migration 0009. One of my own
+first tests was wrong, because a ray that misses comes back as (inf, nan) rather than (inf, inf). The gate passes (unit suite and
+three browser flows).

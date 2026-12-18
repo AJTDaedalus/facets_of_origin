@@ -5,6 +5,10 @@ of sight. In the dark it sees the parts of its line of sight that a light reache
 walls), plus darkness within its darkvision. Blindsight sees within its range whatever the light, even
 when blinded. A blinded token without blindsight sees nothing.
 """
+from collections import OrderedDict
+import threading
+
+from shapely import clip_by_rect, make_valid
 from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -52,8 +56,70 @@ def lit(walls: dict, bounds, ambient: str, sources: list[tuple[float, float, flo
     return V.areal(unary_union([a for a in areas if not a.is_empty])) if areas else Polygon()
 
 
-def sees(centre, senses: dict, blinded: bool, walls: dict, bounds, lit_area: BaseGeometry | None) -> BaseGeometry:
-    """What a token at `centre` sees. `senses` has darkvision and blindsight in feet."""
+class Lit(list):
+    """The lit part of a dark map as its separate lights, `[(key, area)]` (T3.17). Kept apart, what a token
+    sees of each light is cached on its own, so when one torch moves only that torch's share is redone."""
+
+    def whole(self) -> BaseGeometry:
+        """All the lights as one shape, made once."""
+        if not hasattr(self, "_whole"):
+            self._whole = V.areal(unary_union([a for _, a in self])) if self else Polygon()
+        return self._whole
+
+
+def lit_parts(walls: dict, bounds, sources: list[tuple[float, float, float]]) -> Lit:
+    """`lit()` for a dark map, light by light. `sources` as for `lit()`."""
+    rev, out = walls.get("rev"), Lit()
+    for x, y, d in [(l["x"], l["y"], l["dim"]) for l in walls.get("lights", [])] + list(sources):
+        area = light_area(x, y, d, walls, bounds)
+        if not area.is_empty:
+            out.append(((rev, tuple(bounds), round(x, 6), round(y, 6), d), area))
+    return out
+
+
+_PAIRS: OrderedDict = OrderedDict()
+_UNIONS: OrderedDict = OrderedDict()
+_LOCK = threading.Lock()
+
+
+def _share(sight_key, light_key, sight: BaseGeometry, area: BaseGeometry) -> BaseGeometry:
+    """What a token sees of one light, cached across requests by where the token and the light are."""
+    k = (sight_key, light_key)
+    with _LOCK:
+        if k in _PAIRS:
+            _PAIRS.move_to_end(k)
+            return _PAIRS[k]
+    a, b = sight.bounds, area.bounds
+    if a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]:
+        out = Polygon()
+    else:
+        out = clipped(sight, area)
+    with _LOCK:
+        _PAIRS[k] = out
+        while len(_PAIRS) > 8192:
+            _PAIRS.popitem(last=False)
+    return out
+
+
+def clipped(big: BaseGeometry, area: BaseGeometry) -> BaseGeometry:
+    """`big ∩ area`, piece by piece of `area`, each against `big` cut to that piece's box first. A sight
+    polygon has thousands of corners and a torch's light a few dozen, so this is much quicker (T3.17)."""
+    out = []
+    for piece in getattr(area, "geoms", [area]):
+        if piece.is_empty:
+            continue
+        near = clip_by_rect(big, *piece.bounds)
+        if not near.is_valid:                 # a rectangle clip can leave a self-touching ring
+            near = make_valid(near)
+        if not near.is_empty:
+            out.append(V.areal(near.intersection(piece)))
+    out = [g for g in out if not g.is_empty]
+    return V.areal(unary_union(out)) if out else Polygon()
+
+
+def sees(centre, senses: dict, blinded: bool, walls: dict, bounds, lit_area: "BaseGeometry | Lit | None") -> BaseGeometry:
+    """What a token at `centre` sees. `senses` has darkvision and blindsight in feet. `lit_area` is the lit
+    part of a dark map, as one shape or as `Lit` pieces; None when the map is lit."""
     segs = W.blocking(walls, "sight")
     blind_ft = feet(senses.get("blindsight"))
     near = V.visibility(centre, segs, bounds, radius=blind_ft / FEET, key=walls.get("rev")) if blind_ft else Polygon()
@@ -62,11 +128,38 @@ def sees(centre, senses: dict, blinded: bool, walls: dict, bounds, lit_area: Bas
     sight = V.visibility(centre, segs, bounds, key=walls.get("rev"))
     if lit_area is None:
         return sight
+    if isinstance(lit_area, Lit) and not lit_area:
+        lit_area = Polygon()
     dark_ft = feet(senses.get("darkvision"))
-    parts = [V.areal(sight.intersection(lit_area))] if not lit_area.is_empty else []
+    here = (walls.get("rev"), tuple(bounds), round(centre[0], 6), round(centre[1], 6))
+    if isinstance(lit_area, Lit):
+        with _LOCK:
+            cold = sum((here, k) not in _PAIRS for k, _ in lit_area)
+        if cold * 2 > len(lit_area):
+            # most shares are new (the walls changed, or this token moved): one clip against all the lights
+            # is cheaper than one per light (T3.17)
+            lit_area = lit_area.whole()
+    if isinstance(lit_area, Lit):
+        shares = [(k, _share(here, k, sight, area)) for k, area in lit_area]
+        # the union depends only on which shares aren't empty: a torch moving far off changes none of them
+        key = (here, dark_ft, blind_ft, tuple(sorted(str(k) for k, g in shares if not g.is_empty)))
+        with _LOCK:
+            if key in _UNIONS:
+                _UNIONS.move_to_end(key)
+                return _UNIONS[key]
+        parts = [g for _, g in shares]
+    else:
+        key = None
+        parts = [clipped(sight, lit_area)] if not lit_area.is_empty else []
     if dark_ft:
-        parts.append(V.areal(sight.intersection(Point(centre).buffer(dark_ft / FEET, quad_segs=16))))
+        parts.append(clipped(sight, Point(centre).buffer(dark_ft / FEET, quad_segs=16)))
     if not near.is_empty:
         parts.append(near)
     parts = [p for p in parts if not p.is_empty]
-    return V.areal(unary_union(parts)) if parts else Polygon()
+    out = V.areal(unary_union(parts)) if parts else Polygon()
+    if key is not None:
+        with _LOCK:
+            _UNIONS[key] = out
+            while len(_UNIONS) > 4096:
+                _UNIONS.popitem(last=False)
+    return out
