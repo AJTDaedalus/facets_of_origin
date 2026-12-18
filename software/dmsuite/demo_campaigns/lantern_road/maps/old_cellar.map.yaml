@@ -1,0 +1,38 @@
+# The Phase 3 demo dungeon (docs/TASKS_dm_suite.md T3.18): an invented, generic map, not canon anywhere.
+#   "A cellar 50×35 ft: two dark rooms side by side, joined by one door in the stone wall between them;
+#    stairs up in the west room, a few crates and barrels in the east one."
+map:
+  title: The Old Cellar
+  width_ft: 50
+  height_ft: 35
+  feet_per_square: 5
+  px_per_square: 70
+  supersample: 2
+  seed: 18
+  include: [styles/inked_parchment.yaml]
+
+measure:
+  west_room: {w: 20, h: 25}
+  east_room: {w: 20, h: 25}
+
+steps:
+  - {op: base}
+  - {op: rect, out: west_room, x: 5, y: 5, w: 20, h: 25}
+  - {op: rect, out: east_room, x: 25, y: 5, w: 20, h: 25}
+  - {op: union, out: cellar, of: [west_room, east_room]}
+  - {op: rasterize, out: cellar_pre, src: cellar}
+  - {op: beyond, floor: cellar_pre, depth: 5}
+  - {op: floor_fill, src: cellar, name: floor, material: flagstone, shadow: 0.5, width: 3}
+  - {op: shadow, mask: floor, mode: inner, width: 2.5, offset: [-0.6, -0.8], strength: 0.35}
+  - {op: stairs, x: 6, y: 6.5, w: 5, h: 8, down: n, id: stairs}
+  - {op: wall, src: cellar, name: w, thickness: 2, material: wall_stone, weight: bold, outer_weight: heavy}
+  - {op: path, out: mid, points: [[25, 5], [25, 30]], line: true}
+  - {op: partition, src: mid, name: mid_wall, thickness: 1.5, material: wall_stone}
+  - {op: door, wall: mid_wall, at: [25, 17.5], width: 5}
+  - {op: scatter, kind: crate, region: [[37, 6], [44, 6], [44, 12], [37, 12]], density: 1.2, spacing: 2.7, size: 2.5, rotate_jitter: 30, id: crates}
+  - {op: prop, kind: barrel, at: [42.5, 27.5], id: barrel1}
+  - {op: prop, kind: barrel, at: [40, 28], id: barrel2}
+  - {op: scatter, kind: pebbles, mask: floor, density: 0.3, spacing: 3, size: 1.2, shadow: 0.1, id: grit}
+  - {op: finish}
+  - {op: compass, at: ne, size: 5}
+  - {op: title, text: The Old Cellar, position: bottom, size: 2.2}

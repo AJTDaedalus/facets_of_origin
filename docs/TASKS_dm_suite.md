@@ -131,3 +131,4 @@ depend on vision except T3.12's walls, so they can start once T3.2 is in.
 - T3.10–T3.13 (attacks, damage, templates, group saves) merged as #56, after review C1–C17.
 - T3.14–T3.16 (condition timers, death saves, concentration) merged as #57, after review D1–D12.
 - T3.17 (performance check): `python -m dmsuite perf`; a move or a door settles in a median of 265 to 360 ms and a p95 of 380 to 490 ms, down from about 1000 to 1300 (p95). The 250 ms target isn't met yet. Results in the log.
+- T3.18 (Phase 3 exit): the demo campaign's Old Cellar, played in the browser flow. Phase 3 is complete; Phase 4 (running sessions) needs its task list.

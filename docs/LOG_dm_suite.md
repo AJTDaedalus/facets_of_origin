@@ -283,3 +283,37 @@ nothing) turned out to be older than this change for the uncached path too. Now 
 inside the map, and the cached path no longer adds the edges twice. The per-light cache came out (P2,
 P5), the noded cache takes a lock and keeps busy entries (P3), and each has a test. Peak memory over a
 five-round run is 224 MB. P4 and P6 are left, with reasons in the review file.
+
+## 2026-12-17: Phase 3 exit (T3.18)
+
+The demo campaign has a dungeon now, `lantern_road/maps/old_cellar.map.yaml`. It's a 50×35 ft cellar of
+two dark rooms joined by one door, invented for the demo and marked as not canon. The browser flow's
+fixture renders it as a draft, the same way it renders the ruined cottages.
+
+`test_phase3_exit_the_old_cellar` plays it with a DM and two players. Aria is a human with a torch and
+Bram a dwarf, whose darkvision comes from his race.
+- In the dark Aria sees only herself, and Bram sees her too. Once Aria lights her torch she sees Bram and
+  the door, and neither of them sees a goblin behind the closed door.
+- Bram walks to the door and opens it. Through the doorway he sees both goblins, while Aria, from her
+  corner, sees only the one in line with the door.
+- He steps through. The west room stays in his explored area, drawn dim, though he no longer sees it.
+- He attacks a goblin as a targeted card. Aria's 10 ft sphere catches both goblins and Bram, and the
+  DM's DEX save rolls for the goblins on the server while Bram rolls his own. Aria then concentrates on
+  Bless and rolls the check when the DM hurts her.
+
+Two of my first failures were in the test. A GET ran before Bram's move had landed, and I'd assumed
+70 px a square when the draft renders at 35. The flow passed four runs in a row after that.
+`test_demo_campaign.py` adds a check that the dungeon renders with one closed door and is marked
+invented. `click_square` takes the map's size now, and `make_fighter` a race.
+
+Review (`docs/REVIEW_dmsuite_p3_exit.md`, E1–E11) found the flow proved less than it said in four places:
+- the dim explored area was only checked through the API
+- the group save's damage was never read back
+- the check that Aria sees only what she can ran one way
+- nothing showed Bram saw no goblin at the shut door
+
+All four are fixed. The flow now compares screen brightness where Bram sees, remembers and never saw,
+reads the HP drop after the save, and checks Aria's page and `/table` for the unseen goblin. No leak
+turned up. It passed four runs in a row after the changes.
+
+Phase 3 is complete. Next is Phase 4, running sessions, which needs its task list first.

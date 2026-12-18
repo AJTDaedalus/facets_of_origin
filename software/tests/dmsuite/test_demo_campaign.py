@@ -31,3 +31,24 @@ def test_demo_map_recipe_renders_its_plan():
     from mapgen.engine import Engine
     from mapgen.recipe import load_recipe
     Engine(load_recipe(DEMO / "maps" / "ruined_cottages.map.yaml"), draft=True).plan()
+
+
+def test_demo_dungeon_renders_two_rooms_and_one_closed_door(tmp_path):
+    """T3.18: the Phase 3 demo dungeon, a draft render as the browser flow makes it."""
+    import json
+    from mapgen.export import render_recipe
+    from dmsuite.table import walls as W
+    render_recipe(DEMO / "maps" / "old_cellar.map.yaml", tmp_path, draft=True)
+    raw = json.loads((tmp_path / "old_cellar.dd2vtt").read_text())
+    assert raw["resolution"]["map_size"] == {"x": 10.0, "y": 7.0}
+    segs = W.normalize(raw)["segments"]
+    doors = [s for s in segs if s["kind"] == "door"]
+    assert len(doors) == 1 and doors[0]["closed"] and len(segs) > len(doors)
+    # in the middle wall, a square wide, between the rooms (the browser flow's sight lines rest on it)
+    (ax, ay), (bx, by) = doors[0]["a"], doors[0]["b"]
+    assert ax == bx == 5 and sorted([ay, by]) == [3, 4]
+
+
+def test_demo_dungeon_is_marked_invented():
+    head = (DEMO / "maps" / "old_cellar.map.yaml").read_text().split("map:")[0]
+    assert "invented" in head and "not canon" in head
