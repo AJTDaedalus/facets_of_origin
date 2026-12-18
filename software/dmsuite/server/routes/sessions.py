@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -18,8 +18,9 @@ from dmsuite.codex.calendar import Calendar, today_of
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.server.routes.campaigns import ANY, require_role
-from dmsuite.storage.models import Campaign, GameSession, KeyValue, Scene, User
-from dmsuite.table.events import GM_ROLES, append, as_dict
+from dmsuite.storage.models import Campaign, Character, GameSession, KeyValue, Membership, Scene, User
+from dmsuite.table import timeline as TL
+from dmsuite.table.events import GM_ROLES, Viewer, append, as_dict, session_events
 
 MAX_NUMBER = 9999
 
@@ -31,6 +32,14 @@ class NewSession(BaseModel):
 
 class PlanText(BaseModel):
     text: str = Field(max_length=200_000)
+
+
+class Notes(BaseModel):
+    text: str = Field(max_length=20_000)
+
+
+class Publish(BaseModel):
+    published: bool
 
 
 class Tick(BaseModel):
@@ -154,14 +163,14 @@ def build(app) -> APIRouter:
     # --- plans (T4.2, P4-D2) ---------------------------------------------------------------------------------
     plan_lock = threading.Lock()
 
-    def plan_file(cid: int, n: int) -> Path:
-        """sessions/<n>.md in the campaign folder; refused if the sessions folder leads out of it."""
+    def plan_file(cid: int, n: int, suffix: str = ".md") -> Path:
+        """sessions/<n>.md (or <n>.recap.md) in the campaign folder; refused if the sessions folder leads out."""
         with db.session() as s:
             c = s.get(Campaign, cid)
         if c is None:
             raise HTTPException(404, "no such campaign")
         root = Path(c.folder).resolve()
-        p = (root / "sessions" / f"{n}.md")
+        p = (root / "sessions" / f"{n}{suffix}")
         if not is_inside(p.resolve(), root):
             raise HTTPException(409, "the sessions folder leads outside the campaign folder")
         return p
@@ -256,7 +265,11 @@ def build(app) -> APIRouter:
         _, _, problems = parse_plan(body.text)
         if problems:
             raise HTTPException(422, "; ".join(problems))
-        p = plan_file(cid, n)
+        write_text(plan_file(cid, n), body.text, "plan")
+        return {"ok": True}
+
+    def write_text(p: Path, text: str, what: str) -> None:
+        """Atomically replace a file in the campaign's sessions folder (plans, recaps)."""
         if is_inside(p.resolve(), REPO_ROOT):
             raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
         with plan_lock:
@@ -267,17 +280,16 @@ def build(app) -> APIRouter:
                     mode = p.stat().st_mode & 0o777
                 except FileNotFoundError:
                     mode = 0o644                     # (reading the umask would race other threads)
-                fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{n}.", suffix=".tmp")
+                fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.stem}.", suffix=".tmp")
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                    f.write(body.text)
+                    f.write(text)
                 os.chmod(tmp, mode)
                 os.replace(tmp, p)
             except OSError as e:                         # a moved campaign folder, a full disk (review S3)
-                raise HTTPException(409, f"the plan can't be written: {e.strerror or e}") from None
+                raise HTTPException(409, f"the {what} can't be written: {e.strerror or e}") from None
             finally:
                 if tmp and os.path.exists(tmp):
                     os.unlink(tmp)
-        return {"ok": True}
 
     @r.post("/{n}/plan/ticks")
     async def put_tick(cid: int, n: int, body: Tick, user: User = Depends(current_user)):
@@ -348,9 +360,10 @@ def build(app) -> APIRouter:
             if g.status != "planned":
                 raise HTTPException(409, "only a session that hasn't started can be deleted")
             s.delete(g)
-            kv = s.get(KeyValue, ticks_key(cid, n))      # a new session given this number starts clean (review S1)
-            if kv is not None:
-                s.delete(kv)
+            for key in (ticks_key(cid, n), recap_key(cid, n)):   # a new session with this number starts clean (S1)
+                kv = s.get(KeyValue, key)
+                if kv is not None:
+                    s.delete(kv)
             return {"deleted": n}
         return await write(save)
 
@@ -388,5 +401,140 @@ def build(app) -> APIRouter:
         out, ev = await write(save)
         await app.state.hub.broadcast(cid, ev)
         return out
+
+    # --- the session record (T4.11, T4.12; P4-D8, P4-D9) --------------------------------------------------------
+    def names_of(s, cid: int) -> dict[int, str]:
+        return dict(s.execute(select(User.id, User.username).join(Membership, Membership.user_id == User.id)
+                              .where(Membership.campaign_id == cid)).all())
+
+    def seen_events(cid: int, n: int, user: User, role: str) -> tuple[GameSession, list[dict], dict]:
+        with db.session() as s:
+            g = find(s, cid, n)
+            evs = session_events(s, cid, n, Viewer(user.id, role)) if (role in GM_ROLES or g.status != "planned") else []
+            return g, evs, names_of(s, cid)
+
+    @r.get("/{n}/timeline")
+    def timeline(cid: int, n: int, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ANY)
+        g, evs, names = seen_events(cid, n, user, m.role)
+        return {**as_json(g, m.role in GM_ROLES), "lines": TL.build(evs, names)}
+
+    def recap_key(cid: int, n: int) -> str:
+        return f"recap-published:{cid}:{n}"
+
+    def recap_text(cid: int, n: int) -> str | None:
+        try:
+            return plan_file(cid, n, ".recap.md").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError) as e:
+            raise HTTPException(409, f"the recap can't be read: {e}") from None
+
+    def published(cid: int, n: int) -> bool:
+        with db.session() as s:
+            kv = s.get(KeyValue, recap_key(cid, n))
+        return bool(kv and kv.value == "1")
+
+    @r.get("/{n}/recap")
+    def get_recap(cid: int, n: int, user: User = Depends(current_user)):
+        m = require_role(app, user, cid, ANY)
+        session_or_404(cid, n)
+        text, pub = recap_text(cid, n), published(cid, n)
+        if m.role not in GM_ROLES and (text is None or not pub):
+            raise HTTPException(404, "the GM hasn't published a recap for this session")
+        if text is None:
+            raise HTTPException(404, "this session has no recap yet")
+        return {"text": text, "published": pub}
+
+    @r.put("/{n}/recap")
+    def put_recap(cid: int, n: int, body: PlanText, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM_ROLES)
+        session_or_404(cid, n)
+        write_text(plan_file(cid, n, ".recap.md"), body.text, "recap")
+        return {"ok": True}
+
+    @r.post("/{n}/recap/publish")
+    async def publish(cid: int, n: int, body: Publish, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM_ROLES)
+        g = session_or_404(cid, n)
+        if body.published and not (recap_text(cid, n) or "").strip():
+            raise HTTPException(409, "write the recap before publishing it")
+
+        def save(s):
+            key = recap_key(cid, n)
+            kv = s.get(KeyValue, key)
+            if kv is None:
+                s.add(KeyValue(key=key, value="1" if body.published else ""))
+            else:
+                kv.value = "1" if body.published else ""
+            kind = "recap.published" if body.published else "recap.unpublished"
+            return as_dict(append(s, cid, user.id, kind, {"number": n, "title": g.title},
+                                  "all" if body.published else "gm"))
+        ev = await db.write(save)
+        await app.state.hub.broadcast(cid, ev)
+        return {"published": body.published}
+
+    def notes_key(cid: int, n: int, uid: int) -> str:
+        return f"journal:{cid}:{n}:{uid}"
+
+    @r.get("/{n}/journal")
+    def journal(cid: int, n: int, user_id: int | None = Query(None, alias="user"), user: User = Depends(current_user)):
+        """This user's own journal. No one else's, the GM's included (P4-D9)."""
+        m = require_role(app, user, cid, ANY)
+        if user_id is not None and user_id != user.id:
+            raise HTTPException(403, "a journal is private to its player")
+        g, evs, _ = seen_events(cid, n, user, m.role)
+        with db.session() as s:
+            mine = set(s.scalars(select(Character.id).where(Character.campaign_id == cid,
+                                                            Character.owner_id == user.id)))
+            kv = s.get(KeyValue, notes_key(cid, n, user.id))
+        try:
+            snap = app.state.codex_book(cid).snap
+        except HTTPException:
+            snap = None
+        revealed, quests, loot, xp, levels, minutes, seen = [], [], [], [], [], 0, set()
+        for e in evs:
+            p, t = e["payload"], e["type"]
+            try:
+                if t in ("codex.revealed", "handout.shown"):
+                    key = (t, p["path"], p.get("secret", False))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    entry = snap.entries.get(p["path"]) if snap else None
+                    row = {"path": p["path"], "title": p["title"], "secret": bool(p.get("secret")),
+                           "handout": t == "handout.shown"}
+                    (quests if entry is not None and entry.kind == "quest" and t == "codex.revealed" else revealed).append(row)
+                elif t == "loot.awarded":
+                    loot += [{k: sh[k] for k in ("name", "coins", "items")} for sh in p["shares"] if sh["id"] in mine]
+                elif t == "xp.awarded":
+                    xp += [{k: c[k] for k in ("name", "gained", "ready")} for c in p["chars"] if c["id"] in mine]
+                elif t == "level.granted":
+                    levels += [c["name"] for c in p["chars"] if c["id"] in mine]
+                elif t == "time.advanced":
+                    minutes += int(p["minutes"])
+            except (KeyError, TypeError, ValueError):
+                continue                                  # an odd payload stays out of the journal
+        recap = recap_text(cid, n) if published(cid, n) else None
+        return {**as_json(g, m.role in GM_ROLES), "revealed": revealed, "quests": quests, "loot": loot, "xp": xp,
+                "levels": levels, "minutes": minutes, "time": TL.duration(minutes) if minutes else None,
+                "recap": recap, "notes": kv.value if kv else ""}
+
+    @r.put("/{n}/journal/notes")
+    async def put_notes(cid: int, n: int, body: Notes, user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+
+        def save(s):
+            g = find(s, cid, n)
+            if g.status == "planned":
+                raise HTTPException(409, "notes open when the session starts")
+            key = notes_key(cid, n, user.id)
+            kv = s.get(KeyValue, key)
+            if kv is None:
+                s.add(KeyValue(key=key, value=body.text))
+            else:
+                kv.value = body.text
+            return {"ok": True}
+        return await db.write(save)
 
     return r

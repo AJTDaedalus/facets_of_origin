@@ -2,8 +2,9 @@
   // Sessions and session plans (T4.1–T4.3). GMs see the plan page; players see the list of sessions.
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
+  import SessionRecord from "./SessionRecord.svelte";
 
-  let { campaign, isGm, changes = 0 }: { campaign: number; isGm: boolean; changes?: number } = $props();
+  let { campaign, isGm, changes = 0, record = 0 }: { campaign: number; isGm: boolean; changes?: number; record?: number } = $props();
   type Row = { number: number; title: string; status: string; plan?: boolean; date_start?: string | null };
   let rows = $state<Row[]>([]);
   let current = $state<number | null>(null);
@@ -14,6 +15,11 @@
   let newTitle = $state("");
   let error = $state("");
   let busy = $state("");
+  // what the session page shows: GMs default to the plan, players to their journal (T4.13)
+  // (the role arrives with the socket, so the default is derived rather than fixed at load)
+  let chosenView = $state<"plan" | "timeline" | "recap" | "journal" | null>(null);
+  const view = $derived(chosenView && (isGm || chosenView === "journal" || chosenView === "timeline")
+                        ? chosenView : isGm ? "plan" : "journal");
 
   const TEMPLATE = `---
 scenes: []
@@ -159,7 +165,16 @@ Notes for the night.
         {#if isGm && row.status === "running"}<button onclick={() => act("end")} data-testid="session-end">End session</button>{/if}
         {#if isGm && plan && !editing}<button class="ghost" onclick={() => { draft = plan.text; editing = true; }} data-testid="plan-edit">Edit plan</button>{/if}
       </div>
-      {#if !isGm}
+      <div class="row views">
+        {#each (isGm ? ["plan", "timeline", "recap", "journal"] : ["journal", "timeline"]) as v}
+          <button class="small" class:ghost={view !== v} onclick={() => (chosenView = v as any)} data-testid={`view-${v}`}>
+            {v[0].toUpperCase() + v.slice(1)}</button>
+        {/each}
+      </div>
+      {#if view !== "plan"}
+        {#if !isGm && row.status === "planned"}<p class="muted">Coming up.</p>
+        {:else}<SessionRecord {campaign} number={row.number} view={view} {isGm} changes={changes + record} />{/if}
+      {:else if !isGm}
         <p class="muted">{row.status === "running" ? "This session is under way." : row.status === "ended" ? "This session has ended." : "Coming up."}</p>
       {:else if editing}
         {#if missing}<p class="muted">This session has no plan yet. It's saved as <code>sessions/{row.number}.md</code> in the campaign folder.</p>{/if}
@@ -244,4 +259,5 @@ Notes for the night.
   .secret { background: rgba(160, 40, 40, 0.12); padding: 0.3rem 0.5rem; white-space: pre-wrap; }
   textarea { width: 100%; font-family: monospace; }
   .small-text { font-size: 0.85em; margin-left: 0.4rem; }
+  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
 </style>

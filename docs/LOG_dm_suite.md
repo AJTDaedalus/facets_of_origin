@@ -437,3 +437,34 @@ prompt for players beside the map, log lines for every new event, and the grante
 The demo campaign gains `advancement: milestone` and loot lines on its goblin encounter. New tests:
 `test_party_rules.py` (49, thresholds at all 20 levels), `test_party.py` (30) and the browser flow
 `test_phase4_rests_loot_and_levels`.
+
+## Phase 4: the session record and the exit (T4.11–T4.14), 2026-12-18
+
+**T4.11.** `table/timeline.py` turns a session's events into lines: chat (marking whispers to the GM),
+rolls and attack cards, table rolls, reveals and handouts, time, weather, rests, loot, XP, levels,
+turns, scene changes, notes and the session's start and end. A run of changes to one token collapses
+into one line with its last position and HP. Events that only drive the map have no line, and an odd
+payload is left out rather than failing the page. `GET /sessions/{n}/timeline` reads the session's
+events through the live feed's audience filter (`events.session_events`), so a player's timeline has
+only what they received (P4-D8). Players get nothing for a planned session.
+
+**T4.12.** The recap is `sessions/<n>.recap.md` beside the plan, written through the plan's atomic
+writer (now shared as `write_text`) and refused for in-repo campaigns. Publishing is a KV flag and a
+`recap.published` event. Players get 404 until it's published, and unpublishing hides it again.
+`GET /sessions/{n}/journal` gives the caller's own journal: entries and handouts revealed (quests,
+found by the book entry's `kind: quest`, listed apart), loot and XP for PCs they own, levels granted,
+the time that passed, the published recap and their notes. `?user=` for anyone else is 403, a GM
+included (P4-D9). Notes open once the session starts. Past reveals stay in the record (P4-D12).
+
+**T4.13.** The session page gains view tabs: Plan, Timeline, Recap and Journal for GMs, and Journal and
+Timeline for players. The default view follows the role once the socket reports it. The record
+refreshes on the events that change it, through a counter separate from the plan's, so chat doesn't
+reload the plan.
+
+**T4.14.** `test_phase4_exit_a_whole_session` plays a session from the plan to the published recap:
+scene, hidden encounter, a short fight, a secret name roll and a roll shown to the table, a whisper,
+a reveal, loot, a milestone level (the demo levels by milestones; XP awards are covered in
+`test_party.py`), a short rest with a hit die, an hour and the weather. Each player's journal and
+timeline then hold their loot, level, the reveal, two hours passed and the recap. Neither holds the
+secret roll, and only Bram's holds Bram's whisper. Notes saved by one player don't show for the other
+or for the DM.

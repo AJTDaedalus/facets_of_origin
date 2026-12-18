@@ -1145,3 +1145,130 @@ def test_phase4_rests_loot_and_levels(server):
         p2.get_by_test_id("tab-table").click()
         expect(p2.get_by_test_id("log-rest").last).to_contain_text("long rest: Aria, Bram")
         browser.close()
+
+
+def test_phase4_exit_a_whole_session(server):
+    """T4.14: a session from plan to recap. Each player's journal and timeline hold the loot, the level, the
+    reveal and the recap, and nothing whispered by the other player or rolled in secret."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_fighter(p2, "Bram")
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+
+        # the plan: activate its scene, add its encounter hidden, start the session
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("Smoke over the Cottages")
+        dm.get_by_test_id("session-create").click()
+        expect(dm.get_by_test_id("plan-encounter")).to_contain_text("100 XP")
+        dm.get_by_test_id("plan-activate").click()
+        dm.get_by_test_id("plan-add-encounter").click()
+        expect(dm.get_by_test_id("plan-add-encounter")).to_be_enabled()
+        dm.get_by_test_id("session-start").click()
+        expect(dm.get_by_test_id("session-end")).to_be_visible()
+
+        # a short fight: everyone in initiative, a goblin's blow lands on Aria, then the fight ends
+        dm.get_by_test_id("tab-table").click()
+        for name in ("Aria", "Bram"):
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(4)
+        dm.get_by_test_id("init-roll-monsters").click()
+        for name, pg in (("Aria", p1), ("Bram", p2)):
+            pg.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-roll").click()
+        dm.get_by_test_id("init-start").click()
+        expect(dm.get_by_test_id("init-round")).to_have_text("round 1")
+        token(dm, "Aria").click()
+        dm.get_by_test_id("tp-amount").fill("5")
+        dm.get_by_test_id("tp-damage").click()
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text("HP 7 ")
+        dm.get_by_test_id("init-end").click()
+        expect(dm.get_by_test_id("init-start")).to_have_count(0)
+
+        # a secret name roll, then a roll shown to the table; Bram whispers to the DM
+        dm.get_by_test_id("screen-names").click()
+        dm.get_by_test_id("name-roll").filter(has_text="Villager names").click()
+        expect(dm.get_by_test_id("table-result")).to_contain_text("Villager names")
+        dm.get_by_test_id("screen-tables").click()
+        dm.get_by_test_id("tables-search").fill("road weather")
+        dm.get_by_test_id("table-show").check()
+        dm.get_by_test_id("table-row").filter(has_text="Road weather").get_by_test_id("table-roll").click()
+        expect(p1.get_by_test_id("log-table")).to_contain_text("Road weather")
+        p2.get_by_test_id("chat-input").fill("Bram slips the coin into his boot")
+        p2.locator("form").filter(has=p2.get_by_test_id("chat-input")).get_by_role("checkbox").check()
+        p2.get_by_test_id("chat-send").click()
+        expect(dm.get_by_test_id("log-line").last).to_contain_text("slips the coin")
+
+        # a reveal, loot, a milestone level and a short rest where Aria's player spends a hit die
+        assert call(dm, "POST", f"/api/campaigns/{cid}/codex/crossroads_inn/reveal", {})[0] == 200
+        dm.get_by_test_id("tab-party").click()
+        dm.get_by_test_id("party-all").click()
+        dm.get_by_test_id("loot-lines").fill("20 gp")
+        dm.get_by_test_id("loot-add").click()
+        expect(dm.get_by_test_id("loot-gp")).to_have_value("20")
+        dm.get_by_test_id("loot-award").click()
+        expect(dm.get_by_test_id("party-notice")).to_have_text("Loot awarded.")
+        dm.get_by_test_id("milestone-grant").click()
+        expect(dm.get_by_test_id("party-notice")).to_contain_text("Level granted")
+        dm.get_by_test_id("rest-short").click()
+        expect(p1.get_by_test_id("rest-hp")).to_have_text("7/12 HP")
+        p1.get_by_test_id("rest-spend").first.click()
+        expect(p1.get_by_test_id("rest-last")).to_contain_text("CON")
+        dm.get_by_test_id("rest-finish").click()
+
+        # an hour passes and the weather turns
+        dm.get_by_test_id("tab-table").click()
+        dm.get_by_test_id("screen-today").click()
+        dm.get_by_test_id("time-1h").click()
+        dm.get_by_test_id("weather-input").fill("Light rain")
+        dm.get_by_test_id("weather-set").click()
+        expect(p1.get_by_test_id("weather")).to_have_text("Light rain")
+
+        # the recap, published, and the session ends
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-row").first.click()
+        dm.get_by_test_id("view-recap").click()
+        dm.get_by_test_id("recap-text").fill("The goblins fled east with the wagon's tracks.")
+        dm.get_by_test_id("recap-publish").click()
+        expect(dm.get_by_test_id("recap-published")).to_be_visible()
+        dm.get_by_test_id("view-plan").click()
+        dm.get_by_test_id("session-end").click()
+        expect(dm.get_by_test_id("session-status").first).to_have_text("ended")
+        dm.get_by_test_id("view-timeline").click()
+        expect(dm.get_by_test_id("timeline-line").filter(has_text="Villager names")).to_have_count(1)
+        expect(dm.get_by_test_id("timeline-line").filter(has_text="slips the coin")).to_have_count(1)
+
+        # each player's journal and timeline
+        for pg, me, other in ((p1, "Aria", "Bram"), (p2, "Bram", "Aria")):
+            pg.get_by_test_id("tab-sessions").click()
+            pg.get_by_test_id("session-row").first.click()
+            expect(pg.get_by_test_id("journal-recap")).to_contain_text("The goblins fled east")
+            expect(pg.get_by_test_id("journal-loot")).to_have_text(f"{me}: 10 gp")
+            expect(pg.get_by_test_id("journal-level")).to_have_text(f"{me}: a new level")
+            expect(pg.get_by_test_id("journal-revealed")).to_contain_text("The Crossroads Inn")
+            expect(pg.get_by_test_id("journal-time")).to_have_text("Time passed: 2 hours")
+            pg.get_by_test_id("view-timeline").click()
+            lines = pg.get_by_test_id("timeline-line")
+            expect(lines.first).to_contain_text("Session 1")
+            expect(lines.filter(has_text="Road weather")).to_have_count(1)
+            expect(lines.filter(has_text="Villager names")).to_have_count(0)        # rolled in secret
+            expect(lines.filter(has_text="in secret")).to_have_count(0)
+            whispered = lines.filter(has_text="slips the coin")
+            expect(whispered).to_have_count(1 if me == "Bram" else 0)
+            pg.get_by_test_id("view-journal").click()
+
+        # notes stay with their writer
+        p1.get_by_test_id("journal-notes").fill("Mira knew more than she said.")
+        p1.get_by_test_id("journal-notes-save").click()
+        expect(p1.get_by_test_id("record-saved")).to_have_text("Notes saved.")
+        p2.reload()
+        p2.get_by_test_id("tab-sessions").click()
+        p2.get_by_test_id("session-row").first.click()
+        expect(p2.get_by_test_id("journal-notes")).to_have_value("")
+        dm.get_by_test_id("view-journal").click()
+        expect(dm.get_by_test_id("journal-notes")).to_have_value("")
+        browser.close()

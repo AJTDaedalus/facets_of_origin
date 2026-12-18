@@ -1693,3 +1693,8 @@ and `docs/DESIGN_dm_suite.md`.
   isn't useful, and the window keeps hit dice from being spent outside a rest. Encounter files gain a
   `loot:` list of lines (coins like `12 sp and 30 cp`, or items with an optional count), which the loot
   builder reads alongside typed lines and roll-table results.
+- **P4-D12. The record keeps what was shown when it was shown (T4.11–T4.12).** An entry the DM reveals
+  and later hides stays in that session's timeline and journal, the way a player remembers what they
+  saw. The live codex still hides it. A planned session has no timeline or journal for players, since
+  its events can't exist yet and its title stays private until it starts. The GM's journal works like a
+  player's, covering their own notes and any PCs they own, and no one reads another member's notes.
