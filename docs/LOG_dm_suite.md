@@ -317,3 +317,12 @@ reads the HP drop after the save, and checks Aria's page and `/table` for the un
 turned up. It passed four runs in a row after the changes.
 
 Phase 3 is complete. Next is Phase 4, running sessions, which needs its task list first.
+
+## 2026-12-18: Phase 4 planned
+
+Phase 4 (running sessions) is broken into T4.1–T4.14, four PRs, in `docs/TASKS_dm_suite.md`, with
+decisions P4-D1 to P4-D9. Before writing them I checked what earlier phases left to reuse: the calendar
+counts days and has an advance route, encounters are saved as files in the pack folder, `rules5e` has a
+long rest, sheet resources say whether they reset on a short or long rest, and the bundled SRD
+rule sections hold the rules text a quick reference needs. SRD 5.1 has no treasure, weather or name
+tables, so those come from the campaign (P4-D3). Events have no session yet, which T4.1 adds first.
