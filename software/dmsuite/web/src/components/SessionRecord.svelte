@@ -47,8 +47,16 @@
       }
     } catch (err) { if (mine === seq) error = (err as Error).message; }
   }
-  // a new session or view starts clean (review Q4); notes being typed live on in `drafts`
-  $effect(() => { number; view; journal = null; lines = []; recap = ""; published = false; notes = ""; dirty = false; recapTouched = false; });
+  // a new session or view starts clean (review Q4); notes being typed live on in `drafts`. The parent passes
+  // `number` from a row that is a new object after every list reload, which re-runs this effect with the
+  // same values, so it compares with the last session and view first (it cleared a just-published recap).
+  let shown = "";
+  $effect(() => {
+    const key = `${number}:${view}`;
+    if (key === shown) return;
+    shown = key;
+    journal = null; lines = []; recap = ""; published = false; notes = ""; dirty = false; recapTouched = false;
+  });
   $effect(() => { changes; base; view; load(); });
 
   async function run(fn: () => Promise<void>) {

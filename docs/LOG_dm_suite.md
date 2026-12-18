@@ -576,3 +576,25 @@ images, SVG, tables and code blocks stay inside the screen. The sessions page st
 rolling from the sheet, chatting, the rules, the codex and the journal, and checks at each stop that the
 page is no wider than the screen and every visible button is at least 40 px tall. When the width check
 fails, it names the elements that overflow. The map stays desktop-first (P5-D6).
+
+## Two flaky steps in the Phase 4 exit flow, 2026-12-18
+
+The print branch's gate failed `test_phase4_exit_a_whole_session`, and so did feat/lean-facets itself:
+3 runs in 8 of that flow alone. Two separate races, each found by tracing requests and the component's
+state in a failing run:
+
+- **A published recap showed as unpublished.** Sessions passes `number={row.number}` to the record, and
+  `row` is a new object after every list reload. That re-ran the record's reset effect with the same
+  session and view, which cleared `published` (and the text). When the list's reload landed after the
+  recap's, the mark stayed cleared. The reset now runs only when the session or view really changes.
+  `test_a_published_recap_survives_a_session_list_reload` holds the list's answer so it lands last. It
+  failed 3 of 3 without the fix.
+- **An encounter added straight after Activate was dropped.** "Add to table" read the table before the
+  activation had landed, found no active scene and stopped with "activate a scene first". It now waits
+  for a pending activation. `test_an_encounter_added_straight_after_activate_lands` holds the activation
+  and fails without the fix.
+
+After both fixes the Phase 3 vision and Phase 4 exit flows passed 8 runs in a row. During one slow gate
+run (the browser stage took 600 s against the usual 230 s, with normal machine load), the Phase 3 vision
+flow also failed once, waiting for a third turn line. That didn't recur in 11 later runs, and I haven't
+found its cause.
