@@ -59,3 +59,9 @@ domain, `cloudflared tunnel --url http://127.0.0.1:8100` prints a temporary `try
 ```bash
 cd software && python -m dmsuite check      # frontend checks and build, pytest, and the browser flow
 ```
+
+## Ambient audio
+
+Put tracks under the campaign folder's `audio/` (MP3, Ogg, Opus, WAV, M4A, AAC or FLAC, up to 50 MB each).
+Players never see a track's file name, but the file itself reaches their browser, so if a track's title
+tag gives something away, clear the tag before the session.

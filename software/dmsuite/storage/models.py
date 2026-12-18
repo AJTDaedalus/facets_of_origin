@@ -152,6 +152,7 @@ class Scene(Base):
     walls: Mapped[dict] = mapped_column(JSON, default=dict)
     drawings: Mapped[list] = mapped_column(JSON, default=list)
     templates: Mapped[list] = mapped_column(JSON, default=list)          # area templates (T3.12)
+    playlist: Mapped[list] = mapped_column(JSON, default=list)           # audio tracks (T5.5)
     fog: Mapped[dict] = mapped_column(JSON, default=dict)
     light: Mapped[str] = mapped_column(String(8), default="bright")       # ambient: bright, dim or dark
     vision: Mapped[str] = mapped_column(String(8), default="manual")      # manual fog, or dynamic vision
