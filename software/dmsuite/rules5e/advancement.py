@@ -63,9 +63,9 @@ def add_coins(purse: dict[str, int], more: dict[str, int]) -> dict[str, int]:
     return out
 
 
-_COIN = re.compile(r"(\d[\d,]*)\s*(cp|sp|ep|gp|pp)\b", re.I)
+_COIN = re.compile(r"(\d[\d,]{0,15})\s*(cp|sp|ep|gp|pp)\b", re.I)       # 16 characters at most (review P3)
 _JOIN = re.compile(r"\s*(?:,|and|&|\+)?\s*", re.I)
-_QTY = re.compile(r"(\d[\d,]*)\s*(?:[x×]\s+)?(.+)", re.I)
+_QTY = re.compile(r"(\d[\d,]{0,7})\s*(?:[x×]\s+)?(\D.*)", re.I)
 
 
 def parse_loot_line(text: str) -> dict | None:
@@ -99,6 +99,9 @@ def add_items(inventory: list[dict], items: list[dict]) -> list[dict]:
         have = next((x for x in out if x["name"].strip().lower() == name.lower()), None)
         if have is not None:
             have["qty"] = min(MAX_QTY, have["qty"] + qty)
+            note = str(it.get("notes", "")).strip()
+            if note and note not in have["notes"]:                     # keep both notes (review P11)
+                have["notes"] = "; ".join(x for x in (have["notes"], note) if x)[:500]
         else:
             out.append({"name": name, "qty": min(MAX_QTY, qty), "weight": float(it.get("weight", 0)) or 0,
                         "notes": str(it.get("notes", ""))[:500]})

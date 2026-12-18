@@ -181,3 +181,16 @@ def test_add_items_merges_by_name():
 
 def test_add_coins():
     assert A.add_coins({"gp": 5}, {"gp": 3, "sp": 2}) == {"gp": 8, "sp": 2}
+
+
+def test_p3_huge_numbers_in_loot_lines_do_not_crash():
+    assert A.parse_loot_line("9" * 5000 + " gp")["item"]["qty"] == 1
+    assert A.parse_loot_line("9" * 5000 + " arrows")["item"]["qty"] == 1
+    assert A.parse_loot_line("12345678901 gp") == {"coins": {"gp": 10**9}}
+
+
+def test_p11_merging_keeps_new_notes():
+    out = A.add_items([{"name": "Gem", "qty": 1, "weight": 0, "notes": "ruby"}], [{"name": "gem", "qty": 1, "notes": "opal"}])
+    assert out[0]["notes"] == "ruby; opal" and out[0]["qty"] == 2
+    out = A.add_items([{"name": "Gem", "qty": 1, "weight": 0, "notes": "ruby"}], [{"name": "gem", "qty": 1, "notes": "ruby"}])
+    assert out[0]["notes"] == "ruby"

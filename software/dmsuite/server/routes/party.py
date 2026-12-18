@@ -121,9 +121,11 @@ def build(app) -> APIRouter:
     def open_rest(s, cid: int) -> dict | None:
         kv = s.get(KeyValue, rest_key(cid))
         try:
-            return json.loads(kv.value) if kv and kv.value else None
+            v = json.loads(kv.value) if kv and kv.value else None
         except ValueError:
             return None
+        ok = isinstance(v, dict) and isinstance(v.get("chars"), list) and all(type(i) is int for i in v["chars"])
+        return v if ok else None                                       # review P10
 
     def set_rest(s, cid: int, value: dict | None) -> None:
         kv = s.get(KeyValue, rest_key(cid))
@@ -312,6 +314,8 @@ def build(app) -> APIRouter:
             raise HTTPException(422, "the parcel is empty")
         look = lookup(cid)
         each, rest = A.split_coins(coins, len(set(body.split))) if coins else ({}, {})
+        if not each and not body.items:                                 # review P4
+            raise HTTPException(422, f"the coins don't divide among {len(set(body.split))}; place them by hand")
 
         def save(s):
             ids = list(dict.fromkeys([*body.split, *(i.to for i in body.items)]))
@@ -371,8 +375,10 @@ def build(app) -> APIRouter:
                 level = derive(after, look)["level"]
                 out.append({"id": ch.id, "name": ch.name, "gained": each, "xp": after.xp,
                             "ready": A.level_ready(level, after.xp, "xp")})
+            # the table hears who gained what; totals stay on the sheets, which only owners and GMs read (review P2)
             ev = as_dict(append(s, cid, user.id, "xp.awarded", {
-                "total": total, "each": each, "remainder": rest, "encounter": source, "chars": out}, "all"))
+                "each": each, "encounter": source,
+                "chars": [{k: c[k] for k in ("id", "name", "gained", "ready")} for c in out]}, "all"))
             return evs + [ev], out
         evs, out = await db.write(save)
         await emit(cid, evs)

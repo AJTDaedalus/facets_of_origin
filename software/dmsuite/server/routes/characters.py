@@ -76,6 +76,8 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, "the owner must be a member of this campaign")
         look = lookup(cid)
         sheet = parse(raw, look)
+        if m.role not in GM and (sheet.xp or sheet.levels_granted):
+            raise HTTPException(403, "XP and granted levels come from the GM")       # review P1
         sheet = settle(sheet, derive(sheet, look), new=True)
 
         def add(s):
@@ -102,6 +104,8 @@ def build(app) -> APIRouter:
         old = Sheet.model_validate(ch.sheet)
         if role not in GM and [c.model_dump() for c in sheet.classes] != [c.model_dump() for c in old.classes]:
             raise HTTPException(403, "players change classes and levels through Level up; GMs can edit them directly")
+        if ch.version != body.version:                # stale first, so the player is told to reload (review P6)
+            raise HTTPException(409, "someone else changed this sheet; reload it and try again")
         if role not in GM and (sheet.xp, sheet.levels_granted) != (old.xp, old.levels_granted):
             raise HTTPException(403, "XP and granted levels come from the GM")       # T4.10
         sheet = settle(sheet, derive(sheet, look), new=False)

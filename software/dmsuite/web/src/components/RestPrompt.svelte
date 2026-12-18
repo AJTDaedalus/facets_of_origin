@@ -16,10 +16,14 @@
   $effect(() => { changes; campaign; load(); });
   $effect(() => { campaign; last = null; });
 
+  let busy = $state(false);
   async function spend(char: number, die: string) {
+    if (busy) return;
+    busy = true;
     error = "";
     try { last = { char, ...(await api("POST", `/api/campaigns/${campaign}/rest/hit-die`, { char, die })) }; await load(); }
     catch (err) { error = (err as Error).message; }
+    finally { busy = false; }
   }
   const mine = $derived((rest?.chars ?? []).filter((c: any) => c.mine && !c.broken));
 </script>
@@ -32,7 +36,7 @@
         <div class="row"><strong>{c.name}</strong><span class="muted" data-testid="rest-hp">{c.hp}/{c.max_hp} HP</span></div>
         <div class="row">
           {#each Object.entries(c.hit_dice_left) as [die, n]}
-            <button class="small" disabled={!n || c.hp >= c.max_hp} onclick={() => spend(c.id, die)} data-testid="rest-spend">
+            <button class="small" disabled={busy || !n || c.hp >= c.max_hp} onclick={() => spend(c.id, die)} data-testid="rest-spend">
               Spend a {die} ({n} left)</button>
           {/each}
         </div>

@@ -346,3 +346,50 @@ def test_xp_needs_an_amount_or_an_encounter(party, client, campaigns_root):
     t, cid, aria = party["tokens"], party["cid"], party["aria"]
     for body in ({"chars": [aria["id"]]}, {"chars": [aria["id"]], "amount": 5, "encounter": "x"}):
         assert client.post(f"{base(cid)}/xp", json=body, headers=auth(t["dm"])).status_code == 422
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_party.md) -----------------------------------------------------------------
+
+def test_p1_players_cannot_create_a_pc_with_xp_or_granted_levels(world, client):
+    t, cid = world["tokens"], world["cid"]
+    for k, v in (("xp", 50000), ("levels_granted", 2)):
+        r = client.post(f"{base(cid)}/characters", json={**FIGHTER, k: v}, headers=auth(t["player"]))
+        assert r.status_code == 403
+    assert create(client, t, cid, {**FIGHTER, "xp": 900}, role="dm")["sheet"]["xp"] == 900
+
+
+def test_p2_the_public_xp_event_has_no_totals(party, client, campaigns_root):
+    set_mode(campaigns_root, "xp")
+    t, cid, aria = party["tokens"], party["cid"], party["aria"]
+    client.post(f"{base(cid)}/xp", json={"chars": [aria["id"], party["bram"]["id"]], "amount": 101},
+                headers=auth(t["dm"]))
+    ev = [e for e in events(client, t, cid, "spectator") if e["type"] == "xp.awarded"][0]["payload"]
+    assert "remainder" not in ev and all("xp" not in c for c in ev["chars"])
+    assert ev["each"] == 50 and ev["chars"][0]["gained"] == 50
+
+
+def test_p4_an_award_that_gives_nobody_anything_is_refused(party, client):
+    t, cid, aria = party["tokens"], party["cid"], party["aria"]
+    r = client.post(f"{base(cid)}/loot/award", json={"coins": {"cp": 1}, "split": [aria["id"], party["bram"]["id"]]},
+                    headers=auth(t["dm"]))
+    assert r.status_code == 422 and "divide" in r.json()["detail"]
+    assert sheet(client, t, cid, aria)["version"] == aria["version"]
+
+
+def test_p6_a_stale_player_edit_gets_409_not_403(party, client):
+    t, cid, aria = party["tokens"], party["cid"], party["aria"]
+    client.post(f"{base(cid)}/milestone", json={"chars": [aria["id"]]}, headers=auth(t["dm"]))
+    r = client.put(f"{base(cid)}/characters/{aria['id']}", json={"version": aria["version"], "sheet": aria["sheet"]},
+                   headers=auth(t["player"]))
+    assert r.status_code == 409
+
+
+def test_p10_a_bad_rest_record_reads_as_no_rest(party, client, app):
+    from dmsuite.storage.models import KeyValue
+    t, cid = party["tokens"], party["cid"]
+    with app.state.db.session() as s:
+        s.add(KeyValue(key=f"rest:{cid}", value="[1, 2]"))
+        s.commit()
+    assert client.get(f"{base(cid)}/rest", headers=auth(t["player"])).json() == {"open": False, "chars": []}
+    assert client.post(f"{base(cid)}/rest/hit-die", json={"char": party["aria"]["id"], "die": "d10"},
+                       headers=auth(t["player"])).status_code == 409

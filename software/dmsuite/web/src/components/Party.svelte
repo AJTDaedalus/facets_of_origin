@@ -55,9 +55,12 @@
   $effect(() => { campaign; loadLists(); });
   $effect(() => { changes; campaign; load(); });
 
+  // one request at a time, so a double click can't call two rests (review P13)
+  let busy = $state(false);
   async function act(fn: () => Promise<void>) {
-    error = ""; notice = "";
-    try { await fn(); await load(); } catch (err) { error = (err as Error).message; }
+    if (busy) return;
+    busy = true; error = ""; notice = "";
+    try { await fn(); await load(); } catch (err) { error = (err as Error).message; } finally { busy = false; }
   }
   const callRest = (kind: "short" | "long") => act(async () => {
     const r = await api("POST", `/api/campaigns/${campaign}/rest`, { kind, chars: chosen });
@@ -106,7 +109,7 @@
   });
 </script>
 
-<div class="stack" data-testid="party">
+<div class="stack" data-testid="party" aria-busy={busy}>
   {#if problem}<p class="error">{problem}</p>{/if}
   <div class="panel stack">
     <div class="row"><h3>Party</h3>

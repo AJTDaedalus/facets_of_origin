@@ -96,7 +96,7 @@
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
                           if (e.type.startsWith("session.") || e.type === "plan.ticked") sessionChanges += 1;
-                          if (/^(rest|loot|xp|level|token)\./.test(e.type)) partyChanges += 1;
+                          if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
