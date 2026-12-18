@@ -133,6 +133,8 @@ def build(app) -> APIRouter:
         return "-".join(map(str, today_of(s, cid, calendar_of(s, cid))))
 
     def find(s, cid: int, n: int) -> GameSession:
+        if not 1 <= n <= MAX_NUMBER:                     # SQLite can't take a number past 2**63 (review Q15)
+            raise HTTPException(404, "no such session")
         g = s.scalar(select(GameSession).where(GameSession.campaign_id == cid, GameSession.number == n))
         if g is None:
             raise HTTPException(404, "no such session")
@@ -417,7 +419,7 @@ def build(app) -> APIRouter:
     def timeline(cid: int, n: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         g, evs, names = seen_events(cid, n, user, m.role)
-        return {**as_json(g, m.role in GM_ROLES), "lines": TL.build(evs, names)}
+        return {**as_json(g, m.role in GM_ROLES), "lines": TL.build(evs, names, user.id)}
 
     def recap_key(cid: int, n: int) -> str:
         return f"recap-published:{cid}:{n}"
@@ -438,9 +440,9 @@ def build(app) -> APIRouter:
     @r.get("/{n}/recap")
     def get_recap(cid: int, n: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
-        session_or_404(cid, n)
+        g = session_or_404(cid, n)
         text, pub = recap_text(cid, n), published(cid, n)
-        if m.role not in GM_ROLES and (text is None or not pub):
+        if m.role not in GM_ROLES and (text is None or not pub or g.status == "planned"):
             raise HTTPException(404, "the GM hasn't published a recap for this session")
         if text is None:
             raise HTTPException(404, "this session has no recap yet")
@@ -457,21 +459,25 @@ def build(app) -> APIRouter:
     async def publish(cid: int, n: int, body: Publish, user: User = Depends(current_user)):
         require_role(app, user, cid, GM_ROLES)
         g = session_or_404(cid, n)
+        if body.published and g.status == "planned":                       # its title is still private (Q1)
+            raise HTTPException(409, "publish the recap once the session has started")
         if body.published and not (recap_text(cid, n) or "").strip():
             raise HTTPException(409, "write the recap before publishing it")
 
         def save(s):
             key = recap_key(cid, n)
             kv = s.get(KeyValue, key)
+            if bool(kv and kv.value == "1") == body.published:              # no repeat notices (review Q9)
+                return None
             if kv is None:
                 s.add(KeyValue(key=key, value="1" if body.published else ""))
             else:
                 kv.value = "1" if body.published else ""
             kind = "recap.published" if body.published else "recap.unpublished"
-            return as_dict(append(s, cid, user.id, kind, {"number": n, "title": g.title},
-                                  "all" if body.published else "gm"))
+            return as_dict(append(s, cid, user.id, kind, {"number": n}, "all" if body.published else "gm"))
         ev = await db.write(save)
-        await app.state.hub.broadcast(cid, ev)
+        if ev is not None:
+            await app.state.hub.broadcast(cid, ev)
         return {"published": body.published}
 
     def notes_key(cid: int, n: int, uid: int) -> str:
@@ -515,10 +521,15 @@ def build(app) -> APIRouter:
                     minutes += int(p["minutes"])
             except (KeyError, TypeError, ValueError):
                 continue                                  # an odd payload stays out of the journal
-        recap = recap_text(cid, n) if published(cid, n) else None
+        recap, recap_error = None, False
+        if published(cid, n) and g.status != "planned":
+            try:
+                recap = recap_text(cid, n)
+            except HTTPException:                        # the rest of the journal still shows (review Q11)
+                recap_error = True
         return {**as_json(g, m.role in GM_ROLES), "revealed": revealed, "quests": quests, "loot": loot, "xp": xp,
                 "levels": levels, "minutes": minutes, "time": TL.duration(minutes) if minutes else None,
-                "recap": recap, "notes": kv.value if kv else ""}
+                "recap": recap, "recap_error": recap_error, "notes": kv.value if kv else ""}
 
     @r.put("/{n}/journal/notes")
     async def put_notes(cid: int, n: int, body: Notes, user: User = Depends(current_user)):

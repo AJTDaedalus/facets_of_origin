@@ -198,3 +198,42 @@ def test_notes_need_a_started_session_and_a_size_limit(night, client):
     assert client.put(url(cid, "/1/journal/notes"), json={"text": "x" * 20001},
                       headers=auth(t["player"])).status_code == 422
     assert client.put(url(cid, "/1/journal/notes"), json={"text": "x"}, headers=auth(t["outsider"])).status_code == 403
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_record.md) -----------------------------------------------------------------
+
+def test_q1_a_planned_session_recap_cannot_be_published_and_events_carry_no_title(night, client):
+    t, cid = night["tokens"], night["cid"]
+    client.post(url(cid), json={"title": "The Betrayal of Mira"}, headers=auth(t["dm"]))
+    client.put(url(cid, "/2/recap"), json={"text": "Spoilers"}, headers=auth(t["dm"]))
+    assert client.post(url(cid, "/2/recap/publish"), json={"published": True}, headers=auth(t["dm"])).status_code == 409
+    client.put(url(cid, "/1/recap"), json={"text": "Done."}, headers=auth(t["dm"]))
+    client.post(url(cid, "/1/recap/publish"), json={"published": True}, headers=auth(t["dm"]))
+    evs = client.get(f"/api/campaigns/{cid}/events?limit=500", headers=auth(t["player"])).json()
+    pub = [e for e in evs if e["type"] == "recap.published"]
+    assert pub and all(set(e["payload"]) == {"number"} for e in pub)
+
+
+def test_q9_publishing_twice_sends_one_event(night, client):
+    t, cid = night["tokens"], night["cid"]
+    client.put(url(cid, "/1/recap"), json={"text": "Done."}, headers=auth(t["dm"]))
+    for _ in range(2):
+        client.post(url(cid, "/1/recap/publish"), json={"published": True}, headers=auth(t["dm"]))
+    evs = client.get(f"/api/campaigns/{cid}/events?limit=500", headers=auth(t["player"])).json()
+    assert len([e for e in evs if e["type"] == "recap.published"]) == 1
+
+
+def test_q11_an_unreadable_recap_leaves_the_rest_of_the_journal(night, client, campaigns_root):
+    t, cid = night["tokens"], night["cid"]
+    client.put(url(cid, "/1/recap"), json={"text": "Done."}, headers=auth(t["dm"]))
+    client.post(url(cid, "/1/recap/publish"), json={"published": True}, headers=auth(t["dm"]))
+    (campaigns_root / "vale" / "sessions" / "1.recap.md").write_bytes(b"\xff\xfe bad")
+    j = client.get(url(cid, "/1/journal"), headers=auth(t["player"]))
+    assert j.status_code == 200 and j.json()["recap"] is None and j.json()["recap_error"]
+    assert j.json()["loot"]
+
+
+@pytest.mark.parametrize("n", ["0", "99999999999999999999999"])
+def test_q15_out_of_range_session_numbers_are_404(night, client, n):
+    t, cid = night["tokens"], night["cid"]
+    assert client.get(url(cid, f"/{n}/timeline"), headers=auth(t["dm"])).status_code == 404

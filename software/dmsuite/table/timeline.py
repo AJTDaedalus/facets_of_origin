@@ -30,10 +30,10 @@ def _item(i: dict) -> str:
 
 def _token_line(t: dict) -> str:
     hp = f", {t['hp']}/{t['hp_max']} HP" if t.get("hp") is not None and t.get("hp_max") else ""
-    return f"{t['name']} is at {t['x']:g}, {t['y']:g}{hp}"
+    return f"{t['name']}: at {t['x']:g}, {t['y']:g}{hp}"                          # review Q6
 
 
-def describe(e: dict, names: dict[int, str]) -> tuple[str, str] | None:
+def describe(e: dict, names: dict[int, str], viewer: int | None = None) -> tuple[str, str] | None:
     """(kind, text) for one event, or None if it has no line. Raises on a malformed payload."""
     p, t = e["payload"], e["type"]
     who = names.get(e["actor"], f"user {e['actor']}") if e["actor"] else "the server"
@@ -41,20 +41,22 @@ def describe(e: dict, names: dict[int, str]) -> tuple[str, str] | None:
         return "chat", f"{who}{' (to the GM)' if p.get('to') == 'gm' else ''}: {p['text']}"
     if t == "roll":
         card = p.get("card")
-        if card:
+        if card:                       # the label names the roller already, as the live log shows it (review Q2)
             verdict = "" if card.get("hit") is None else (", a hit" if card["hit"] else ", a miss")
+            result = f", {card['result']}" if card.get("result") else ""
             target = f" vs {card['target']}" if card.get("target") else ""
-            label = f" with {p['label']}" if p.get("label") else ""
-            return "roll", f"{who}'s {card['kind']}{label}{target}: {p['total']}{verdict}"
+            label = p.get("label") or f"{who}'s {card['kind']} roll"
+            return "roll", f"{label}{target}: {p['total']}{verdict}{result}"
         label = " ".join(x for x in (p.get("label"), "in secret" if p.get("secret") else "") if x)
         return "roll", f"{who} rolls{' ' + label if label else ''}: {p['total']} ({p['text']})"
     if t == "rolltable.rolled":
         roll = f" ({p['roll']})" if p.get("roll") is not None else ""
-        return "table", f"{p['table']}{roll}: {p['text']}"
+        shown = "Shown to the table: " if p.get("of") is not None else ""        # review Q5
+        return "table", f"{shown}{p['table']}{roll}: {p['text']}"
     if t == "codex.revealed":
         return "reveal", (f"Revealed a secret in “{p['title']}”" if p.get("secret") else f"Revealed “{p['title']}” in the codex")
     if t == "codex.hidden":
-        return "reveal", f"Hid “{p['title']}” again"
+        return "reveal", (f"Hid a secret in “{p['title']}” again" if p.get("secret") else f"Hid “{p['title']}” again")
     if t == "handout.shown":
         return "reveal", f"Handout shown: “{p['title']}”"
     if t == "time.advanced":
@@ -83,21 +85,23 @@ def describe(e: dict, names: dict[int, str]) -> tuple[str, str] | None:
     if t == "initiative.changed":
         return ("combat", f"Round {p['round']}: {p['turn']}'s turn") if p.get("turn") else None
     if t == "scene.changed":
+        if viewer is not None and viewer in (p.get("unchanged_for") or []):       # their view stayed (review Q7)
+            return None
         return "scene", "The table moves to a new scene" if p.get("scene") else "The map is cleared"
     if t == "note":
         return "note", str(p["text"])
     if t in ("session.started", "session.ended"):
         return "session", f"Session {p['number']}, “{p['title']}”, {'begins' if t == 'session.started' else 'ends'}"
     if t == "token.changed":
-        return "move", _token_line(p["token"])
+        return "move", _token_line(p["token"])          # any change to the token, with where it ends up
     return None
 
 
-def build(events: list[dict], names: dict[int, str]) -> list[dict]:
+def build(events: list[dict], names: dict[int, str], viewer: int | None = None) -> list[dict]:
     out: list[dict] = []
     for e in events:
         try:
-            got = describe(e, names)
+            got = describe(e, names, viewer)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue                                      # an old or odd payload: leave it out of the record
         if got is None:
@@ -109,7 +113,7 @@ def build(events: list[dict], names: dict[int, str]) -> list[dict]:
             last.update(text=text, last_seq=e["seq"])
             continue
         line = {"seq": e["seq"], "last_seq": e["seq"], "ts": e["ts"], "kind": kind, "text": text,
-                "private": e["audience"] != "all"}
+                "private": e["audience"].startswith("gm")}                    # review Q8
         if tid is not None:
             line["token"] = tid
         out.append(line)

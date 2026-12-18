@@ -24,7 +24,7 @@ def test_moves_of_one_token_collapse_to_the_last_position():
                  ev(3, "token.changed", tok(7, "Goblin", 3, 4), audience="gm"),
                  ev(4, "token.changed", tok(8, "Aria", 0, 0), audience="gm"),
                  ev(5, "token.changed", tok(7, "Goblin", 5, 5), audience="gm")])
-    assert out == [("move", "Goblin is at 3, 4"), ("move", "Aria is at 0, 0"), ("move", "Goblin is at 5, 5")]
+    assert out == [("move", "Goblin: at 3, 4"), ("move", "Aria: at 0, 0"), ("move", "Goblin: at 5, 5")]
 
 
 def test_a_line_between_breaks_a_run():
@@ -37,7 +37,7 @@ def test_collapsed_line_keeps_its_first_seq_and_last_state():
     out = TL.build([ev(4, "token.changed", tok(7, "Goblin", 1, 1, 7, 7)),
                     ev(9, "token.changed", tok(7, "Goblin", 2, 2, 3, 7))], NAMES)
     assert len(out) == 1 and out[0]["seq"] == 4 and out[0]["last_seq"] == 9
-    assert out[0]["text"] == "Goblin is at 2, 2, 3/7 HP"
+    assert out[0]["text"] == "Goblin: at 2, 2, 3/7 HP"
 
 
 def test_rolls_chat_and_cards():
@@ -48,7 +48,7 @@ def test_rolls_chat_and_cards():
                  ev(4, "chat", {"text": "psst", "to": "gm"}, actor=3, audience="gm+3")])
     assert out == [("roll", "aria rolls Stealth: 14 (1d20 (12) + 2)"),
                    ("roll", "dm rolls in secret: 5 (1d6 (5))"),
-                   ("roll", "aria's attack with Longsword vs Goblin: 17, a hit"),
+                   ("roll", "Longsword vs Goblin: 17, a hit"),
                    ("chat", "bram (to the GM): psst")]
 
 
@@ -106,3 +106,42 @@ def test_unknown_and_broken_events_are_skipped_not_fatal():
     out = lines([ev(1, "mystery.thing", {"x": 1}), ev(2, "loot.awarded", {"shares": "nonsense"}),
                  ev(3, "roll", {}), ev(4, "chat", {"text": "ok", "to": "all"}, actor=99)])
     assert out == [("chat", "user 99: ok")]
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_record.md) -----------------------------------------------------------------
+
+def test_q2_real_card_shapes():
+    out = lines([
+        ev(1, "roll", {"label": "Aria: death save", "total": 14, "text": "1d20 (14)",
+                       "card": {"kind": "death", "id": "a", "result": "success"}}, actor=2),
+        ev(2, "roll", {"label": "Aria: initiative", "total": 15, "text": "1d20 (13) + 2",
+                       "card": {"kind": "initiative", "id": "b"}}, actor=2),
+        ev(3, "roll", {"label": "Aria: Longsword attack", "total": 17, "text": "1d20 (12) + 5",
+                       "card": {"kind": "attack", "id": "c", "target": "Goblin", "hit": True}}, actor=2),
+        ev(4, "roll", {"label": "", "total": 9, "text": "1d20 (9)", "card": {"kind": "save", "id": "d"}}, actor=3),
+    ])
+    assert out == [("roll", "Aria: death save: 14, success"),
+                   ("roll", "Aria: initiative: 15"),
+                   ("roll", "Aria: Longsword attack vs Goblin: 17, a hit"),
+                   ("roll", "bram's save roll: 9")]
+
+
+def test_q5_a_roll_shown_later_says_so():
+    out = lines([ev(1, "rolltable.rolled", {"table": "Names", "roll": 2, "text": "Ada", "shown": False}, audience="gm"),
+                 ev(2, "rolltable.rolled", {"table": "Names", "roll": 2, "text": "Ada", "shown": True, "of": 1})])
+    assert out == [("table", "Names (2): Ada"), ("table", "Shown to the table: Names (2): Ada")]
+
+
+def test_q7_scene_overrides_and_hidden_secrets():
+    evs = [ev(1, "scene.changed", {"scene": 3, "unchanged_for": [2]}),
+           ev(2, "codex.hidden", {"path": "a", "title": "Ada", "secret": True}, audience="gm")]
+    assert [l["text"] for l in TL.build(evs, NAMES, viewer=2)] == ["Hid a secret in “Ada” again"]
+    assert [l["text"] for l in TL.build(evs, NAMES, viewer=3)][0] == "The table moves to a new scene"
+
+
+def test_q8_only_gm_audiences_are_private():
+    out = TL.build([ev(1, "chat", {"text": "a", "to": "all"}, audience="players"),
+                    ev(2, "chat", {"text": "b", "to": "all"}, audience="u:2"),
+                    ev(3, "chat", {"text": "c", "to": "gm"}, audience="gm+2"),
+                    ev(4, "note", {"text": "d"}, audience="gm")], NAMES)
+    assert [l["private"] for l in out] == [False, False, True, True]

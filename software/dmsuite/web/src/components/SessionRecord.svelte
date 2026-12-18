@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // unsaved journal notes, per campaign and session, kept while the player looks at other views (review Q3)
+  const drafts = new Map<string, string>();
+</script>
+
 <script lang="ts">
   // The session record (T4.13): the timeline for everyone (each sees only what they received), the recap
   // the GM writes and publishes, and each player's own journal with private notes (P4-D8, P4-D9).
@@ -12,7 +17,8 @@
   let published = $state(false);
   let journal = $state<any>(null);
   let notes = $state("");
-  let notesDirty = $state(false);
+  let dirty = $state(false);
+  const draftKey = $derived(`${campaign}:${number}`);
   let saved = $state("");
   let error = $state("");
   let busy = $state(false);
@@ -31,12 +37,12 @@
         catch (err) { if ((err as any).status === 404 && mine === seq) { recap = ""; published = false; } else throw err; }
       } else {
         const j = await api("GET", `${base}/journal`);
-        if (mine === seq) { journal = j; if (!notesDirty) notes = j.notes; }
+        if (mine === seq) { journal = j; notes = drafts.get(draftKey) ?? j.notes; dirty = drafts.has(draftKey); }
       }
     } catch (err) { if (mine === seq) error = (err as Error).message; }
   }
-  // a new session or view starts clean; new events refresh it, without overwriting notes being typed
-  $effect(() => { number; view; notesDirty = false; journal = null; lines = []; });
+  // a new session or view starts clean (review Q4); notes being typed live on in `drafts`
+  $effect(() => { number; view; journal = null; lines = []; recap = ""; published = false; notes = ""; dirty = false; });
   $effect(() => { changes; base; view; load(); });
 
   async function run(fn: () => Promise<void>) {
@@ -51,7 +57,10 @@
     saved = on ? "Published to the players." : "Hidden from the players.";
   });
   const saveNotes = () => run(async () => {
-    await api("PUT", `${base}/journal/notes`, { text: notes }); notesDirty = false; saved = "Notes saved.";
+    const key = draftKey, sent = notes;
+    await api("PUT", `${base}/journal/notes`, { text: sent });
+    if (drafts.get(key) === sent) drafts.delete(key);          // typing during the save stays a draft
+    dirty = drafts.has(draftKey); saved = "Notes saved.";
   });
   const clock = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const coins = (c: Record<string, number>) => ["cp", "sp", "ep", "gp", "pp"].filter((k) => c[k]).map((k) => `${c[k]} ${k}`);
@@ -105,8 +114,8 @@
     {/if}
     <h4>My notes</h4>
     <p class="muted small-text">Only you can read these. The GM can't.</p>
-    <textarea rows="6" bind:value={notes} oninput={() => (notesDirty = true)} data-testid="journal-notes"></textarea>
-    <div class="row"><button disabled={busy || !notesDirty} onclick={saveNotes} data-testid="journal-notes-save">Save notes</button></div>
+    <textarea rows="6" bind:value={notes} oninput={() => { drafts.set(draftKey, notes); dirty = true; }} data-testid="journal-notes"></textarea>
+    <div class="row"><button disabled={busy || !dirty} onclick={saveNotes} data-testid="journal-notes-save">Save notes</button></div>
   {/if}
   {#if saved}<p class="muted" data-testid="record-saved">{saved}</p>{/if}
   {#if error}<p class="error" data-testid="record-error">{error}</p>{/if}
