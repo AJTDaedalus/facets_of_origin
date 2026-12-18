@@ -7,6 +7,7 @@ hits for all rays at once. A differential test checks it against a brute-force r
 from collections import OrderedDict
 import hashlib
 import math
+import threading
 
 import numpy as np
 
@@ -86,6 +87,7 @@ def _near_wall(o, segments) -> bool:
 
 
 _NODED: OrderedDict = OrderedDict()
+_NODED_LOCK = threading.Lock()
 
 
 def _node(segs: list, bounds) -> np.ndarray:
@@ -105,20 +107,34 @@ def _noded(segs: list, bounds, key) -> np.ndarray:
         return _node(segs, bounds)
     arr = np.asarray(segs, dtype=float)
     k = (key, tuple(bounds), hashlib.sha1(arr.tobytes()).hexdigest())     # the very segments, not just the rev
-    hit = _NODED.get(k)
-    if hit is None:
-        hit = _node(segs, bounds)
+    with _NODED_LOCK:                                   # used from the server's worker threads (review P3)
+        hit = _NODED.get(k)
+        if hit is not None:
+            _NODED.move_to_end(k)
+            return hit
+    hit = _node(segs, bounds)
+    with _NODED_LOCK:
         _NODED[k] = hit
-        if len(_NODED) > 64:
+        while len(_NODED) > 64:
             _NODED.popitem(last=False)
     return hit
+
+
+INSET = 1e-4
+
+
+def _inside(origin, bounds) -> tuple[float, float]:
+    """The origin, kept a hair inside the map: from exactly on its edge the sweep's rays run along the edge
+    and the view came out empty, so a light on the border lit nothing (review P1)."""
+    w, h = bounds
+    return (min(max(origin[0], INSET), w - INSET), min(max(origin[1], INSET), h - INSET))
 
 
 def _compute(origin, segments, bounds, radius, key=None) -> BaseGeometry:
     """A token standing on a wall sees only what it would see from every side of it: the views from points
     just around it, intersected. Otherwise the sweep below would look straight through that wall."""
     w, h = bounds
-    o = (min(max(origin[0], 0.0), w), min(max(origin[1], 0.0), h))
+    o = _inside(origin, bounds)
     segs = list(segments)
     if segs and _near_wall(o, segs):
         views = []
@@ -139,7 +155,7 @@ def _compute(origin, segments, bounds, radius, key=None) -> BaseGeometry:
 def _sweep_view(origin, segments, bounds, radius, key=None) -> BaseGeometry:
     w, h = bounds
     area = box(0, 0, w, h)
-    o = np.array([min(max(origin[0], 0.0), w), min(max(origin[1], 0.0), h)], dtype=float)
+    o = np.array(_inside(origin, bounds), dtype=float)
     if radius is not None:
         area = area.intersection(Point(o).buffer(radius, quad_segs=16))
     if area.is_empty:
@@ -153,10 +169,11 @@ def _sweep_view(origin, segments, bounds, radius, key=None) -> BaseGeometry:
         if radius is not None:
             x0, y0, x1, y1 = area.bounds
             lo, hi = arr.min(axis=1), arr.max(axis=1)
-            arr = arr[(hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 1] >= y0) & (lo[:, 1] <= y1)]
-            # the whole map edge stays, so every ray ends somewhere
-            edges = np.array([((0, 0), (w, 0)), ((w, 0), (w, h)), ((w, h), (0, h)), ((0, h), (0, 0))], dtype=float)
-            arr = np.concatenate([arr, edges])
+            # the noded map edge always stays, so every ray ends somewhere; adding it again as whole sides
+            # left duplicate segments that emptied the view from a point on the border (review P1)
+            edge = (((lo[:, 0] == 0) & (hi[:, 0] == 0)) | ((lo[:, 0] == w) & (hi[:, 0] == w))
+                    | ((lo[:, 1] == 0) & (hi[:, 1] == 0)) | ((lo[:, 1] == h) & (hi[:, 1] == h)))
+            arr = arr[edge | ((hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 1] >= y0) & (lo[:, 1] <= y1))]
     else:
         if radius is not None:
             tree = STRtree([LineString(s) for s in segs])

@@ -7,6 +7,7 @@ import random
 import numpy as np
 import pytest
 from shapely.geometry import Point, Polygon, box, shape
+from shapely.ops import unary_union
 
 from dmsuite.table import light as L
 from dmsuite.table import view as PV
@@ -132,37 +133,20 @@ def test_can_move_still_refuses_ending_on_a_wall_and_lets_a_token_step_off_one()
     assert can_move(wall, (0, 0), (5, 0), 1, 10, 10) is False             # can't cross
 
 
-# --- lights kept apart --------------------------------------------------------------------------------------
+# --- lights ---------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("seed", range(4))
-def test_sees_with_separate_lights_equals_sees_with_their_union(seed):
-    rng = random.Random(200 + seed)
-    walls = {"segments": [W.segment(i + 1, *s) for i, s in enumerate(random_walls(rng, 30))], "lights": [],
-             "rev": f"r{seed}"}
-    sources = [(rng.uniform(1, 19), rng.uniform(1, 13), rng.choice([20, 40])) for _ in range(5)]
-    parts = L.lit_parts(walls, (20, 14), sources)
-    whole = L.lit(walls, (20, 14), "dark", sources)
-    for _ in range(3):
-        c = (rng.uniform(1, 19), rng.uniform(1, 13))
-        for senses in ({"darkvision": 0}, {"darkvision": 60}):
-            a = L.sees(c, senses, False, walls, (20, 14), parts)
-            a2 = L.sees(c, senses, False, walls, (20, 14), parts)        # second time from the caches
-            b = L.sees(c, senses, False, walls, (20, 14), whole)
-            assert same_shape(a, b) and same_shape(a2, b)
-
-
-def test_a_moved_light_changes_what_a_token_sees():
-    walls = {"segments": [], "lights": [], "rev": "open"}
-    here = (5, 5)
-    near = L.sees(here, {}, False, walls, (20, 14), L.lit_parts(walls, (20, 14), [(6, 5, 20)]))
-    far = L.sees(here, {}, False, walls, (20, 14), L.lit_parts(walls, (20, 14), [(16, 5, 20)]))
-    assert near.contains(Point(6, 5)) and not far.contains(Point(6, 5)) and far.contains(Point(16, 5))
+def test_clipped_equals_a_plain_intersection():
+    rng = random.Random(11)
+    sight = V.visibility((10, 7), random_walls(rng, 40), (20, 14))
+    lights = unary_union([Point(rng.uniform(0, 20), rng.uniform(0, 14)).buffer(rng.uniform(1, 5)) for _ in range(6)])
+    assert same_shape(L.clipped(sight, lights), V.areal(sight.intersection(lights)))
+    assert L.clipped(sight, Polygon()).is_empty
 
 
 def test_no_lights_in_a_dark_scene_means_only_darkvision():
     walls = {"segments": [], "lights": [], "rev": "none"}
-    assert L.sees((5, 5), {}, False, walls, (20, 14), L.lit_parts(walls, (20, 14), [])).is_empty
-    dv = L.sees((5, 5), {"darkvision": 60}, False, walls, (20, 14), L.lit_parts(walls, (20, 14), []))
+    assert L.sees((5, 5), {}, False, walls, (20, 14), L.lit(walls, (20, 14), "dark", [])).is_empty
+    dv = L.sees((5, 5), {"darkvision": 60}, False, walls, (20, 14), L.lit(walls, (20, 14), "dark", []))
     assert dv.contains(Point(8, 5)) and not dv.contains(Point(18, 5))
 
 
@@ -284,3 +268,22 @@ def test_migration_0009_stores_imported_walls_parsed(tmp_path):
     assert got["raw"] == W.normalize(raw) and len(got["raw"]["segments"]) == 2
     assert got["done"] == done                                   # already parsed: left as it was
     assert got["none"]["segments"] == [] and "rev" in got["none"]
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p3_perf.md) ----------------------------------------------------------
+
+@pytest.mark.parametrize("o", [(0, 6), (20, 6), (10, 0), (10, 14), (0, 0)])
+def test_p1_a_light_on_the_map_border_lights_the_same_with_and_without_the_cache(o):
+    segs = [[[5, 2], [5, 12]], [[14, 3], [17, 3]]]
+    plain = V.visibility(o, segs, (20, 14), radius=6.0)
+    keyed = V.visibility(o, segs, (20, 14), radius=6.0, key=f"border{o}")
+    assert plain.area > 1 and same_shape(plain, keyed)
+
+
+def test_p3_noded_cache_keeps_the_busy_scene():
+    segs = [[[1, 1], [3, 3]]]
+    first = V._noded(segs, (20, 14), "busy")
+    for i in range(70):
+        V._noded(segs, (20, 14), "busy")                # in use all along
+        V._noded([[[i % 19 + 0.5, 1], [2, 5]]], (20, 14), f"other{i}")
+    assert V._noded(segs, (20, 14), "busy") is first

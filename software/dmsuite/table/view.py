@@ -71,8 +71,6 @@ def scene_lit(walls: dict, bounds, ambient: str, tokens: list[dict]) -> BaseGeom
         c = L.carried(t.get("light"))
         if c and on_table(t):
             sources.append((*centre(t), c[1]))
-    if ambient == "dark" and walls.get("rev") is not None:
-        return L.lit_parts(walls, bounds, sources)          # light by light, for the caches (T3.17)
     return L.lit(walls, bounds, ambient, sources)
 
 
