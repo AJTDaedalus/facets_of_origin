@@ -1703,8 +1703,9 @@ and `docs/DESIGN_dm_suite.md`.
 
 The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026-12-18).
 
-- **P5-D1. Maps render in a worker process, one at a time, from recipes in the pack.** A recipe is
-  `maps/recipes/<name>.map.yaml` in the campaign folder, and mapgen writes its PNG, `.dd2vtt` and
+- **P5-D1. Maps render in a worker process, one at a time, from recipes in the pack.** A recipe is a
+  `*.map.yaml` file anywhere under the campaign folder's `maps/` (the demo keeps its recipes at the top
+  of `maps/`), and mapgen writes its PNG, `.dd2vtt` and
   `meta.json` into the `mapgen/` folder beside it, as it does from the command line, so the map library
   (which walks `maps/`) finds the result with no extra step. A full render takes about a minute and holds
   a core, so the server runs one render at a time in a child process with a time limit, and queues the

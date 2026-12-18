@@ -179,7 +179,7 @@ backups and phones (T5.7–T5.8), performance (T5.9), and print with the exit (T
 
 | # | Task | Done when |
 |---|---|---|
-| T5.1 | Map renders as a job | `POST /map-recipes/{path}/render` (GM) queues a render of a recipe under `maps/recipes/`, draft or full. One child process renders at a time with a time limit (10 minutes, set in config); the rest wait in order. `GET /map-renders` lists jobs with state (queued, running, done, failed), the error for a failure and the outputs for a success. `map.render` events go to the GM. Tests: a recipe renders and its `.dd2vtt` appears in the map library, a broken recipe reports mapgen's error, a path out of `maps/recipes/` is refused, a second render of the same recipe while one is queued is refused (409), a render past the time limit is killed and reported, and players get 403 (P5-D1) |
+| T5.1 | Map renders as a job | `GET /map-recipes` (GM) lists the `*.map.yaml` recipes under `maps/` with their last outputs and whether the recipe changed since; `POST /map-recipes/render` queues a render, draft or full. One child process renders at a time with a time limit (10 minutes, set in config); the rest wait in order. `GET /map-renders` lists jobs with state (queued, running, done, failed), the error for a failure and the outputs for a success. `map.render` events go to the GM. Tests: a recipe renders and its `.dd2vtt` appears in the map library, a broken recipe reports mapgen's error, a path out of `maps/` or not ending in `.map.yaml` is refused, a second render of the same recipe while one is queued is refused (409), a render past the time limit is killed and reported, and players get 403 (P5-D1) |
 | T5.2 | Map library in the browser | The GM's map library lists recipes and map files together with a thumbnail of each rendered map (`GET /map-library/thumb?path=`, a small PNG cached by the file's hash), whether it's imported, and Render and Import buttons. A running render shows its state and a failed one its error. Tests for the thumbnail (cached, a path out of the folder refused) |
 | T5.3 | Universal VTT export | `GET /scenes/{sid}/export.dd2vtt` (GM) writes the scene's image, walls, doors with their current state and lights in Universal VTT. Tests: exporting an imported mapgen map and importing the export again gives the same walls, doors and lights; the export passes mapgen's Foundry importer conformance test; a scene from a plain image exports with no walls; players get 403 (P5-D2) |
 | T5.4 | Export in the browser | The scene panel gains an Export button that downloads the file. The browser flow renders the demo recipe, imports it, and exports it |
@@ -194,3 +194,7 @@ backups and phones (T5.7–T5.8), performance (T5.9), and print with the exit (T
 
 Order: T5.1 before T5.2, T5.3 before T5.4, T5.5 before T5.6. The PRs don't depend on each other, except
 that T5.12 needs all of them.
+
+## Phase 5 progress
+
+- T5.1–T5.4 (map renders, the library, Universal VTT export) on `feat/dmsuite-p5-maps`.

@@ -31,6 +31,7 @@
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
   let tableChanges = $state(0);
+  let mapChanges = $state(0);
   let lastPoint = $state<any>(null);
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
@@ -100,6 +101,7 @@
                           if (/^(session|recap|rest|loot|xp|level|time|weather|codex|handout|rolltable)\./.test(e.type) ||
                               e.type === "chat" || e.type === "roll" || e.type === "note") recordChanges += 1;
                           if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
+                          if (e.type === "map.render") mapChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
@@ -214,7 +216,7 @@
   <Party campaign={id} changes={partyChanges} />
 {/if}
 <div class:hidden={tab !== "table"}>
-  <MapView campaign={id} {isGm} {members} changes={tableChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom}
+  <MapView campaign={id} {isGm} {members} changes={tableChanges} {mapChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom}
            bind:ownPcs />
 </div>
 <div class="layout" class:hidden={tab !== "table"}>

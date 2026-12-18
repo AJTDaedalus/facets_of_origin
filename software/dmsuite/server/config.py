@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     login_rate_limit: str = "5/minute"
     bcrypt_rounds: int = 12
     static_dir: Path = Path(__file__).resolve().parent / "static"
+    render_timeout: float = 600          # seconds a map render may take (T5.1)
+    render_memory_mb: int = 4096         # address-space limit for a render; 0 for none
 
     @field_validator("campaign_roots")
     @classmethod
