@@ -69,6 +69,53 @@ def uvtt(frame, collector, png_bytes: bytes) -> dict:
     }
 
 
+def uvtt_problems(d) -> list[str]:
+    """What the public Foundry 'Universal Battlemap Importer' (moo-man/FVTT-DD-Import, ddimport.js) needs,
+    as checked 2026-11-13: the arrays present, no empty polylines, two-point portal bounds, ARGB light
+    colours and a bare base64 PNG the size of the grid. An empty list means it should import."""
+    import re
+    out = []
+    if not isinstance(d, dict):
+        return ["not a JSON object"]
+    res = d.get("resolution") if isinstance(d.get("resolution"), dict) else {}
+    for k in ("map_origin", "map_size"):
+        if not isinstance(res.get(k), dict) or not {"x", "y"} <= set(res[k]):
+            out.append(f"resolution.{k} needs x and y")
+    for k in ("line_of_sight", "portals", "lights"):
+        if not isinstance(d.get(k), list):
+            out.append(f"{k} must be a list")
+    for i, line in enumerate(d.get("line_of_sight") or []):
+        if not isinstance(line, list) or len(line) < 2:
+            out.append(f"line_of_sight[{i}] has fewer than two points")
+    for i, p in enumerate(d.get("portals") or []):
+        if not isinstance(p, dict) or not isinstance(p.get("bounds"), list) or len(p["bounds"]) != 2 \
+                or not isinstance(p.get("closed"), bool) or not isinstance(p.get("position"), dict):
+            out.append(f"portals[{i}] needs a position, two bounds and closed")
+    for i, l in enumerate(d.get("lights") or []):
+        if not isinstance(l, dict) or not isinstance(l.get("color"), str) \
+                or not re.fullmatch(r"ff[0-9a-f]{6}", l["color"]):
+            out.append(f"lights[{i}].color must be ARGB hex starting ff")
+    img = d.get("image")
+    if not isinstance(img, str) or img.startswith("data:"):
+        out.append("image must be bare base64")
+        return out
+    try:
+        raw = base64.b64decode(img, validate=True)
+        w, h = PImage.open(io.BytesIO(raw)).size
+    except Exception:
+        return out + ["image isn't a readable picture"]
+    if raw[:4] != b"\x89PNG":
+        out.append("image must be a PNG")
+    ppg = res.get("pixels_per_grid")
+    size = res.get("map_size") or {}
+    try:
+        if (w, h) != (round(size["x"] * ppg), round(size["y"] * ppg)):
+            out.append(f"image is {w}x{h} px but the grid says {size['x'] * ppg:g}x{size['y'] * ppg:g}")
+    except (KeyError, TypeError):
+        out.append("resolution.pixels_per_grid must be a number")
+    return out
+
+
 def _geom_info(g) -> dict:
     minx, miny, maxx, maxy = g.bounds if not g.is_empty else (0, 0, 0, 0)
     return {"type": g.geom_type, "bounds": [round(v, 4) for v in (minx, miny, maxx, maxy)],

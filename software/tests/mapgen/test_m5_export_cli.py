@@ -193,6 +193,19 @@ class TestFoundryImporterConformance:
         for l in self._d(rendered)["lights"]:
             assert re.fullmatch(r"[0-9a-f]{8}", l["color"]) and l["color"].startswith("ff")
 
+    def test_shared_check_passes_a_mapgen_render(self, rendered):
+        from mapgen.export import uvtt_problems
+        assert uvtt_problems(self._d(rendered)) == []
+
+    def test_shared_check_finds_each_problem(self, rendered):
+        from mapgen.export import uvtt_problems
+        d = self._d(rendered)
+        bad = {**d, "portals": [{"bounds": [{"x": 0, "y": 0}], "closed": "yes"}], "lights": [{"color": "ffffff"}],
+               "line_of_sight": [[{"x": 0, "y": 0}]], "image": "data:image/png;base64," + d["image"]}
+        got = uvtt_problems(bad)
+        assert len(got) == 4, got
+        assert uvtt_problems({**d, "resolution": {**d["resolution"], "pixels_per_grid": 7}})
+
     def test_image_is_bare_base64_png_matching_the_grid(self, rendered):
         d = self._d(rendered)
         raw = base64.b64decode(d["image"])

@@ -17,6 +17,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
+        if hasattr(app.state, "renders"):
+            await app.state.renders.close()
         if hasattr(app.state, "hub"):
             await app.state.hub.close()
         db.close()
@@ -71,6 +73,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(party.build(app))
     from dmsuite.server.routes import audio
     app.include_router(audio.build(app))
+    from dmsuite.server.routes import maps
+    app.include_router(maps.build(app))
     from dmsuite.server import ws
     ws.mount(app)
 
