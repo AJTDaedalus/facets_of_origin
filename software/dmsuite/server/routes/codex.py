@@ -164,12 +164,13 @@ def build(app) -> APIRouter:
 
     # --- print (T5.10, DECISIONS P5-D7) --------------------------------------------------------------
     @r.get("/codex-print")
-    def print_entries(cid: int, paths: str | None = Query(None, max_length=20000), kind: str | None = Query(None, max_length=60),
+    def print_entries(cid: int, path: list[str] | None = Query(None), kind: str | None = Query(None, max_length=60),
                       version: str | None = Query(None), user: User = Depends(current_user)):
-        """Entries for the print page: chosen by path (in that order) or by kind (in title order). The GM
-        version marks every secret block; the players' version is what players see in the codex, so a
-        handout can't hold a block they haven't been shown. Players get only their own version, and
-        aren't told how many entries were left out."""
+        """Entries for the print page: chosen by `path` (repeated, in that order; a path may hold commas,
+        review P1) or by kind (in title order). The GM version marks every secret block; the players'
+        version is what players see in the codex, so a handout can't hold a block they haven't been shown.
+        Players get only their own version and aren't told how many entries were left out. At most 200
+        entries, counted after duplicates and hidden entries are dropped (review P2, P3)."""
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
         if version not in (None, "gm", "players"):
@@ -177,19 +178,21 @@ def build(app) -> APIRouter:
         version = version or ("gm" if gm else "players")
         if version == "gm" and not gm:
             raise HTTPException(403, "only GMs print the GM version")
-        if (paths is None) == (kind is None):
-            raise HTTPException(422, "choose entries by paths or by kind")
+        if (path is None) == (kind is None):
+            raise HTTPException(422, "choose entries by path or by kind")
         b, vis = book(cid), reveals(cid)
         snap = b.snap
-        if paths is not None:
-            wanted = [p for p in paths.split(",") if p]
+        if path is not None:
+            wanted = list(dict.fromkeys(p for p in path if p))
             if len(wanted) > 200:
                 raise HTTPException(422, "at most 200 entries at a time")
-            found = [snap.entries[p] for p in dict.fromkeys(wanted) if p in snap.entries]
+            found = [snap.entries[p] for p in wanted if p in snap.entries]
         else:
-            found = sorted((e for e in snap.entries.values() if e.kind == kind), key=lambda e: e.title.lower())[:200]
+            found = sorted((e for e in snap.entries.values() if e.kind == kind), key=lambda e: e.title.lower())
         as_gm = version == "gm"
         shown = [e for e in found if as_gm or e.path in vis]
+        more = max(0, len(shown) - 200)
+        shown = shown[:200]
 
         def target(t: str):
             p = b.resolve(t, snap)
@@ -200,9 +203,10 @@ def build(app) -> APIRouter:
             out.append({**summary(e), "text": e.render(mine, gm=as_gm), "image": image_path(b, e) is not None,
                         "links": [{"target": l.target, "label": l.label, "resolved": target(l.target)}
                                   for l in e.visible_links(mine, as_gm)]})
-        res = {"title": campaign_meta(cid).get("title") or "Codex", "version": version, "entries": out}
+        res = {"title": campaign_meta(cid).get("title") or "Codex", "version": version, "entries": out,
+               "more": more}
         if gm:
-            res["left_out"] = len(found) - len(shown)
+            res["left_out"] = len(found) - len(shown) - more
         return res
 
     # --- handouts shown to the table (T2.13) ---------------------------------------------------------

@@ -1335,3 +1335,40 @@ def test_recap_typed_before_a_slow_load_is_kept(server):
         dm.get_by_test_id("recap-publish").click()
         expect(dm.get_by_test_id("recap-published")).to_be_visible()
         browser.close()
+
+
+def test_phase5_print_a_handout(server):
+    """T5.11: the DM reveals an NPC and prints a handout from the codex; the handout has what players see
+    and not the secret, and the GM version marks the secret."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        ctx = browser.new_context()
+        dm = ctx.new_page()
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="Mira Holloway").click()
+        dm.get_by_test_id("codex-toggle").click()
+        expect(dm.get_by_test_id("codex-toggle")).to_have_text("Hide")
+        dm.get_by_test_id("print-version").select_option("players")
+        with ctx.expect_page() as popup:
+            dm.get_by_test_id("print-entry-btn").click()
+        hand = popup.value
+        expect(hand.locator("[data-print-ready='1']")).to_have_count(1)
+        expect(hand.get_by_test_id("print-entry")).to_have_count(1)
+        expect(hand.get_by_test_id("print-entry")).to_contain_text("Brisk, kind")
+        expect(hand.get_by_test_id("print-page")).not_to_contain_text("owed money")
+        hand.emulate_media(media="print")
+        assert hand.get_by_test_id("print-now").is_hidden()                        # app chrome isn't printed
+        dm.get_by_test_id("print-version").select_option("gm")
+        with ctx.expect_page() as popup:
+            dm.get_by_test_id("print-kind-btn").click()
+        gm = popup.value
+        expect(gm.locator("[data-print-ready='1']")).to_have_count(1)
+        expect(gm.get_by_test_id("print-page")).to_contain_text("owed money")
+        expect(gm.get_by_test_id("print-page")).to_contain_text("Secret")
+        browser.close()

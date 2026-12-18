@@ -6,6 +6,8 @@ from tests.dmsuite.test_codex import codex  # noqa: F401  (the fixture)
 
 
 def printed(client, w, role="dm", **params):
+    if "paths" in params:
+        params["path"] = params.pop("paths").split(",")
     return client.get(f"/api/campaigns/{w['cid']}/codex-print", params=params, headers=auth(w["tokens"][role]))
 
 
@@ -68,7 +70,7 @@ def test_outsiders_get_nothing(client, codex):
 
 
 def test_too_many_paths(client, codex):
-    assert printed(client, codex, paths=",".join(["inn"] * 201)).status_code == 422
+    assert printed(client, codex, paths=",".join(f"p{i}" for i in range(201))).status_code == 422
 
 
 def test_print_pdf_saves_a_handout(client, codex, settings, tmp_path, app):
@@ -94,3 +96,50 @@ def test_print_pdf_refuses_bad_choices(settings, tmp_path):
         print_pdf(settings, 1, tmp_path / "x.pdf")
     with pytest.raises(PrintError, match="gm or players"):
         print_pdf(settings, 1, tmp_path / "x.pdf", kind="npc", version="x")
+
+
+def test_p1_a_path_with_a_comma(client, codex, campaigns_root):
+    (campaigns_root / "vale" / "book" / "smith, john.md").write_text("---\nkind: npc\n---\n# John Smith\nA smith.\n")
+    r = client.get(f"/api/campaigns/{codex['cid']}/codex-print", params={"path": ["smith, john"], "version": "gm"},
+                   headers=auth(codex["tokens"]["dm"]))
+    assert [e["title"] for e in r.json()["entries"]] == ["John Smith"]
+
+
+def test_p2_the_cap_counts_what_is_shown(client, codex, campaigns_root):
+    for i in range(205):
+        (campaigns_root / "vale" / "book" / f"a{i:03d}.md").write_text(f"---\nkind: npc\n---\n# A{i:03d}\n")
+    client.get(f"/api/campaigns/{codex['cid']}/codex-status?refresh=true", headers=auth(codex["tokens"]["dm"]))
+    reveal(client, codex, "keeper")
+    d = printed(client, codex, "player", kind="npc")
+    assert [e["title"] for e in d.json()["entries"]] == ["The Keeper"]
+    d = printed(client, codex, kind="npc", version="gm").json()
+    assert len(d["entries"]) == 200 and d["more"] == 6 and d["left_out"] == 0
+    d = printed(client, codex, kind="npc", version="players").json()
+    assert len(d["entries"]) == 1 and d["left_out"] == 205
+
+
+def test_p3_duplicates_count_once(client, codex):
+    assert printed(client, codex, paths=",".join(["inn"] * 201)).status_code == 200
+
+
+def test_p3_printing_nothing_is_an_error(client, codex, settings, tmp_path, app):
+    pytest.importorskip("playwright")
+    if not (settings.static_dir / "index.html").is_file():
+        pytest.skip("the web pages aren't built")
+    app.state.db.close()
+    from dmsuite.printing import PrintError, print_pdf
+    with pytest.raises(PrintError, match="nothing to print"):
+        print_pdf(settings, codex["cid"], tmp_path / "x.pdf", paths=["inn"], version="players")
+    assert not (tmp_path / "x.pdf").exists()
+
+
+def test_p6_an_unknown_campaign_is_refused_and_the_database_closed(settings, tmp_path, app):
+    pytest.importorskip("playwright")
+    if not (settings.static_dir / "index.html").is_file():
+        pytest.skip("the web pages aren't built")
+    app.state.db.close()
+    from dmsuite.printing import PrintError, print_pdf
+    with pytest.raises(PrintError, match="no campaign"):
+        print_pdf(settings, 999, tmp_path / "x.pdf", kind="npc")
+    from dmsuite.storage.db import Database
+    Database(settings.db_path).close()                 # no lock left behind

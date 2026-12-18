@@ -532,3 +532,11 @@ aren't.
 
 **T5.11.** The codex entry view gains Print and "Print every <kind>" buttons, with a version choice for
 GMs. They open the print page in a new tab.
+
+**Review (P1–P7).** `docs/REVIEW_dmsuite_p5_print.md`. No leak in the players' version. Fixed: paths
+with commas (now a repeated `path` parameter), a cap that ran before the visibility filter, duplicates
+counted toward it, an empty PDF from an empty selection, readiness before images decoded, overlapping
+loads, the CLI's port race and unhandled browser errors, and a print tab without `noopener`. Browser
+flow `test_phase5_print_a_handout` prints a handout and the GM version from the codex. T5.10's wording
+and P5-D7 were amended: reveals are campaign-wide, so the handout is the players' view, not one
+player's.

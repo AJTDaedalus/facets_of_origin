@@ -84,7 +84,8 @@
   let printVersion = $state<"gm" | "players">("players");
   function printOut(by: "paths" | "kind", value: string) {
     const v = isGm ? printVersion : "players";
-    window.open(`#/campaign/${campaign}/print?${by}=${encodeURIComponent(value)}&version=${v}`, "_blank");
+    const key = by === "paths" ? "path" : "kind";
+    window.open(`#/campaign/${campaign}/print?${key}=${encodeURIComponent(value)}&version=${v}`, "_blank", "noopener");
   }
 </script>
 

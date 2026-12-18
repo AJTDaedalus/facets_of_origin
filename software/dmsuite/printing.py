@@ -19,10 +19,12 @@ class PrintError(Exception):
     pass
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _bound_socket() -> socket.socket:
+    """A socket already bound to a free local port, handed to uvicorn so no one can take the port
+    between choosing it and serving on it (review P6)."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    return s
 
 
 def print_pdf(settings, campaign: int, out: Path, paths: list[str] | None = None, kind: str | None = None,
@@ -44,15 +46,22 @@ def print_pdf(settings, campaign: int, out: Path, paths: list[str] | None = None
     from dmsuite.server.main import create_app
     from dmsuite.storage.models import Membership, User
 
+    from playwright.sync_api import Error as PlaywrightError
     app = create_app(settings)
-    with app.state.db.session() as s:
-        row = s.execute(select(User.id, User.token_epoch).join(Membership, Membership.user_id == User.id)
-                        .where(Membership.campaign_id == campaign, Membership.role == "dm")).first()
+    try:
+        with app.state.db.session() as s:
+            row = s.execute(select(User.id, User.token_epoch).join(Membership, Membership.user_id == User.id)
+                            .where(Membership.campaign_id == campaign, Membership.role == "dm")).first()
+    except Exception:
+        app.state.db.close()
+        raise
     if row is None:
+        app.state.db.close()
         raise PrintError(f"no campaign {campaign}, or it has no DM")
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    th = threading.Thread(target=server.run, daemon=True)
+    sock = _bound_socket()
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    th = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     th.start()
     try:
         t0 = time.monotonic()
@@ -61,7 +70,7 @@ def print_pdf(settings, campaign: int, out: Path, paths: list[str] | None = None
                 raise PrintError("the local server didn't start")
             time.sleep(0.05)
         token = make_token(app, row.id, row.token_epoch, hours=0.25)
-        query = urlencode({"paths": ",".join(paths)} if paths is not None else {"kind": kind}) + f"&version={version}"
+        query = urlencode({"path": paths} if paths is not None else {"kind": kind}, doseq=True) + f"&version={version}"
         url = f"http://127.0.0.1:{port}/#/campaign/{campaign}/print?{query}"
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -75,12 +84,18 @@ def print_pdf(settings, campaign: int, out: Path, paths: list[str] | None = None
                 err = page.locator(".print .error")
                 if err.count():
                     raise PrintError(err.first.inner_text())
+                if page.get_by_test_id("print-entry").count() == 0:                       # review P3
+                    raise PrintError("nothing to print: no such entries" +
+                                     (", or none shown to players" if version == "players" else ""))
                 page.emulate_media(media="print")
                 page.pdf(path=str(out), format="A4", print_background=True,
                          margin={"top": "18mm", "bottom": "18mm", "left": "16mm", "right": "16mm"})
             finally:
                 browser.close()
         return out
+    except PlaywrightError as e:
+        raise PrintError(f"the browser failed: {str(e).splitlines()[0]}") from None
     finally:
         server.should_exit = True
         th.join(timeout=10)
+        sock.close()

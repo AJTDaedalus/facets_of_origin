@@ -3,6 +3,7 @@
   // out for paper. The GM version marks secret blocks; the players' version is what players see, so a
   // handout can't hold a block they haven't been shown. `python -m dmsuite print` saves this page as a PDF,
   // waiting for `data-print-ready`.
+  import { onDestroy } from "svelte";
   import { api, token } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
 
@@ -14,7 +15,10 @@
   let ready = $state(false);
   const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 
+  // Only the newest load lands, and every object URL is released (review P5).
+  let seq = 0;
   async function load() {
+    const mine = ++seq;
     ready = false; error = "";
     try {
       const d = await api("GET", `/api/campaigns/${campaign}/codex-print?${query}`);
@@ -25,22 +29,29 @@
                                 { headers: { Authorization: `Bearer ${token() ?? ""}` } });
         if (res.ok) imgs[e.path] = URL.createObjectURL(await res.blob());
       }
+      if (mine !== seq) { for (const u of Object.values(imgs)) URL.revokeObjectURL(u); return; }
       for (const u of Object.values(images)) URL.revokeObjectURL(u);
       images = imgs; doc = d;
-    } catch (e) { error = (e as Error).message; }
-    ready = true;
+      // ready once the images have decoded, so a PDF saved then has them (review P4)
+      await new Promise((r) => requestAnimationFrame(r));
+      await Promise.all([...document.querySelectorAll<HTMLImageElement>(".print img")]
+        .map((i) => i.decode().catch(() => undefined)));
+    } catch (e) { if (mine === seq) error = (e as Error).message; }
+    if (mine === seq) ready = true;
   }
+  onDestroy(() => { seq++; for (const u of Object.values(images)) URL.revokeObjectURL(u); });
   $effect(() => { query; load(); });
   // links in print are plain text: a reader of paper can't follow them
   const html = (e: any) => renderCodex(e.text, e.links.map((l: any) => ({ ...l, resolved: null })));
 </script>
 
-<div class="print" data-print-ready={ready ? "1" : undefined} data-testid="print-page">
+<div class="print" data-print-ready={ready ? "1" : undefined} data-print-count={doc ? doc.entries.length : undefined} data-testid="print-page">
   <div class="row noprint">
     <a href={`#/campaign/${campaign}`}>Back to the campaign</a>
     <button onclick={() => window.print()} data-testid="print-now">Print</button>
     {#if doc}<span class="muted">{doc.version === "gm" ? "GM version: secret blocks are marked" : "Handout: only what players have been shown"}
-      {#if doc.left_out}· {doc.left_out} not shown to players, left out{/if}</span>{/if}
+      {#if doc.left_out}· {doc.left_out} not shown to players, left out{/if}
+      {#if doc.more}· {doc.more} more past the first 200, not printed{/if}</span>{/if}
   </div>
   {#if error}<p class="error">{error}</p>{/if}
   {#if doc}
