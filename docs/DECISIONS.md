@@ -1638,3 +1638,44 @@ and `docs/DESIGN_dm_suite.md`.
   the new sight lies within 0.05 squares of what's already known, which is less than its own
   simplification moves the edge. P2-D1 (SVG drawing) stands: with shapes under 1 KB, drawing isn't the
   bottleneck.
+
+## DM suite Phase 4 (2026-12-18)
+
+- **P4-D1. A session is a row, and events say which session they belong to.** Today the event log is one
+  stream per campaign. A session gives it start and end marks, a number and a plan, so the record (T4.11)
+  can cut the log by session without guessing from timestamps. One session runs at a time per campaign.
+  Events written while none runs (prep, a player editing a sheet between games) have no session and
+  still go to the live feed. Rejected: sessions inferred from gaps in activity, which breaks when a DM
+  preps on game night.
+- **P4-D2. Session plans are files in the pack folder; ticks are live state.** A plan is authored
+  content, so it follows D-S2 and D-S12: Markdown with front matter beside the encounters, editable in
+  any editor and kept in the owner's private git. It refers to the book by link and never copies book
+  text, and the NPC quick reference is read from the linked entry when the page loads. Scenes are
+  referred to by name, since they're database rows, and a name that no longer matches is reported.
+  Checklist ticks change during play, so they're kept in SQLite keyed by the item's text.
+- **P4-D3. Roll tables come from the pack, the book and the SRD, and nothing is copied.** The DMG's
+  random tables (treasure, weather, names) aren't in SRD 5.1, so the suite ships none of them. The
+  campaign brings its own as YAML in the pack, or as ordinary Markdown tables in the setting book, read
+  in place like every other book entry (D-S12). The SRD's own tables, such as the madness effects, come
+  from the rule sections already bundled. Rolls are made on the server so a secret roll never reaches a
+  player's browser, and a roll is secret to the GM by default.
+- **P4-D4. In-world time counts minutes, and weather is the DM's call.** Rests, travel and torches run in
+  hours, so the calendar's day count gains minutes. The suite doesn't simulate weather. The DM sets it
+  by hand or rolls the table the campaign names, and everyone sees the result with the date.
+- **P4-D5. Rests follow the 2014 rules and are called by the DM.** A long rest restores what the PHB
+  says it does (all HP, half the hit dice, slots, resources, one level of exhaustion), and a creature at
+  0 HP can't benefit from one. In a short rest each player decides how many hit dice to spend, one at a
+  time, as at the table. Players can't call a rest themselves, since the DM decides whether there's time
+  and safety for one, and the rest advances the clock by 1 or 8 hours.
+- **P4-D6. Loot is a parcel the DM awards.** The suite doesn't generate treasure hoards (that's DMG
+  material). It helps the DM split coins and move items onto sheets, which is the bookkeeping players
+  skip. A remainder that doesn't split evenly is the DM's to place, as most tables do it.
+- **P4-D7. XP or milestones, per campaign.** The owner's table hasn't told us which it uses, and many
+  tables switch, so `campaign.yaml` sets it and both work. XP thresholds are the 2014 Character
+  Advancement table from SRD 5.1. Encounter XP splits evenly among the PCs the DM picks.
+- **P4-D8. A player's record holds only what they saw.** The timeline and journal are built from events with the
+  same audience check as the live feed, so a whisper, a secret roll or a GM-only event never appears in
+  a player's record, even after the session, while the GM's timeline holds every event.
+- **P4-D9. Players' journal notes are private to the player.** The GM can't read them. That makes the
+  notes a place to plan a scheme or record a guess without the DM seeing it, as a paper notebook
+  would. The DM's recap is theirs to publish when they choose.

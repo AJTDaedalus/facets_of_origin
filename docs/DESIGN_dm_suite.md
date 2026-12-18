@@ -186,6 +186,8 @@ Exit: a mapgen dungeon played with dynamic vision, where each player sees only w
 
 ### Phase 4: running sessions (M)
 
+Broken into tasks T4.1–T4.14 in `docs/TASKS_dm_suite.md`, with decisions P4-D1 to P4-D9.
+
 - **Session plan** page: scenes, encounters, maps, NPC quick references, a checklist, notes.
 - **DM screen:** SRD rules quick reference, random tables (the campaign's own and SRD ones), name lists,
   in-world time, calendar and weather, rests, loot and treasure.
