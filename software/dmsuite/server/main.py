@@ -62,6 +62,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(encounters.build(app))
     from dmsuite.server.routes import table
     app.include_router(table.build(app))
+    from dmsuite.server.routes import sessions
+    app.include_router(sessions.build(app))
     from dmsuite.server import ws
     ws.mount(app)
 

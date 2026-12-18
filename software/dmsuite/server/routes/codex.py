@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from fastapi.responses import FileResponse
 
 from dmsuite.codex.book import Book
-from dmsuite.codex.calendar import Calendar
+from dmsuite.codex.calendar import Calendar, today_of
 from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
@@ -65,6 +65,8 @@ def build(app) -> APIRouter:
         if b.refresh(force=force):
             forget_vanished(cid, b)
         return b
+
+    app.state.codex_book = book                  # the session plan reads NPC quick references through it (T4.2)
 
     def forget_vanished(cid: int, b: Book) -> None:
         """A reveal whose entry has left the book is cleared, so a different file later created at that path
@@ -241,8 +243,7 @@ def build(app) -> APIRouter:
 
     def today(cid: int, cal: Calendar):
         with db.session() as s:
-            kv = s.get(KeyValue, f"calendar:{cid}")
-        return (cal.parse(kv.value) if kv else None) or cal.start
+            return today_of(s, cid, cal)
 
     @r.get("/calendar")
     def calendar(cid: int, user: User = Depends(current_user)):

@@ -1670,8 +1670,9 @@ and `docs/DESIGN_dm_suite.md`.
 - **P4-D6. Loot is a parcel the DM awards.** The suite doesn't generate treasure hoards (that's DMG
   material). It helps the DM split coins and move items onto sheets, which is the bookkeeping players
   skip. A remainder that doesn't split evenly is the DM's to place, as most tables do it.
-- **P4-D7. XP or milestones, per campaign.** The owner's table hasn't told us which it uses, and many
-  tables switch, so `campaign.yaml` sets it and both work. XP thresholds are the 2014 Character
+- **P4-D7. XP or milestones, per campaign.** The owner's table levels by milestones (owner, 2026-12-18),
+  so `advancement: milestone` is the default. XP stays supported, since many tables switch, and
+  `campaign.yaml` chooses. XP thresholds are the 2014 Character
   Advancement table from SRD 5.1. Encounter XP splits evenly among the PCs the DM picks.
 - **P4-D8. A player's record holds only what they saw.** The timeline and journal are built from events with the
   same audience check as the live feed, so a whisper, a secret roll or a GM-only event never appears in

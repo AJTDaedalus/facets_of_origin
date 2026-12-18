@@ -129,6 +129,16 @@ def build(app) -> APIRouter:
         except Exception as e:                      # a hand-edited file that doesn't parse
             raise HTTPException(409, f"{p.name} can't be read: {str(e).splitlines()[0]}")
 
+    def evaluated(cid: int, slug: str) -> dict | None:
+        """One saved encounter with its XP and rating, or None if it isn't there (for session plans, T4.2)."""
+        if not SLUG.fullmatch(slug):
+            return None
+        try:
+            return {"slug": slug, **evaluate(cid, read(path(cid, slug)))}
+        except HTTPException as e:
+            return None if e.status_code == 404 else {"slug": slug, "error": e.detail}
+    app.state.encounter = evaluated
+
     @r.get("")
     def listing(cid: int, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)

@@ -5,6 +5,7 @@
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
   import Encounters from "../components/Encounters.svelte";
+  import Sessions from "../components/Sessions.svelte";
   import MapView from "../components/MapView.svelte";
 
   let { id }: { id: number } = $props();
@@ -21,13 +22,15 @@
   let secret = $state(false);
   let error = $state("");
   let inviteRole = $state("player");
-  let tab = $state<"table" | "characters" | "codex" | "encounters" | "compendium">("table");
+  let tab = $state<"table" | "sessions" | "characters" | "codex" | "encounters" | "compendium">("table");
+  let sessionChanges = $state(0);
   let codexChanges = $state(0);
   let tableChanges = $state(0);
   let lastPoint = $state<any>(null);
   const sendTable = (m: Record<string, unknown>) => table ? table.send(m) : Promise.reject("not connected");
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
-  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note"]);
+  const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
+                                "session.started", "session.ended"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -82,6 +85,7 @@
                           if (e.actor && !names.has(e.actor)) refreshMembers();
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced") loadDate();
+                          if (e.type.startsWith("session.") || e.type === "plan.ticked") sessionChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
                         },
                         (s, detail) => {
@@ -171,6 +175,7 @@
   {#if today}<span class="date" data-testid="today">{today.weekday}, {today.label}</span>{/if}
   {#if today && isGm}<button class="ghost small" onclick={() => advance(1)} data-testid="day-plus">+1 day</button>{/if}
   <button class:ghost={tab !== "table"} onclick={() => (tab = "table")} data-testid="tab-table">Table</button>
+  <button class:ghost={tab !== "sessions"} onclick={() => (tab = "sessions")} data-testid="tab-sessions">Sessions</button>
   <button class:ghost={tab !== "characters"} onclick={() => (tab = "characters")} data-testid="tab-characters">Characters</button>
   <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
   {#if isGm}<button class:ghost={tab !== "encounters"} onclick={() => (tab = "encounters")} data-testid="tab-encounters">Encounters</button>{/if}
@@ -182,6 +187,8 @@
   <Compendium campaign={id} roll={rollFrom} />
 {:else if tab === "encounters"}
   <Encounters campaign={id} />
+{:else if tab === "sessions"}
+  <Sessions campaign={id} {isGm} changes={sessionChanges} />
 {:else if tab === "codex"}
   <Codex campaign={id} {isGm} changes={codexChanges} />
 {:else if tab === "characters"}
@@ -205,6 +212,8 @@
             <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
           {:else if e.type === "time.advanced"}
             <span class="muted">time passes: it is now {e.payload.weekday}, {e.payload.label}</span>
+          {:else if e.type === "session.started" || e.type === "session.ended"}
+            <span class="turn" data-testid="log-session">session {e.payload.number}, “{e.payload.title}”, {e.type === "session.started" ? "begins" : "ends"}</span>
           {:else if e.type === "note"}
             <span class="muted" data-testid="log-note">{e.payload.text}</span>
           {:else if e.type === "initiative.changed"}

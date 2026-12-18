@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import func, not_, or_, select
 
-from dmsuite.storage.models import Event
+from dmsuite.storage.models import Event, GameSession
 
 GM_ROLES = ("dm", "codm")
 
@@ -41,14 +41,16 @@ def can_see(audience: str, viewer: Viewer) -> bool:
 
 def as_dict(e: Event) -> dict:
     return {"seq": e.seq, "ts": e.ts.isoformat(), "actor": e.actor_id, "type": e.type,
-            "audience": e.audience, "payload": e.payload}
+            "audience": e.audience, "payload": e.payload, "session": e.session}
 
 
 def append(s, campaign_id: int, actor_id: int | None, type_: str, payload: dict, audience: str = "all") -> Event:
     """Inside a write: give the event the next sequence number for its campaign and store it."""
     last = s.scalar(select(func.max(Event.seq)).where(Event.campaign_id == campaign_id)) or 0
+    running = s.scalar(select(GameSession.number).where(GameSession.campaign_id == campaign_id,
+                                                        GameSession.status == "running"))
     e = Event(campaign_id=campaign_id, seq=last + 1, actor_id=actor_id, type=type_, payload=payload,
-              audience=audience)
+              audience=audience, session=running)
     s.add(e)
     s.flush()
     return e

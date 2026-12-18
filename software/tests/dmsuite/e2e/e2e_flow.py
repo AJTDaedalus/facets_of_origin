@@ -182,7 +182,8 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         dm.get_by_test_id("enc-save").click()
         expect(dm.get_by_test_id("enc-result")).to_contain_text("300 XP")
         expect(dm.get_by_test_id("enc-result")).to_contain_text("beyond high")
-        expect(dm.get_by_test_id("enc-row")).to_have_count(1)
+        expect(dm.get_by_test_id("enc-row")).to_have_count(2)      # beside the demo's own (T4.3)
+        expect(dm.get_by_test_id("enc-row").filter(has_text="Wagon Ambush")).to_have_count(1)
         assert not p2.get_by_test_id("tab-encounters").is_visible()      # players have no encounters tab
         for pg in (dm, p2):
             pg.get_by_test_id("tab-table").click()
@@ -964,4 +965,55 @@ def test_phase3_exit_the_old_cellar(server):
         status, hers = call(p1, "GET", f"/api/campaigns/{cid}/table")
         assert not re.search(r"Goblin(?! 2)", json.dumps(hers)), "Aria's table names the unseen goblin"
         assert errors == []
+        browser.close()
+
+
+def test_phase4_session_plan(server):
+    """T4.3: the DM opens the demo session's plan, ticks an item, activates its scene, adds its encounter
+    hidden, and starts the session. Players see the session start but nothing of the plan."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("Smoke over the Cottages")
+        dm.get_by_test_id("session-create").click()
+        expect(dm.get_by_test_id("plan-tick")).to_have_count(3)            # the plan file shipped with the demo
+        expect(dm.get_by_test_id("plan-problems")).to_have_count(0)       # the scene is imported now
+        expect(dm.get_by_test_id("plan-quickref").first).to_contain_text("Mira Holloway")
+        expect(dm.get_by_test_id("plan-secret").first).to_contain_text("smuggler")
+        expect(dm.get_by_test_id("plan-notes")).to_contain_text("they know where the wagon went")
+        expect(dm.get_by_test_id("plan-notes")).not_to_contain_text("Recap the missing wagon")
+        expect(dm.get_by_test_id("plan-encounter")).to_contain_text("100 XP")
+
+        dm.get_by_test_id("plan-tick").first.check()
+        dm.get_by_test_id("tab-table").click()
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-row").first.click()
+        expect(dm.get_by_test_id("plan-tick").first).to_be_checked()      # a tick is kept on the server
+
+        dm.get_by_test_id("plan-activate").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("scene-name")).to_have_text("ruined_cottages")
+        dm.get_by_test_id("plan-add-encounter").click()
+        expect(dm.get_by_test_id("plan-add-encounter")).to_be_enabled()
+        dm.get_by_test_id("tab-table").click()
+        expect(dm.locator("[data-testid=token][data-name^='Goblin']")).to_have_count(2)
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("scene-name")).to_have_text("ruined_cottages")
+            expect(pg.locator("[data-testid=token][data-name^='Goblin']")).to_have_count(0)   # added hidden
+
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-start").click()
+        expect(dm.get_by_test_id("session-end")).to_be_visible()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log-session")).to_contain_text("session 1")
+            pg.get_by_test_id("tab-sessions").click()
+            expect(pg.get_by_test_id("session-status")).to_have_text("running")
+            pg.get_by_test_id("session-row").first.click()
+            expect(pg.get_by_test_id("plan-tick")).to_have_count(0)
+            expect(pg.locator("body")).not_to_contain_text("smuggler")
+            expect(pg.locator("body")).not_to_contain_text("Goblins in the Cottages")
         browser.close()
