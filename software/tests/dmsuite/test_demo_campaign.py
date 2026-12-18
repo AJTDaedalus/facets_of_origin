@@ -44,6 +44,9 @@ def test_demo_dungeon_renders_two_rooms_and_one_closed_door(tmp_path):
     segs = W.normalize(raw)["segments"]
     doors = [s for s in segs if s["kind"] == "door"]
     assert len(doors) == 1 and doors[0]["closed"] and len(segs) > len(doors)
+    # in the middle wall, a square wide, between the rooms (the browser flow's sight lines rest on it)
+    (ax, ay), (bx, by) = doors[0]["a"], doors[0]["b"]
+    assert ax == bx == 5 and sorted([ay, by]) == [3, 4]
 
 
 def test_demo_dungeon_is_marked_invented():

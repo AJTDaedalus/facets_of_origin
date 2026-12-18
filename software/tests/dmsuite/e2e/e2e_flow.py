@@ -795,6 +795,22 @@ def drag(page, frm, to, cols):
     page.mouse.up()
 
 
+def brightness(page, cols, points):
+    """The mean brightness of the screen around each map point (in squares)."""
+    from io import BytesIO
+    from PIL import Image
+    page.get_by_test_id("map-image").scroll_into_view_if_needed()
+    box = page.get_by_test_id("map-image").bounding_box()
+    shot = Image.open(BytesIO(page.screenshot())).convert("L")
+    sq = box["width"] / cols
+    out = []
+    for x, y in points:
+        cx, cy, r = box["x"] + x * sq, box["y"] + y * sq, sq * 0.2
+        from PIL import ImageStat
+        out.append(ImageStat.Stat(shot.crop((int(cx - r), int(cy - r), int(cx + r), int(cy + r)))).mean[0])
+    return out
+
+
 def test_phase3_exit_the_old_cellar(server):
     """A DM and two players explore a mapgen dungeon in the dark: Aria (human) with a torch, Bram (dwarf) by
     darkvision. A closed door hides the east room, the west room stays explored, and a fight there uses a
@@ -853,6 +869,7 @@ def test_phase3_exit_the_old_cellar(server):
         at = lambda x, y: f"translate({x * px:g} {y * px:g})"                       # a token's centre
         drag(p2, (2.5, 4.5), (4.5, 3.5), cols)
         expect(token(dm, "Bram")).to_have_attribute("transform", at(4.5, 3.5))
+        expect(p2.locator("body")).not_to_contain_text("Goblin")       # at the door, still shut: nothing (E4)
         p2.get_by_test_id("door-handle").click()
         expect(p2.locator("[data-testid=door]")).to_have_attribute("data-closed", "false")
         expect(token(p2, "Goblin")).to_be_attached()
@@ -860,15 +877,27 @@ def test_phase3_exit_the_old_cellar(server):
         expect(token(p1, "Goblin 2")).to_be_attached()
         expect(token(p1, "Goblin")).to_have_count(0)
 
-        # Bram steps through; the west room stays explored for him, dimmed, though he no longer sees it
+        # Bram steps through and up to the north wall; the west room stays explored for him, dimmed, though
+        # he no longer sees it. Its north-west corner is a square and a half from any line through the door
         drag(p2, (4.5, 3.5), (6.5, 3.5), cols)
         expect(token(dm, "Bram")).to_have_attribute("transform", at(6.5, 3.5))
-        status, mine = call(p2, "GET", f"/api/campaigns/{cid}/table")
+        drag(p2, (6.5, 3.5), (6.5, 1.5), cols)
+        expect(token(dm, "Bram")).to_have_attribute("transform", at(6.5, 1.5))
         from shapely.geometry import Point, shape
-        corner = Point(1.3, 5.7)                                       # the west room's far corner
+        corner = Point(1.5, 1.5)
+        for _ in range(20):                       # the notice and the refetch may trail the move (E7)
+            status, mine = call(p2, "GET", f"/api/campaigns/{cid}/table")
+            if not shape(mine["vision"]["visible"]).contains(corner):
+                break
+            p2.wait_for_timeout(100)
         assert shape(mine["vision"]["explored"]).contains(corner)
         assert not shape(mine["vision"]["visible"]).contains(corner)
-        expect(p2.locator("mask[id^=dimmask] path").first).to_have_attribute("d", re.compile(r"M"))
+        # and on his screen (E1): what he sees is brighter than what he remembers, which is brighter than
+        # what he's never seen (outside the walls)
+        expect(p2.get_by_test_id("fog-explored")).to_be_attached()
+        p2.wait_for_timeout(300)
+        lum = brightness(p2, cols, [(6.5, 3.5), (1.5, 1.5), (0.3, 3.5)])
+        assert lum[0] > lum[1] + 15 and lum[1] > lum[2] + 15, lum
 
         # the fight. A targeted attack: Bram swings at the goblin beside him
         attack(p2, dm, "Bram", "Goblin")
@@ -878,23 +907,38 @@ def test_phase3_exit_the_old_cellar(server):
         p1.get_by_test_id("tool-template").click()
         p1.get_by_test_id("tpl-shape").select_option("sphere")
         p1.get_by_test_id("tpl-size").fill("10")
-        click_square(p1, 7.5, 3.5, cols, 7)
+        click_square(p1, 7.5, 3, cols, 7)              # within 2 squares of both goblins and of Bram
         expect(dm.get_by_test_id("tpl-row")).to_contain_text("Goblin 2")
         expect(dm.get_by_test_id("caught")).to_have_count(3)
         dm.get_by_test_id("save-new").click()
         dm.get_by_test_id("save-ability").select_option("dex")
         dm.get_by_test_id("save-dc").fill("12")
         dm.get_by_test_id("save-label").fill("Fire burst")
-        dm.get_by_test_id("save-from").select_option(index=1)
+        dm.get_by_test_id("save-from").select_option(label="the 10 ft sphere (3)")
         dm.get_by_test_id("save-damage").fill("6")
+        hp = lambda: {t["name"]: t["hp"] for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"]}
+        before = hp()
         dm.get_by_test_id("save-ask").click()
         p2.get_by_test_id("save-roll").click()
+        results = {}
         for name in ("Goblin", "Goblin 2", "Bram"):
             entry = dm.locator(f"[data-testid=save-entry][data-name='{name}']")
             expect(entry.get_by_test_id("save-result")).to_have_text(re.compile("^(saved|failed)$"))
+            results[name] = entry.get_by_test_id("save-result").inner_text()
             expect(p2.locator(f"[data-testid=save-entry][data-name='{name}'] [data-testid=save-result]")
-                   ).to_have_text(entry.get_by_test_id("save-result").inner_text())
+                   ).to_have_text(results[name])
+        # Aria sees the goblin in the doorway's save but not the other's (E3)
+        expect(p1.locator("[data-testid=save-entry][data-name='Goblin 2']")).to_have_count(1)
+        expect(p1.locator("[data-testid=save-entry][data-name='Goblin']")).to_have_count(0)
         dm.get_by_test_id("save-apply").click()
+        # 6 fire, halved on a save (E2); Bram's dwarven resilience is to poison, not fire
+        for name in ("Goblin", "Goblin 2", "Bram"):
+            expect(dm.locator(f"[data-testid=save-entry][data-name='{name}'] [data-testid=save-applied]")
+                   ).to_have_text("−3" if results[name] == "saved" else "−6")
+        after = hp()
+        # (HP stops at 0: Bram's swing may already have dropped the goblin)
+        assert {n: before[n] - after[n] for n in results} == {
+            n: min(before[n], 3 if r == "saved" else 6) for n, r in results.items()}
         dm.get_by_test_id("save-dismiss").click()
         p1.get_by_test_id("tpl-remove").first.click()
         expect(dm.get_by_test_id("template")).to_have_count(0)
@@ -913,7 +957,11 @@ def test_phase3_exit_the_old_cellar(server):
         expect(dm.locator("[data-testid=save-card]").last.locator("[data-testid=save-result]")).to_have_text(
             re.compile("^(saved|failed)$"))
 
-        # through it all, Aria never saw the goblin out of her line of sight
+        # through it all, Aria never saw the goblin out of her line of sight: not on the map, in the log, in
+        # a template row or a save, and not in what the server sent her (E3)
         expect(p1.locator("[data-testid=token][data-name='Goblin']")).to_have_count(0)
+        expect(p1.locator("body")).not_to_contain_text(re.compile(r"Goblin(?! 2)"))
+        status, hers = call(p1, "GET", f"/api/campaigns/{cid}/table")
+        assert not re.search(r"Goblin(?! 2)", json.dumps(hers)), "Aria's table names the unseen goblin"
         assert errors == []
         browser.close()
