@@ -204,3 +204,93 @@ def test_demo_campaign_in_the_repo_is_read_only(client, campaigns_root):
     t = {"dm": dm}
     client.post(f"/api/campaigns/{cid}/sessions", json={"title": "x"}, headers=auth(dm))
     assert put(client, t, cid, "- [ ] a\n").status_code == 409
+
+
+# --- review fixes (docs/REVIEW_dmsuite_p4_sessions.md) ----------------------------------------------------
+
+def test_s1_a_deleted_sessions_ticks_dont_pass_to_the_next_with_its_number(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    put(client, t, cid)
+    tick(client, t, cid, "Recap last session")
+    assert client.delete(f"/api/campaigns/{cid}/sessions/1", headers=auth(t["dm"])).status_code == 200
+    assert client.post(f"/api/campaigns/{cid}/sessions", json={"title": "Again"},
+                       headers=auth(t["dm"])).json()["number"] == 1
+    items = {c["text"]: c["done"] for c in get(client, t, cid).json()["checklist"]}
+    assert items["Recap last session"] is False
+
+
+def test_s2_a_tick_on_an_unreadable_plan_is_409(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    (plan_world["folder"] / "sessions" / "1.md").mkdir(parents=True)
+    assert tick(client, t, cid, "x").status_code == 409
+    assert get(client, t, cid).status_code == 409
+
+
+def test_s3_writing_into_a_missing_campaign_folder_is_409(plan_world, client):
+    import shutil
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    shutil.rmtree(plan_world["folder"])
+    assert put(client, t, cid).status_code == 409
+
+
+def test_s4_saving_keeps_the_files_mode(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    put(client, t, cid)
+    f = plan_world["folder"] / "sessions" / "1.md"
+    assert f.stat().st_mode & 0o777 == 0o644
+    f.chmod(0o664)
+    put(client, t, cid, PLAN + "\nmore\n")
+    assert f.stat().st_mode & 0o777 == 0o664
+
+
+def test_s6_players_never_get_plan_ticks(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    put(client, t, cid)
+    tick(client, t, cid, "Recap last session")
+    for who in ("player", "spectator"):
+        evs = client.get(f"/api/campaigns/{cid}/events", headers=auth(t[who])).json()
+        assert not [e for e in evs if e["type"] == "plan.ticked"]
+    assert [e for e in client.get(f"/api/campaigns/{cid}/events", headers=auth(t["codm"])).json()
+            if e["type"] == "plan.ticked"]
+
+
+def test_s6_a_symlinked_plan_file_leading_out_is_refused(plan_world, client, tmp_path):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    outside = tmp_path / "secret.md"
+    outside.write_text("- [ ] outside\n")
+    (plan_world["folder"] / "sessions").mkdir()
+    os.symlink(outside, plan_world["folder"] / "sessions" / "1.md")
+    assert get(client, t, cid).status_code == 409
+    assert put(client, t, cid).status_code == 409
+    assert tick(client, t, cid, "outside").status_code == 409
+    assert outside.read_text() == "- [ ] outside\n"
+
+
+def test_s6_ticks_survive_a_restart(plan_world, client, settings):
+    from fastapi.testclient import TestClient
+    from dmsuite.server.main import create_app
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    put(client, t, cid)
+    tick(client, t, cid, "Ask about the ledger")
+    client.__exit__(None, None, None)
+    with TestClient(create_app(settings)) as c2:
+        items = {c["text"]: c["done"] for c in get(c2, t, cid).json()["checklist"]}
+        assert items["Ask about the ledger"] is True
+
+
+def test_s7_duplicate_checklist_lines_are_reported_once(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    put(client, t, cid, "- [ ] Roll initiative\n- [ ] Roll initiative\n- [ ] Other\n")
+    p = get(client, t, cid).json()
+    assert [c["text"] for c in p["checklist"]] == ["Roll initiative", "Other"]
+    assert any("twice" in x for x in p["problems"])
+
+
+def test_s11_players_see_a_planned_sessions_title_only_once_it_starts(plan_world, client):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    rows = client.get(f"/api/campaigns/{cid}/sessions", headers=auth(t["player"])).json()
+    assert rows[0]["title"] == "Session 1"
+    assert client.get(f"/api/campaigns/{cid}/sessions", headers=auth(t["codm"])).json()[0]["title"] == "The Road North"
+    client.post(f"/api/campaigns/{cid}/sessions/1/start", headers=auth(t["dm"]))
+    rows = client.get(f"/api/campaigns/{cid}/sessions", headers=auth(t["player"])).json()
+    assert rows[0]["title"] == "The Road North"

@@ -99,7 +99,9 @@ class Rename(BaseModel):
 
 
 def as_json(g: GameSession, gm: bool) -> dict:
-    out = {"number": g.number, "title": g.title, "status": g.status,
+    # a planned session's title can give the night away, so players see it once the session starts (review S11)
+    title = g.title if gm or g.status != "planned" else f"Session {g.number}"
+    out = {"number": g.number, "title": title, "status": g.status,
            "started": g.started.isoformat() if g.started else None,
            "ended": g.ended.isoformat() if g.ended else None,
            "date_start": g.date_start, "date_end": g.date_end}
@@ -238,6 +240,12 @@ def build(app) -> APIRouter:
         front, body, problems = parse_plan(text)
         done = ticks(cid, n)
         items = [{"text": t, "done": bool(done.get(t, mark))} for t, mark in checklist(body)]
+        seen = set()
+        for t in [i["text"] for i in items]:
+            if t in seen:
+                problems.append(f"the checklist has {t!r} twice; both lines tick together")
+            seen.add(t)
+        items = [i for k, i in enumerate(items) if i["text"] not in {x["text"] for x in items[:k]}]
         return {"number": n, "title": front.get("title") or g.title, "text": text, "body": body,
                 "checklist": items, **resolve_plan(cid, front, problems), "problems": problems}
 
@@ -251,17 +259,24 @@ def build(app) -> APIRouter:
         p = plan_file(cid, n)
         if is_inside(p.resolve(), REPO_ROOT):
             raise HTTPException(409, "this campaign's folder is inside the public repo and is read-only")
-        p.parent.mkdir(exist_ok=True)
         with plan_lock:
-            fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{n}.", suffix=".tmp")
+            tmp = None
             try:
+                p.parent.mkdir(exist_ok=True)
+                try:                                     # keep the file's mode; mkstemp would make it 0600 (S4)
+                    mode = p.stat().st_mode & 0o777
+                except FileNotFoundError:
+                    mode = 0o644                     # (reading the umask would race other threads)
+                fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{n}.", suffix=".tmp")
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(body.text)
+                os.chmod(tmp, mode)
                 os.replace(tmp, p)
-            except BaseException:
-                if os.path.exists(tmp):
+            except OSError as e:                         # a moved campaign folder, a full disk (review S3)
+                raise HTTPException(409, f"the plan can't be written: {e.strerror or e}") from None
+            finally:
+                if tmp and os.path.exists(tmp):
                     os.unlink(tmp)
-                raise
         return {"ok": True}
 
     @r.post("/{n}/plan/ticks")
@@ -270,8 +285,10 @@ def build(app) -> APIRouter:
         session_or_404(cid, n)
         try:
             text = plan_file(cid, n).read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeDecodeError):
+        except FileNotFoundError:
             raise HTTPException(404, "this session has no plan yet") from None
+        except (OSError, UnicodeDecodeError) as e:          # as get_plan does (review S2)
+            raise HTTPException(409, f"the plan can't be read: {e}") from None
         if body.text not in {t for t, _ in checklist(parse_plan(text)[1])}:
             raise HTTPException(422, "that isn't an item on the plan's checklist")
 
@@ -331,6 +348,9 @@ def build(app) -> APIRouter:
             if g.status != "planned":
                 raise HTTPException(409, "only a session that hasn't started can be deleted")
             s.delete(g)
+            kv = s.get(KeyValue, ticks_key(cid, n))      # a new session given this number starts clean (review S1)
+            if kv is not None:
+                s.delete(kv)
             return {"deleted": n}
         return await write(save)
 

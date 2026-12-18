@@ -34,13 +34,23 @@ Notes for the night.
       if (pick) await open(pick.number);
     }
   }
-  $effect(() => { changes; load(); });
+  // another GM's tick or a session starting elsewhere: refresh the list, and the open plan unless it's being
+  // edited (review S8)
+  $effect(() => { changes; load().then(() => { if (current !== null && !editing && plan) reload(current); }); });
+  async function reload(n: number) {
+    try { const p = await api("GET", `/api/campaigns/${campaign}/sessions/${n}/plan`); if (current === n && !editing) plan = p; }
+    catch { /* the next open shows the error */ }
+  }
 
   async function open(n: number) {
     current = n; error = ""; editing = false; plan = null; missing = false;
     if (!isGm) return;
-    try { plan = await api("GET", `/api/campaigns/${campaign}/sessions/${n}/plan`); }
+    try {
+      const p = await api("GET", `/api/campaigns/${campaign}/sessions/${n}/plan`);
+      if (current === n) plan = p;                          // a slower answer for another session is dropped (S9)
+    }
     catch (err) {
+      if (current !== n) return;
       if ((err as any).status === 404) { missing = true; draft = TEMPLATE; editing = true; }
       else error = (err as Error).message;
     }
@@ -75,14 +85,15 @@ Notes for the night.
     } catch (err) { error = (err as Error).message; }
   }
 
-  async function tick(text: string, done: boolean) {
+  async function tick(box: HTMLInputElement, text: string) {
     if (current === null) return;
     error = "";
+    const done = box.checked;
     try {
       await api("POST", `/api/campaigns/${campaign}/sessions/${current}/plan/ticks`, { text, done });
       const item = plan.checklist.find((c: any) => c.text === text);
       if (item) item.done = done;
-    } catch (err) { error = (err as Error).message; }
+    } catch (err) { box.checked = !done; error = (err as Error).message; }   // the box shows what's saved (S8)
   }
 
   async function activate(scene: number) {
@@ -165,7 +176,7 @@ Notes for the night.
           <h4>Checklist</h4>
           <ul class="checklist">
             {#each plan.checklist as c (c.text)}
-              <li><label><input type="checkbox" checked={c.done} onchange={(e) => tick(c.text, e.currentTarget.checked)}
+              <li><label><input type="checkbox" checked={c.done} onchange={(e) => tick(e.currentTarget, c.text)}
                                 data-testid="plan-tick" /> {c.text}</label></li>
             {/each}
           </ul>

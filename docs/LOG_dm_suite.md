@@ -361,3 +361,10 @@ The tab now reopens the running session, or else the next planned one. The Phase
 saved encounter and now counts two, since the demo ships one.
 
 Gate: 756 unit tests and 5 browser flows pass.
+
+Review (`docs/REVIEW_dmsuite_p4_sessions.md`, S1–S13) found no leak or path escape. It found a deleted
+session's ticks passing to the next session given its number, two 500s on bad files or a missing
+folder, and plan saves tightening the file's mode to 0600. All of those are fixed with tests, along
+with duplicate checklist lines, stale answers on the plan page, and players seeing a planned session's
+title, which could give the night away. Adding an encounter to the table posts one token at a time,
+so a failure halfway leaves part of it on the map. Ending a session stays final.
