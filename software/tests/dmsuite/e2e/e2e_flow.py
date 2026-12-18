@@ -1017,3 +1017,60 @@ def test_phase4_session_plan(server):
             expect(pg.locator("body")).not_to_contain_text("smuggler")
             expect(pg.locator("body")).not_to_contain_text("Goblins in the Cottages")
         browser.close()
+
+
+def test_phase4_dm_screen(server):
+    """T4.4–T4.7: rules for everyone; a secret name roll that players don't see, a roll shown afterwards,
+    time moving on by the hour, and weather rolled from the campaign's table."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+
+        # a player looks up a rule and has no table, name or time panes
+        p1.get_by_test_id("rules-search").fill("prone")
+        p1.get_by_test_id("rule-row").filter(has_text="Prone").first.click()
+        expect(p1.get_by_test_id("rule-text")).to_contain_text("crawl")
+        expect(p1.get_by_test_id("screen-tables")).to_have_count(0)
+
+        # a secret name: the DM sees it, the players don't
+        dm.get_by_test_id("screen-names").click()
+        dm.get_by_test_id("name-roll").filter(has_text="Villager names").click()
+        expect(dm.get_by_test_id("table-result")).to_contain_text("Villager names")
+        expect(dm.get_by_test_id("log-table")).to_have_count(1)
+        secret_name = dm.get_by_test_id("table-result-text").inner_text()
+        assert secret_name in ("Ada", "Bertram", "Cissy", "Dunstan", "Edith", "Fenwick", "Greta", "Hob")
+        p2.get_by_test_id("chat-input").fill("ready")
+        p2.get_by_test_id("chat-send").click()
+        expect(dm.get_by_test_id("log-line").last).to_contain_text("ready")      # the feed has caught up
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log-table")).to_have_count(0)
+
+        # the DM then shows it to the table
+        dm.get_by_test_id("table-show-last").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log-table")).to_have_count(1)
+            expect(pg.get_by_test_id("log-table")).to_contain_text(secret_name)
+
+        # an SRD table, rolled in the open from the Tables pane
+        dm.get_by_test_id("screen-tables").click()
+        dm.get_by_test_id("tables-search").fill("short-term madness")
+        expect(dm.get_by_test_id("table-row")).to_have_count(1)
+        dm.get_by_test_id("table-show").check()
+        dm.get_by_test_id("table-roll").click()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log-table")).to_have_count(2)
+            expect(pg.get_by_test_id("log-table").last).to_contain_text("Short-Term Madness")
+
+        # an hour passes and the weather is rolled from the campaign's table
+        dm.get_by_test_id("screen-today").click()
+        expect(dm.get_by_test_id("screen-date")).to_contain_text("08:00")
+        dm.get_by_test_id("time-1h").click()
+        for pg in (dm, p1, p2):
+            expect(pg.get_by_test_id("clock")).to_have_text("09:00")
+        dm.get_by_test_id("weather-roll").click()
+        expect(dm.get_by_test_id("screen-weather")).not_to_have_text("not set")
+        w = dm.get_by_test_id("screen-weather").inner_text()
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("weather")).to_have_text(w)
+            expect(pg.get_by_test_id("log-weather")).to_contain_text(w)
+        browser.close()

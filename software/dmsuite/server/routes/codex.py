@@ -11,7 +11,8 @@ from sqlalchemy import delete, select
 from fastapi.responses import FileResponse
 
 from dmsuite.codex.book import Book
-from dmsuite.codex.calendar import Calendar, today_of
+from dmsuite.codex.calendar import Calendar, now_of
+from starlette.concurrency import run_in_threadpool
 from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
@@ -40,7 +41,7 @@ def build(app) -> APIRouter:
             raise HTTPException(404, "no such campaign")
         try:
             meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text()) or {}
-        except (OSError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, RecursionError, yaml.YAMLError):    # review R4
             meta = {}
         return meta if isinstance(meta, dict) else {}
 
@@ -241,43 +242,101 @@ def build(app) -> APIRouter:
     def calendar_of(cid: int) -> Calendar:
         return Calendar.from_config(campaign_meta(cid).get("calendar"))
 
-    def today(cid: int, cal: Calendar):
+    def now(cid: int, cal: Calendar):
         with db.session() as s:
-            return today_of(s, cid, cal)
+            return now_of(s, cid, cal)
+
+    def weather_now(cid: int) -> str | None:
+        with db.session() as s:
+            kv = s.get(KeyValue, f"weather:{cid}")
+        return kv.value if kv and kv.value else None
 
     @r.get("/calendar")
     def calendar(cid: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
-        cal, problems = Calendar.from_config_checked(campaign_meta(cid).get("calendar"))
+        meta = campaign_meta(cid)
+        cal, problems = Calendar.from_config_checked(meta.get("calendar"))
         out = {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
-               "today": cal.describe(today(cid, cal))}
+               "today": cal.describe(*now(cid, cal)), "weather": weather_now(cid)}
         if m.role in GM:
             out["problems"] = problems
+            out["weather_table"] = str(meta["weather_table"]) if meta.get("weather_table") else None
         return out
 
+    MAX_MINUTES = 3650 * 24 * 60
+
     class Advance(BaseModel):
-        days: int = Field(ge=-3650, le=3650)
+        days: int = Field(0, ge=-3650, le=3650)
+        hours: int = Field(0, ge=-87600, le=87600)
+        minutes: int = Field(0, ge=-MAX_MINUTES, le=MAX_MINUTES)
 
     @r.post("/calendar/advance")
     async def advance(cid: int, body: Advance, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         cal = calendar_of(cid)
+        delta = body.days * 24 * 60 + body.hours * 60 + body.minutes
+        if abs(delta) > MAX_MINUTES:
+            raise HTTPException(422, "advance by ten years at most")
+        if delta == 0:
+            raise HTTPException(422, "advance by some time")
 
         def save(s):
-            # read today inside the write, so concurrent advances add up (review Q1)
+            # read the time inside the write, so concurrent advances add up (review Q1)
             key = f"calendar:{cid}"
             kv = s.get(KeyValue, key)
-            new = cal.add((cal.parse(kv.value) if kv else None) or cal.start, body.days)
-            desc = cal.describe(new)
+            date0, minute0 = now_of(s, cid, cal)
+            date, minute = cal.add_minutes(date0, minute0, delta)
+            # what actually passed, after the clamp at year 0 (review R7)
+            applied = (cal.ordinal(date) - cal.ordinal(date0)) * 24 * 60 + minute - minute0
+            desc = cal.describe(date, minute)
+            value = cal.format_moment(date, minute)
             if kv is None:
-                s.add(KeyValue(key=key, value="-".join(map(str, new))))
+                s.add(KeyValue(key=key, value=value))
             else:
-                kv.value = "-".join(map(str, new))
-            return as_dict(append(s, cid, user.id, "time.advanced", {"days": body.days, "label": desc["label"],
-                                                                      "weekday": desc["weekday"]}, "all")), desc
+                kv.value = value
+            return as_dict(append(s, cid, user.id, "time.advanced", {
+                "minutes": applied, "label": desc["label"], "weekday": desc["weekday"],
+                "time": desc["time"]}, "all")), desc
         ev, desc = await db.write(save)
         await app.state.hub.broadcast(cid, ev)
         return {"today": desc}
+
+    # --- weather (T4.7, P4-D4): set by hand or rolled from the table campaign.yaml names ------------------
+    class WeatherBody(BaseModel):
+        text: str | None = Field(None, min_length=1, max_length=200)
+        roll: bool = False
+        clear: bool = False
+
+    @r.post("/weather")
+    async def set_weather(cid: int, body: WeatherBody, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        if sum([body.text is not None, body.roll, body.clear]) != 1:
+            raise HTTPException(422, "give the weather's text, or roll, or clear")
+        text, rolled = body.text, None
+        if body.roll:
+            ref = campaign_meta(cid).get("weather_table")
+            if not ref:
+                raise HTTPException(409, "campaign.yaml names no weather_table to roll")
+            t = (await run_in_threadpool(app.state.rolltables, cid)).find(str(ref))
+            if t is None:
+                raise HTTPException(409, f"there's no roll table called {str(ref)!r}")
+            rolled = await app.state.roll_table(cid, t.id)
+            # a gap, a broken reference or a loop isn't weather, and everyone would see it (review R6)
+            if rolled["problems"]:
+                raise HTTPException(409, "the weather roll didn't land cleanly: " + "; ".join(rolled["problems"]))
+            text = rolled["text"][:200]
+
+        def save(s):
+            key = f"weather:{cid}"
+            kv = s.get(KeyValue, key)
+            if kv is None:
+                s.add(KeyValue(key=key, value=text or ""))
+            else:
+                kv.value = text or ""
+            return as_dict(append(s, cid, user.id, "weather.changed", {"text": text}, "all"))
+        ev = await db.write(save)
+        await app.state.hub.broadcast(cid, ev)
+        return {"weather": text, **({"roll": rolled} if rolled else {})}
 
     @r.get("/timeline")
     def timeline(cid: int, user: User = Depends(current_user)):

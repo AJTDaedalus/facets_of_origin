@@ -1,0 +1,8 @@
+# An invented, generic weather table for the demo campaign. Not canon for any setting.
+name: Road weather
+die: d6
+entries:
+- {range: 1-2, text: Clear and cold}
+- {range: 3-4, text: Low cloud and drizzle}
+- {range: "5", text: "Steady rain, [[1d4]] hours"}
+- {range: "6", text: Fog on the road}

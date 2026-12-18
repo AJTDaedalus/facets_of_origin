@@ -368,3 +368,43 @@ folder, and plan saves tightening the file's mode to 0600. All of those are fixe
 with duplicate checklist lines, stale answers on the plan page, and players seeing a planned session's
 title, which could give the night away. Adding an encounter to the table posts one token at a time,
 so a failure halfway leaves part of it on the map. Ending a session stays final.
+
+## 2026-12-18: T4.4–T4.7, the DM screen
+
+**T4.4.** `GET /api/rules` lists the SRD 5.1 rule sections and conditions, which were already bundled.
+They come in book order, and a search ranks a match in a section's name above one in its text. Any
+logged-in user can read them, since they're SRD text, and the response carries the CC BY 4.0
+attribution. A rule section lists the rollable tables inside it.
+
+**T4.5.** `table/rolltables.py` reads tables from the pack's `tables/**/*.yaml`, from Markdown tables in
+the setting book (read in place from the codex snapshot), and from the SRD rule sections. A Markdown
+table counts when its first header cell is a die (`d8`, `d%`, `2d6`). Ranges accept en dashes, bold and
+`00` for 100. Overlapping rows, or rows outside the die, break a table. A gap is reported, and a roll
+that lands in it says so. Entries may hold `[[dice]]` and `{{table:ref}}`, resolved by id, then by pack
+path, then by name, with loops stopped and nesting limited to five. Pack tables are cached by file mtime
+and size, and book tables by codex snapshot. A pack file or folder that links outside the campaign is
+skipped. A roll is a `table.rolled` event, secret to the GMs unless shown, and `POST /rolltables/show`
+shows an earlier secret roll. That copy holds only the result, since the problems list can name
+GM-only tables. The SRD's madness tables parse cleanly, with no gaps.
+
+**T4.6.** A DM screen panel sits in the table's side column, with Rules, Tables, Names (the pack's
+`tables/names/` lists) and Today panes. Players get only the Rules pane. Table rolls and weather changes
+appear in the log.
+
+**T4.7.** The calendar keeps minutes, stored as `y-m-d hh:mm`. Dates stored before this change still
+read, taking the calendar's `start_time` (08:00 by default). `advance` takes days, hours and minutes,
+up to ten years either way, across midnight and year ends. The weather is set by hand, rolled from the
+table that `campaign.yaml` names in `weather_table`, or cleared. It's shown to everyone in the header,
+and a `weather.changed` event records it. The demo campaign gains an invented villager name list and a
+road weather table.
+
+One older calendar test compared the date exactly and now expects the time of day too. Gate: 840 unit
+tests and 6 browser flows. The new flow `test_phase4_dm_screen` checks that a secret name roll doesn't
+reach players until the DM shows it.
+
+Review (`docs/REVIEW_dmsuite_p4_screen.md`, R1–R11) found GM-only details reaching players through a roll
+made with "show to the table": its problems and nested rolls can name hidden tables. It also found
+three ways to stall or crash the server from a campaign file: a table that fans out widely, a heading
+with a long run of spaces (a cubic regex), and a deeply nested YAML file. A weather roll could publish
+"(nothing on the table for 3)". All eleven are fixed with tests, and the roll event is now
+`rolltable.rolled` so the map stops reloading on every roll.
