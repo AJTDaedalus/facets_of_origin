@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from dmsuite.codex.book import _links as codex_links
 from dmsuite.codex.calendar import Calendar, today_of
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
@@ -258,7 +259,23 @@ def build(app) -> APIRouter:
             seen.add(t)
         items = [i for k, i in enumerate(items) if i["text"] not in {x["text"] for x in items[:k]}]
         return {"number": n, "title": front.get("title") or g.title, "text": text, "body": body,
-                "checklist": items, **resolve_plan(cid, front, problems), "problems": problems}
+                "checklist": items, **resolve_plan(cid, front, problems), "body_links": body_links(cid, body),
+                "problems": problems}
+
+    def body_links(cid: int, body: str) -> list[dict]:
+        """The plan's [[links]] with their entries' titles, so the notes show names, not slugs (T6.15). Nothing
+        here is followable from the plan page, so `resolved` stays empty."""
+        try:
+            b = app.state.codex_book(cid)
+            snap = b.snap
+        except HTTPException:
+            return [{"target": t, "label": label, "resolved": None} for t, _, label in codex_links(body)]
+        out = []
+        for t, _, label in codex_links(body):
+            path = b.resolve(t, snap)
+            e = snap.entries.get(path) if path else None
+            out.append({"target": t, "label": label, "resolved": None, **({"title": e.title} if e else {})})
+        return out
 
     @r.put("/{n}/plan")
     def put_plan(cid: int, n: int, body: PlanText, user: User = Depends(current_user)):
