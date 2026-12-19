@@ -96,6 +96,7 @@ class Advance(BaseModel):
     level: int = Field(ge=1, le=20)
     abilities: dict[Ability, int] = {}
     feat: str | None = Field(None, max_length=64)
+    pending: bool = False                     # review K1: the level gave it, the player hasn't picked yet
 
     @field_validator("abilities")
     @classmethod
@@ -111,6 +112,8 @@ class Advance(BaseModel):
             out.pop("abilities", None)
         if self.feat is None:
             out.pop("feat", None)
+        if not self.pending:
+            out.pop("pending", None)
         return out
 
 
@@ -267,10 +270,9 @@ class Lookup:
 
     def all(self, kind: str) -> list[tuple[str, dict]]:
         """Every entry of a kind a sheet can see, a pack entry replacing the SRD one of the same slug, by name."""
-        slugs = {h["slug"] for h in self.srd.search("", kind=kind, limit=200)}
+        slugs = self.srd.slugs(kind)              # every one, not a search's first 200 (review K11)
         if self.packs is not None:
-            slugs |= {h["slug"] for h in self.packs.index.search("", kind=kind, campaign_id=self.cid, limit=200,
-                                                                 gm=False)}
+            slugs |= self.packs.index.slugs(kind, campaign_id=self.cid, gm=False)
         rows = [(slug, self.get(kind, slug) or {}) for slug in slugs]
         return sorted(rows, key=lambda r: str(r[1].get("name", r[0])).lower())
 
@@ -329,7 +331,7 @@ def check_choices(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
     from dmsuite.rules5e import play as P
     classes = {c.cls: c.level for c in sheet.classes}
     ab, _ = C.scores(sheet, look)
-    limits = P.spell_limits(classes, ab, _ctypes(sheet, look), {c: C.class_rules(c, look) for c in classes})
+    limits = P.spell_limits(classes, ab, _ctypes(sheet, look), {c.cls: C.casting_rules(c, look) for c in sheet.classes})
     casting = [c for c in classes if c in limits]
     P.check_spells(sheet, look, casting, limits, old)
     P.check_attunement(sheet, old)
@@ -363,7 +365,10 @@ def check_advances(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None
             if adv.level not in (C.class_rules(adv.cls, look).get("asi_levels") or []):
                 raise SheetError(f"{adv.cls} level {adv.level} isn't an ability score improvement level")
             now, _ = C.scores(trial, look)
-            if adv.feat:
+            if adv.pending:
+                if adv.feat or adv.abilities:
+                    raise SheetError("an owed improvement carries no pick; fill it to record one")
+            elif adv.feat:
                 feat = look.get("feat", adv.feat)
                 if feat is None:
                     raise SheetError(f"unknown feat {adv.feat!r}")
@@ -388,7 +393,7 @@ def check_advances(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None
                 if why:
                     raise SheetError(why)
                 raised = adv.abilities
-            full = [a for a in raised if now[a] >= 20]
+            full = [a for a in raised if now[a] >= 20] if not adv.pending else []
             if full and not adv.feat:
                 raise SheetError(f"{', '.join(C.ABBR[a] for a in full)} is already 20")
         trial = trial.model_copy(update={"advances": [*trial.advances, adv]})
@@ -468,7 +473,7 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         max_hp = max(1, max_hp // 2)
     speed = R.feet(race.get("speed", 30)) or 30
     speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
-    limits = P.spell_limits(classes, ab, ctypes, {c: C.class_rules(c, look) for c in classes})
+    limits = P.spell_limits(classes, ab, ctypes, {c.cls: C.casting_rules(c, look) for c in sheet.classes})
     passive_bonus = C.feat_bonus(sheet, look, "passive")
     dis = 5 if effects["check_disadvantage"] else 0
     passives = {k: 10 + skills[k] - dis + passive_bonus.get(k, 0) for k in ("perception", "investigation", "insight")}
@@ -491,7 +496,7 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion),
         "features": P.features(sheet.classes, info, look), "carried": P.carried(sheet, look, ab["str"]),
         "attuned": sum(1 for it in sheet.inventory if it.attuned),
-        "feats": C.feat_rows(sheet, look), "choices": choices, "size": race.get("size") or "",
+        "feats": C.feat_rows(sheet, look), "choices": choices, "owed": C.owed_rows(sheet), "size": race.get("size") or "",
         "traits": race["_traits"], "languages": names(race["_languages"] + background["languages"] + sheet.languages),
         "tools": sorted(set(race["_tools"]) | set(background["tools"]) | set(sheet.tools), key=str.lower),
     }

@@ -6,7 +6,7 @@ so an entry copied in the SRD's own shape still loads. `problems(kind, data)` re
 per bad key, for the pack status page; an entry with any problem isn't loaded. docs/DESIGN_dm_suite.md
 ("Pack mechanics") has an invented example of each kind.
 """
-from dmsuite.rules5e.core import ABILITIES, SKILLS
+from dmsuite.rules5e.core import ABILITIES, SKILLS, feet
 
 CASTER_TYPES = ("full", "half", "half_round_up", "third", "pact")
 REFILLS = ("short", "long", "long_part_short")
@@ -109,8 +109,16 @@ def _resource(i: int, r) -> list[str]:
     return out
 
 
+def _requires(r) -> bool:
+    """An option's prerequisite: {level: 5, feature: pact-of-the-blade, spell: eldritch-blast}, each optional."""
+    return isinstance(r, dict) and set(r) <= {"level", "feature", "spell"} and ("level" not in r or _level(r["level"])) \
+        and all(isinstance(r[k], str) for k in ("feature", "spell") if k in r)
+
+
 def _option(o) -> bool:
-    return isinstance(o, str) or (isinstance(o, dict) and isinstance(o.get("name"), str))
+    return isinstance(o, str) or (isinstance(o, dict) and isinstance(o.get("name"), str)
+                                  and ("slug" not in o or isinstance(o["slug"], str))
+                                  and ("requires" not in o or _requires(o["requires"])))
 
 
 def _feature(i: int, f) -> list[str]:
@@ -138,6 +146,21 @@ def _feature(i: int, f) -> list[str]:
     return out
 
 
+def _spell_tables(data: dict, out: list[str]) -> None:
+    for k in ("cantrips_known", "spells_known"):
+        if k in data and not by_level_table(data[k], lambda x: _int(x) and 0 <= x <= 99):
+            out.append(f"{k} must be a table of numbers by level")
+    if "prepares" in data:
+        p = data["prepares"]
+        if not isinstance(p, dict) or p.get("ability") not in ABILITIES or p.get("divisor", 1) not in (1, 2, 3):
+            out.append(f"prepares takes ability ({ABILITY_LIST}) and divisor (1, 2 or 3)")
+
+
+def _desc(data: dict, out: list[str]) -> None:
+    if "desc" in data and not _text(data["desc"]):
+        out.append("desc must be text or a list of paragraphs")
+
+
 def _caster(data: dict, out: list[str]) -> None:
     if "spellcasting_type" in data and data["spellcasting_type"] not in CASTER_TYPES:
         out.append("spellcasting_type must be one of " + ", ".join(CASTER_TYPES))
@@ -162,6 +185,7 @@ def _features_and_resources(data: dict, out: list[str]) -> None:
 
 def _class(data: dict) -> list[str]:
     out: list[str] = []
+    _desc(data, out)
     if "hit_die" in data and data["hit_die"] not in HIT_DICE:
         out.append("hit_die must be 4, 6, 8, 10 or 12")
     if "saves" in data and not (isinstance(data["saves"], list) and all(s in ABILITIES for s in data["saves"])):
@@ -176,13 +200,7 @@ def _class(data: dict) -> list[str]:
         if not isinstance(m, dict) or not (_prereqs({k: v for k, v in m.items() if k != "any"})
                                            and (any_of is None or _prereqs(any_of))):
             out.append("multiclass must map abilities to minimum scores ({wis: 13}), with `any:` for either-or")
-    for k in ("cantrips_known", "spells_known"):
-        if k in data and not by_level_table(data[k], lambda x: _int(x) and 0 <= x <= 99):
-            out.append(f"{k} must be a table of numbers by level")
-    if "prepares" in data:
-        p = data["prepares"]
-        if not isinstance(p, dict) or p.get("ability") not in ABILITIES or p.get("divisor", 1) not in (1, 2, 3):
-            out.append(f"prepares takes ability ({ABILITY_LIST}) and divisor (1, 2 or 3)")
+    _spell_tables(data, out)
     _caster(data, out)
     _features_and_resources(data, out)
     return out
@@ -192,13 +210,18 @@ def _subclass(data: dict) -> list[str]:
     out: list[str] = []
     if not _ref(data.get("class")):
         out.append("class must name the class this subclass belongs to")
+    if "spell_list" in data and not (isinstance(data["spell_list"], str) and data["spell_list"]):
+        out.append("spell_list must name the class whose spell list the subclass uses (such as wizard)")
+    _spell_tables(data, out)
+    _desc(data, out)
     _caster(data, out)
     _features_and_resources(data, out)
     return out
 
 
 def _feat(data: dict) -> list[str]:
-    out = []
+    out: list[str] = []
+    _desc(data, out)
     for k, lo, hi in (("hp_per_level", 0, 10), ("initiative", -10, 20), ("speed", -30, 60)):
         if k in data and not (_int(data[k]) and lo <= data[k] <= hi):
             out.append(f"{k} must be a whole number from {lo} to {hi}")
@@ -219,7 +242,8 @@ def _feat(data: dict) -> list[str]:
 
 
 def _race(data: dict) -> list[str]:
-    out = []
+    out: list[str] = []
+    _desc(data, out)
     if "ability_bonuses" in data and not ability_map(data["ability_bonuses"], -4, 4):
         out.append(f"ability_bonuses must map abilities to bonuses ({{dex: 2}}) ({ABILITY_LIST})")
     if "ability_bonus_options" in data:
@@ -235,8 +259,10 @@ def _race(data: dict) -> list[str]:
     if "size" in data and data["size"] not in SIZES:
         out.append("size must be one of " + ", ".join(SIZES))
     for k in ("speed", "darkvision"):
-        if k in data and not ((_int(data[k]) and 0 <= data[k] <= 300) or isinstance(data[k], str)):
-            out.append(f"{k} must be a number of feet")
+        v = data.get(k)
+        if k in data and not ((_int(v) and 0 <= v <= 300)
+                              or (isinstance(v, str) and (feet(v) > 0 or v.strip().startswith("0")))):
+            out.append(f"{k} must be a number of feet (30, or \"30 ft.\")")
     for k in ("languages", "traits", "racial_traits", "tools", "starting_proficiencies"):
         if k in data and not _names(data[k]):
             out.append(f"{k} must be a list of names")
@@ -245,13 +271,15 @@ def _race(data: dict) -> list[str]:
 
 
 def _skills(data: dict) -> list[str]:
-    if "skills" in data and not (isinstance(data["skills"], list) and all(s in SKILLS for s in data["skills"])):
+    if "skills" in data and not (isinstance(data["skills"], list)
+                                 and all(isinstance(x, str) and x in SKILLS for x in data["skills"])):
         return ["skills must be a list of skill slugs (such as perception or animal-handling)"]
     return []
 
 
 def _background(data: dict) -> list[str]:
     out = _skills(data)
+    _desc(data, out)
     for k in ("languages", "tools", "starting_proficiencies"):
         if k in data and not _names(data[k]):
             out.append(f"{k} must be a list of names")
@@ -264,4 +292,7 @@ CHECKS = {"class": _class, "subclass": _subclass, "feat": _feat, "race": _race, 
 
 def problems(kind: str, data: dict) -> list[str]:
     check = CHECKS.get(kind)
-    return check(data) if check else []
+    try:
+        return check(data) if check else []
+    except (TypeError, ValueError, AttributeError, KeyError) as e:      # a shape no check expected (review K2)
+        return [f"can't read this {kind}'s data ({type(e).__name__}: {e})"]

@@ -2677,4 +2677,18 @@ def test_phase6_packs(server):
         expect(p2.get_by_test_id("res-left-path-dice")).to_have_text("4 of 4 left")
         expect(p2.get_by_test_id("sheet-choices")).to_contain_text("Warden Style: Style B")
         expect(p2.get_by_test_id("sheet-features")).to_contain_text("Path Gift")
+
+        # review K1: a level's improvement left unpicked is owed on the sheet, and filled later
+        p2.get_by_test_id("lvl-start").click()
+        expect(p2.get_by_test_id("lvl-asi")).to_be_visible()
+        p2.get_by_test_id("lvl-apply").click()
+        owed = p2.get_by_test_id("owed-test-warden-3")
+        expect(owed).to_contain_text("Ability increase or feat to choose")
+        owed.get_by_test_id("owed-kind").select_option("feat")
+        expect(owed.get_by_test_id("owed-feat").locator("option[value='fixture-sturdy']")).to_have_count(1)
+        owed.get_by_test_id("owed-feat").select_option("fixture-sturdy")
+        shot(p2, "owed_improvement")
+        owed.get_by_test_id("owed-take").click()
+        expect(p2.get_by_test_id("owed-test-warden-3")).to_have_count(0)
+        expect(p2.get_by_test_id("sheet-feats")).to_contain_text("Fixture Sturdy")
         browser.close()

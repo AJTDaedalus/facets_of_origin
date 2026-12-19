@@ -95,7 +95,7 @@
   <p class="muted small-text">Type base scores; the race's increases are added for you.</p>
   <div class="row">
     {#each ABIL as a}
-      <label class="ab">{a.toUpperCase()} <input type="number" min="1" max="30" bind:value={abilities[a]} data-testid={`nc-${a}`} />
+      <label class="ab">{a.toUpperCase()} <input type="number" min="1" max="20" bind:value={abilities[a]} data-testid={`nc-${a}`} />
         {#if raceBonus[a] || chosen.includes(a)}<span class="bonus" data-testid={`nc-bonus-${a}`}>+{(raceBonus[a] ?? 0) + (chosen.includes(a) ? raceChoice?.amount ?? 1 : 0)}</span>{/if}</label>
     {/each}
   </div>

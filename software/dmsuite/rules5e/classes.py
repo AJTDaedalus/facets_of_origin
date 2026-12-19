@@ -52,7 +52,12 @@ def _first_level(table) -> int:
 
 
 def _desc(v) -> list[str]:
-    return [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+    """Paragraphs from text or a list of text; anything else the schema missed reads as nothing (review K2)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, list):
+        return [x for x in v if isinstance(x, str)]
+    return []
 
 
 # --- the SRD's classes in the shared shape -----------------------------------------------------------------
@@ -75,6 +80,19 @@ SRD_RESOURCES = {
 COUNT_FROM_TABLE = {"eldritch-invocations": "invocations_known"}
 
 
+def _flat(options: list) -> list:
+    """Every plain option inside nested choices and "multiple" groups."""
+    out = []
+    for x in options:
+        if isinstance(x, dict) and isinstance(x.get("choice"), dict):
+            out += _flat((x["choice"].get("from") or {}).get("options", []))
+        elif isinstance(x, dict) and isinstance(x.get("items"), list):
+            out += _flat(x["items"])
+        else:
+            out.append(x)
+    return out
+
+
 def _options(fs: dict) -> tuple[int, list[dict], str] | None:
     """(count, options, type) from an SRD feature's `feature_specific`, or None when it has no choice."""
     for key in ("subfeature_options", "expertise_options", "enemy_type_options", "terrain_type_options"):
@@ -86,8 +104,7 @@ def _options(fs: dict) -> tuple[int, list[dict], str] | None:
         nested = [x["choice"] for x in raw if isinstance(x, dict) and isinstance(x.get("choice"), dict)]
         if nested:              # "two skills, or one skill and thieves' tools": the larger pick, every option
             count = max(int(n.get("choose", 1)) for n in nested)
-            raw = [y for n in nested for y in (n.get("from") or {}).get("options", [])] + \
-                [x for x in raw if not (isinstance(x, dict) and "choice" in x)]
+            raw = _flat(raw)
         for x in raw:
             if isinstance(x, str):
                 opts.append({"slug": x, "name": x.capitalize()})
@@ -108,6 +125,17 @@ def _srd_features() -> dict:
     return {f["index"]: f for f in R._srd("Features")}
 
 
+def _srd_requires(slug: str) -> dict:
+    """An SRD option's prerequisites (invocations: a warlock level, a pact boon, a spell) in the pack shape."""
+    out: dict = {}
+    for p in _srd_features().get(slug, {}).get("prerequisites") or []:
+        if p.get("type") == "level":
+            out["level"] = int(p["level"])
+        elif p.get("type") in ("feature", "spell"):
+            out[p["type"]] = str(p[p["type"]]).rstrip("/").rsplit("/", 1)[-1]
+    return out
+
+
 def _srd_level_features(cls: str, subclass: str | None) -> list[dict]:
     feats = _srd_features()
     out = []
@@ -125,6 +153,7 @@ def _srd_level_features(cls: str, subclass: str | None) -> list[dict]:
                     count = {l2["level"]: l2["class_specific"][key] for l2 in R._srd("Levels")
                              if l2["class"]["index"] == cls and "subclass" not in l2
                              and (l2.get("class_specific") or {}).get(key)}
+                opts = [{**o, "requires": r} if (r := _srd_requires(o["slug"])) else o for o in opts]
                 row["choose"] = {"count": count, "options": opts, "type": kind}
             out.append(row)
     return out
@@ -181,7 +210,8 @@ def _pack_features(raw) -> list[dict]:
         if ch:
             row["choose"] = {"count": ch.get("count", 1), "type": ch.get("type", "feature"),
                              "options": [{"slug": o, "name": o} if isinstance(o, str) else
-                                         {"slug": o.get("slug") or slugify(o["name"]), "name": o["name"]}
+                                         {"slug": o.get("slug") or slugify(o["name"]), "name": o["name"],
+                                          **({"requires": o["requires"]} if o.get("requires") else {})}
                                          for o in ch.get("options", [])]}
         out.append(row)
     return out
@@ -192,6 +222,9 @@ def _multiclass(m) -> dict | None:
         return None
     if isinstance(m.get("any"), dict):
         return {"any": True, "needs": [(a, int(v)) for a, v in m["any"].items()]}
+    if isinstance(m.get("any"), list):              # the SRD's own shape (review K8)
+        return {"any": True, "needs": [(ref(x.get("ability_score")), int(x.get("minimum_score", 0)))
+                                       for x in m["any"] if isinstance(x, dict) and x.get("ability_score")]}
     return {"any": False, "needs": [(a, int(v)) for a, v in m.items() if a in R.ABILITIES]}
 
 
@@ -275,10 +308,24 @@ def _subclass_rules(sub: str, look=None) -> dict:
     if data.get("class"):
         out["class"] = ref(data["class"])
     out.update(_caster_keys(data))
+    for k in ("spell_list", "cantrips_known", "spells_known", "prepares"):         # review K4
+        if k in data:
+            out[k] = data[k]
     if "features" in data:
         out["features"] = _pack_features(data["features"])
     if "resources" in data:
         out["resources"] = data["resources"]
+    return out
+
+
+def casting_rules(entry, look=None) -> dict:
+    """The class's rules with its subclass's spell tables and list filled in where the class has none, for a
+    subclass that makes its class a caster (review K4)."""
+    out = dict(class_rules(entry.cls, look))
+    sub = subclass_rules(entry.subclass, look)
+    for k in ("spell_list", "cantrips_known", "spells_known", "prepares"):
+        if not out.get(k) and sub.get(k):
+            out[k] = sub[k]
     return out
 
 
@@ -358,11 +405,16 @@ def bonus_options(race: dict) -> tuple[int, list[str], int] | None:
 
 
 # SRD racial traits that move a number (applied only to sheets built under these rules, like the bonuses)
-SRD_RACE_HP = {"hill-dwarf": 1}                         # Dwarven Toughness: +1 hit point per level
+SRD_TRAIT_HP = {"dwarven-toughness": 1}                # Dwarven Toughness: +1 hit point per level
 
 
 def _race_hp(slug: str, d: dict) -> int:
-    return int(d.get("hp_per_level") or 0) + SRD_RACE_HP.get(slug, 0) if d else 0
+    """A race's hit points per level: its own `hp_per_level`, or an SRD trait it lists (review K9)."""
+    if not d:
+        return 0
+    own = d.get("hp_per_level")
+    traits = {slugify(ref(t)) for t in (d.get("traits") or []) + (d.get("racial_traits") or []) if ref(t)}
+    return (own if isinstance(own, int) else 0) + sum(n for t, n in SRD_TRAIT_HP.items() if t in traits)
 
 
 def race_of(slug: str, look) -> dict:
@@ -447,15 +499,17 @@ def scores(sheet, look) -> tuple[dict[str, int], list[dict]]:
     if getattr(sheet, "base_abilities", False):
         race = race_of(sheet.race, look)
         name = race.get("name") or sheet.race
-        for a, n in race["_bonuses"].items():
-            if a in start and n:
-                start[a] += n
-                sources.append({"ability": a, "amount": n, "from": name})
-        for a, n in (sheet.bonus_choices or {}).items():
-            start[a] += n
-            sources.append({"ability": a, "amount": n, "from": f"{name} (chosen)"})
+        racial = [(a, n, name) for a, n in race["_bonuses"].items() if a in start and n] + \
+            [(a, n, f"{name} (chosen)") for a, n in (sheet.bonus_choices or {}).items()]
+        for a, n, why in racial:                    # capped at 20 like the rest (review K6)
+            before = start[a]
+            start[a] = max(before, min(20, before + n)) if n > 0 else before + n
+            if start[a] != before:
+                sources.append({"ability": a, "amount": start[a] - before, "from": why})
     out = dict(start)
     for adv in sheet.advances:
+        if adv.pending:
+            continue
         inc = dict(adv.abilities) if not adv.feat else \
             feat_increase(look.get("feat", adv.feat) or {} if look is not None else {}, adv.abilities)
         for a, n in inc.items():
@@ -522,9 +576,59 @@ def _field(x, k):
     return x.get(k) if isinstance(x, dict) else getattr(x, k)
 
 
-def open_choices(entry, level: int, recorded, look) -> list[dict]:
+def proficient_skills(sheet, look) -> set[str]:
+    """Skills the sheet is proficient in: marked, or granted by race and background on a base-score sheet."""
+    out = {k for k, v in sheet.skills.items() if v != "none"}
+    if getattr(sheet, "base_abilities", False):
+        out |= set(race_of(sheet.race, look)["_skills"]) | set(background_of(sheet.background, look)["skills"])
+    return out
+
+
+def _unmet(option: dict, cls: str, level: int, recorded, sheet, look) -> str | None:
+    """What an option still needs (review K3): a class level, a feature or choice, a spell on the sheet."""
+    req = option.get("requires") or {}
+    need = []
+    if req.get("level") and level < req["level"]:
+        need.append(f"{cls} level {req['level']}")
+    if req.get("feature"):
+        have = {_field(r, "choice") for r in recorded} | {_field(r, "feature") for r in recorded}
+        if sheet is not None:
+            have |= {f["slug"] for c in sheet.classes for f in class_rules(c.cls, look).get("features", [])
+                     if f["level"] <= c.level}
+        if req["feature"] not in have:
+            need.append(_srd_features().get(req["feature"], {}).get("name") or req["feature"].replace("-", " "))
+    if req.get("spell"):
+        spells = {sp.slug for sp in sheet.spells} if sheet is not None else set()
+        if req["spell"] not in spells:
+            d = look.get("spell", req["spell"]) if look is not None else None
+            need.append((d or {}).get("name") or req["spell"].replace("-", " "))
+    return " and ".join(need) or None
+
+
+def _expertise_ok(option: dict, sheet, look, taken: set) -> str | None:
+    slug = option["slug"]
+    if not slug.startswith("skill-") or sheet is None:
+        return None
+    if slug[6:] not in proficient_skills(sheet, look):
+        return f"Expertise needs a skill {sheet.name} is proficient in, and {slug[6:].replace('-', ' ')} isn't one"
+    if slug in taken:
+        return f"{slug[6:].replace('-', ' ')} already has expertise"
+    return None
+
+
+def _expert_taken(recorded, look, sheet, but: str | None = None) -> set:
+    """Skills already given expertise by any Expertise feature (a second feature can't repeat them)."""
+    if sheet is None:
+        return set()
+    feats = {f["slug"]: f for c in sheet.classes for f in _choice_features(c, look)}
+    return {_field(r, "choice") for r in recorded if _field(r, "feature") != but
+            and feats.get(_field(r, "feature"), {}).get("choose", {}).get("type") == "expertise"}
+
+
+def open_choices(entry, level: int, recorded, look, sheet=None) -> list[dict]:
     """The named choices a class (and its subclass) asks for by `level` that aren't all made yet: feature,
-    name, how many are still to pick, and the options not yet taken."""
+    name, how many are still to pick, and the options not yet taken whose prerequisites are met. With the
+    sheet, expertise is offered only in proficient skills."""
     out = []
     for f in _choice_features(entry, look):
         if f["level"] > level:
@@ -534,8 +638,13 @@ def open_choices(entry, level: int, recorded, look) -> list[dict]:
                  if _field(r, "cls") == entry.cls and _field(r, "feature") == f["slug"]]
         if need - len(taken) <= 0:
             continue
+        expert = f["choose"].get("type") == "expertise"
+        other = _expert_taken(recorded, look, sheet, f["slug"]) if expert else set()
+        opts = [o for o in f["choose"]["options"] if o["slug"] not in taken
+                and not _unmet(o, entry.cls, level, recorded, sheet, look)
+                and not (expert and _expertise_ok(o, sheet, look, other))]
         out.append({"feature": f["slug"], "name": f["name"], "count": need - len(taken), "cls": entry.cls,
-                    "options": [o for o in f["choose"]["options"] if o["slug"] not in taken]})
+                    "options": opts})
     return out
 
 
@@ -570,6 +679,14 @@ def check_choice(sheet, ch, look) -> str | None:
     opts = {o["slug"]: o for o in f["choose"]["options"]}
     if ch.choice not in opts:
         return f"{ch.choice} isn't an option for {f['name']}"
+    unmet = _unmet(opts[ch.choice], ch.cls, entry.level, sheet.choices, sheet, look)
+    if unmet:
+        name = opts[ch.choice]["name"].split(": ", 1)[-1]
+        return f"{name} needs {unmet}"
+    if f["choose"].get("type") == "expertise":
+        why = _expertise_ok(opts[ch.choice], sheet, look, _expert_taken(sheet.choices, look, sheet, f["slug"]))
+        if why:
+            return why
     same = [c for c in sheet.choices if c.cls == ch.cls and c.feature == ch.feature]
     if sum(1 for c in same if c.choice == ch.choice) > 1:
         return f"{opts[ch.choice]['name']} is already chosen for {f['name']}"
@@ -583,3 +700,26 @@ def check_choice(sheet, ch, look) -> str | None:
 def style_bonuses(choices: list[dict]) -> dict:
     picked = {c["choice"].rsplit("fighting-style-", 1)[-1] for c in choices if "fighting-style-" in c["choice"]}
     return {"armored_ac": 1 if "defense" in picked else 0, "ranged_to_hit": 2 if "archery" in picked else 0}
+
+
+def owed_rows(sheet) -> list[dict]:
+    """Improvements a level gave that the player hasn't picked yet (review K1)."""
+    return [{"cls": a.cls, "level": a.level, "text": "Ability increase or feat to choose"}
+            for a in sheet.advances if a.pending]
+
+
+def rebase(sheet, look, on: bool) -> dict:
+    """The changes that switch a sheet to base scores (or back) without moving its numbers (review K5): the
+    race's bonuses and chosen bonuses come off the stored scores, and its hit points per level off the HP
+    bonus. A skill the race or background grants that the old sheet didn't mark becomes proficient, which is
+    the one number that can move: the flag can't tell a forgotten mark from a deliberate one."""
+    race = race_of(sheet.race, look)
+    bonus = dict(race["_bonuses"])
+    for a, n in (sheet.bonus_choices or {}).items():
+        bonus[a] = bonus.get(a, 0) + n
+    sign = -1 if on else 1
+    abilities = {a: max(1, min(30, v + sign * bonus.get(a, 0))) for a, v in sheet.abilities.items()}
+    level = sum(c.level for c in sheet.classes)
+    update = {"abilities": abilities, "base_abilities": on,
+              "hp_max_bonus": max(-50, min(200, sheet.hp_max_bonus + sign * race["_hp_per_level"] * level))}
+    return update

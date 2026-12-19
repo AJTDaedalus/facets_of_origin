@@ -1047,3 +1047,7 @@ language list does); feats taken outside an ASI level (a variant race's) aren't 
 
 Gate: `python -m dmsuite check` passed on 7eebf6c: svelte-check and the build clean (0 errors, 0 warnings),
 1415 unit tests and 24 browser flows.
+
+### 6.6 review (K1–K12), 2026-12-19
+
+The review in `docs/REVIEW_dmsuite_p6_packs.md` found five Important gaps and seven Nits; its Outcomes section has a line for each. An ASI level taken without a pick now leaves an owed improvement on the sheet, which the player fills later through `POST .../advances` with the level-up checks. The pack schema checks every key the engine reads, and anything odd that still gets through reaches the player as a readable 422, not a 500; a fuzz test runs eight bad values through every key of five kinds. Invocation prerequisites come from the SRD data and filter the offer and the apply. A caster subclass can carry `spell_list` and its own spell tables, and without a list any list is allowed with a note. A GM switching `base_abilities` gets the stored scores converted so the numbers stay put, from a checkbox on the sheet; a granted skill the old sheet never marked still becomes proficient. Smaller fixes: racial bonuses cap at 20, expertise only in proficient skills, the SRD list shape for `multiclass: any`, Dwarven Toughness by trait, a hidden text reason on raised scores, and `Lookup.all` without the 200 limit. Unknown pack keys still load silently (no warning level on the pack status yet). The browser flow gained the owed-improvement step, and the screenshots were taken again.

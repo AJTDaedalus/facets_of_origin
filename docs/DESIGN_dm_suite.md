@@ -142,8 +142,12 @@ Sheets only see packs marked `audience: all`.
   `resources`, `multiclass` (`{wis: 13}`, or `{any: {str: 13, dex: 13}}`), `spellcasting_type` (`full`,
   `half`, `half_round_up`, `third`, `pact`), `spellcasting_ability`, `cantrips_known` and `spells_known` (tables
   by level) or `prepares` (`{ability: int, divisor: 2}`).
-- **subclass:** `class` (required), `features`, `resources`, `spellcasting_type` and `spellcasting_ability`.
-  A third-caster subclass gets slots once it's chosen.
+- **subclass:** `class` (required), `features`, `resources`, `spellcasting_type`, `spellcasting_ability`, and
+  for a subclass that makes its class a caster `spell_list` (the class whose list it learns from, such as
+  wizard), `cantrips_known`, `spells_known` or `prepares`. A third-caster subclass gets slots once it's chosen;
+  without a `spell_list` any class's list is allowed, and the sheet says so.
+- **choice options** may carry `requires` (`{level: 5, feature: some-option, spell: some-spell}`), checked when
+  offered and when taken, as the SRD's invocation prerequisites are.
 - **resource:** `id`, `name`, `max` (a number, a table by level, or `{ability: cha, min: 1}`), `refill`
   (`short`, `long` or `long_part_short` with `short_regain`), and optionally `level` (the first class level it
   appears at), `die` (a die or a table of dice by level), `unit` and `detail`. A subclass resource counts its
@@ -197,11 +201,14 @@ entries:
            languages: [common, Test Tongue], traits: [Quiet Step], skills: [stealth]}
 ```
 
-The sheet stores what the player decided: `advances` (an increase or a feat at an ASI level), `choices`
+The sheet stores what the player decided: `advances` (an increase or a feat at an ASI level, or one owed with
+`pending: true` until the player fills it through `POST .../advances`), `choices`
 (`{cls, level, feature, choice}` for each named pick), `bonus_choices` (a race's ability choice), and the
 extra `languages` and `tools`. A sheet carries `base_abilities: true` when its scores are base scores, which
 the builder sets on every new character, so racial bonuses and the race's and background's skills apply on
-top. A sheet stored before 6.6 doesn't have the flag and keeps its typed scores (P6-D8).
+top. A sheet stored before 6.6 doesn't have the flag and keeps its typed scores (P6-D8). A GM can switch the flag
+on the sheet; the server then takes the race's bonuses off the stored scores (or puts them back), so the
+derived numbers stay where they were.
 
 ## 4. Phases
 

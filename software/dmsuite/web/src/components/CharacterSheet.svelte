@@ -120,7 +120,9 @@
     const cls = spellClass || casters[0];
     const q = encodeURIComponent(spellQuery.trim());
     // the class's own list up to the level it learns, filtered on the server before the limit (review S13)
-    const filter = source === "class" ? `&class=${cls}&level_max=${d.spell_limits[cls]?.max_level ?? 9}` : "";
+    // the class's list (or a subclass's `spell_list`); a pack class with no list searches every list (review K4)
+    const lim = d.spell_limits[cls];
+    const filter = source === "class" ? `${lim?.any_list ? "" : `&class=${lim?.list ?? cls}`}&level_max=${lim?.max_level ?? 9}` : "";
     const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40${filter}&q=${q}`);
     if (mine === searchSeq) spellHits = got;
   }
@@ -252,6 +254,32 @@
       resetPicks();
       onChanged?.();
     } catch (err) { error = (err as Error).message; }
+  }
+  // an improvement a level left owed (review K1): filled later through its own route, checked as at level-up
+  let owedKind = $state<"" | "plus2" | "plus1" | "feat">("");
+  let owedA = $state("");
+  let owedB = $state("");
+  let owedFeat = $state("");
+  let owedFeatAbility = $state("");
+  let owedFeatFrom = $state<string[] | null>(null);
+  let owedAmount = $state(1);
+  let featList = $state<{ slug: string; name: string }[]>([]);
+  async function loadFeats() {
+    if (!featList.length) featList = await api("GET", `/api/campaigns/${campaign}/compendium?kind=feat&limit=200`);
+  }
+  async function pickOwedFeat() {
+    owedFeatAbility = ""; owedFeatFrom = null;
+    if (!owedFeat) return;
+    const f = await api("GET", `/api/campaigns/${campaign}/compendium/feat/${owedFeat}`);
+    const inc = f.data.ability_increase;
+    if (inc && Array.isArray(inc.from)) { owedFeatFrom = inc.from; owedAmount = inc.amount ?? 1; }
+  }
+  function fillOwed(o: { cls: string; level: number }) {
+    const body: any = { cls: o.cls, level: o.level, abilities: {} };
+    if (owedKind === "plus2" && owedA) body.abilities = { [owedA]: 2 };
+    else if (owedKind === "plus1" && owedA && owedB) body.abilities = { [owedA]: 1, [owedB]: 1 };
+    else if (owedKind === "feat" && owedFeat) { body.feat = owedFeat; if (owedFeatAbility) body.abilities = { [owedFeatAbility]: owedAmount }; }
+    act("/advances", body).then(() => { if (!error) { owedKind = ""; owedA = ""; owedB = ""; owedFeat = ""; } });
   }
   // tools and languages the player picked (beyond race and background)
   let newLang = $state("");
@@ -407,6 +435,7 @@
             <span class="small-text" title={lim.why}>{lim.kind === "prepared" ? "prepared" : "known"} {lim.count}{lim.max !== null ? ` of ${lim.max}` : ""}</span>
             {#if lim.cantrips_max}<span class="small-text">cantrips {lim.cantrips} of {lim.cantrips_max}</span>{/if}
             {#if lim.why}<span class="muted small-text">({lim.why})</span>{/if}
+            {#if lim.note}<span class="muted small-text" data-testid={`spell-note-${cls}`}>{lim.note}</span>{/if}
           </div>
         {/each}
         {#if d.slots.length || d.pact.slots}
@@ -501,12 +530,18 @@
           {@const sm = d.roll_modes?.saves?.[a]}
           <div class="line">
             <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check", cm)}>
-              {a.toUpperCase()} <span title={sourceLine(a) ? `${s.abilities[a]} base, ${sourceLine(a)}` : undefined} data-testid={`score-${a}`}>{d.abilities?.[a] ?? s.abilities[a]}{#if sourceLine(a)}<sup aria-label={`raised: ${sourceLine(a)}`}>↑</sup>{/if}</span> ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+              {a.toUpperCase()} <span title={sourceLine(a) ? `${s.abilities[a]} base, ${sourceLine(a)}` : undefined} data-testid={`score-${a}`}>{d.abilities?.[a] ?? s.abilities[a]}{#if sourceLine(a)}<sup aria-hidden="true">↑</sup><span class="visually-hidden">, raised: {sourceLine(a)}</span>{/if}</span> ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
             <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
                     data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
         <p class="muted">Passive Perception {d.passive_perception}</p>
+        {#if isGm}
+          <!-- review K5: the server converts the stored scores so the numbers don't move -->
+          <label class="small-text" title="On: the stored scores are base scores and the race's bonuses are added; switching converts them">
+            <input type="checkbox" checked={!!s.base_abilities} data-testid="base-abilities"
+              onchange={(e) => save((sh) => (sh.base_abilities = (e.target as HTMLInputElement).checked))} /> base scores (race adds its bonuses)</label>
+        {/if}
       </section>
       <section>
         <h4>Skills</h4>
@@ -560,6 +595,31 @@
     <details class="fold" open data-testid="sheet-gains">
       <summary><b>Feats, proficiencies and languages</b>
         <span class="muted">{[d.size, ...(d.feats ?? []).map((f: any) => f.name)].filter(Boolean).join(" · ")}</span></summary>
+      {#each d.owed ?? [] as o (o.cls + o.level)}
+        <fieldset class="lvl-pick owed" data-testid={`owed-${o.cls}-${o.level}`}>
+          <legend>{o.text} <span class="muted small-text">{o.cls} {o.level}</span></legend>
+          <select bind:value={owedKind} aria-label="Increase or feat" data-testid="owed-kind" onchange={loadFeats}>
+            <option value="">choose</option><option value="plus2">+2 to one ability</option>
+            <option value="plus1">+1 to two abilities</option><option value="feat">a feat</option></select>
+          {#if owedKind === "plus2" || owedKind === "plus1"}
+            <select bind:value={owedA} aria-label="Ability to raise" data-testid="owed-a"><option value="">ability</option>
+              {#each ABIL as a}<option value={a} disabled={d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+          {/if}
+          {#if owedKind === "plus1"}
+            <select bind:value={owedB} aria-label="Second ability to raise" data-testid="owed-b"><option value="">ability</option>
+              {#each ABIL as a}<option value={a} disabled={a === owedA || d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+          {/if}
+          {#if owedKind === "feat"}
+            <select bind:value={owedFeat} aria-label="Feat" data-testid="owed-feat" onchange={pickOwedFeat}><option value="">choose a feat</option>
+              {#each featList as f}<option value={f.slug}>{f.name}</option>{/each}</select>
+            {#if owedFeatFrom}
+              <select bind:value={owedFeatAbility} aria-label="Ability the feat raises" data-testid="owed-feat-ability"><option value="">ability</option>
+                {#each owedFeatFrom as a}<option value={a}>{ABIL_NAME[a]}</option>{/each}</select>
+            {/if}
+          {/if}
+          <button class="small" onclick={() => fillOwed(o)} data-testid="owed-take">Take it</button>
+        </fieldset>
+      {/each}
       <div class="gains">
         {#if d.feats?.length}
           <div data-testid="sheet-feats"><h5>Feats</h5>
@@ -652,7 +712,7 @@
         {#if preview.asi}
           <fieldset class="lvl-pick" data-testid="lvl-asi"><legend>Ability score improvement</legend>
             <select bind:value={asiKind} aria-label="Increase or feat" data-testid="lvl-asi-kind">
-              <option value="">decide later</option><option value="plus2">+2 to one ability</option>
+              <option value="">decide later (owed on the sheet)</option><option value="plus2">+2 to one ability</option>
               <option value="plus1">+1 to two abilities</option><option value="feat">a feat</option></select>
             {#if asiKind === "plus2" || asiKind === "plus1"}
               <select bind:value={asiA} aria-label="Ability to raise" data-testid="lvl-asi-a"><option value="">ability</option>

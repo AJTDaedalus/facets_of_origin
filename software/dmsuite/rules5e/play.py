@@ -146,6 +146,14 @@ def spell_limits(classes: dict[str, int], abilities: dict, ctypes: dict[str, str
                                      if own.get("prepares") and cls not in R.SPELL_ABILITY else None)
         top = max_spell_level(cls, level, ctype or ("pact" if cls == "warlock" else None))
         row = {"cantrips_max": cantrips or 0, "max_level": top}
+        # whose list the class learns from (review K4): its own, a subclass's `spell_list`, or any with a note
+        if cls in R.SPELL_ABILITY:
+            row["list"] = cls
+        elif own.get("spell_list"):
+            row["list"] = str(own["spell_list"])
+        else:
+            row.update(list=cls, any_list=True,
+                       note="the pack names no spell list for this class, so any class's list is allowed")
         if prep:
             ab, div = prep
             m = R.ability_mod(abilities[ab])
@@ -226,8 +234,9 @@ def check_spells(sheet, look, casting: list[str], limits: dict, old=None) -> Non
         listed = _classes_of(data)
         if sp.source == "subclass":                    # a domain or oath list may hold other classes' spells
             continue
-        if listed and cls not in listed:
-            raise SheetError(f"{name} isn't on the {cls} spell list")
+        own_list = limits[cls].get("list", cls)
+        if listed and not limits[cls].get("any_list") and own_list not in listed:
+            raise SheetError(f"{name} isn't on the {own_list} spell list")
         lvl, top = int(data.get("level", 0)), limits[cls]["max_level"]
         if lvl > top:
             level = {c.cls: c.level for c in sheet.classes}[cls]

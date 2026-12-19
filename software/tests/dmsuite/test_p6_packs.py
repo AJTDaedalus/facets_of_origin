@@ -509,7 +509,8 @@ def test_t625_old_level_up_without_choices_still_works(world, client):
     c = create(client, t, cid)
     url = f"/api/campaigns/{cid}/characters/{c['id']}/level-up"
     r = client.post(url, json={"cls": "fighter", "version": c["version"]}, headers=auth(t["player"]))
-    assert r.status_code == 200 and r.json()["sheet"].get("advances", []) == []
+    # review K1: the level's improvement isn't dropped; it's owed until the player picks it
+    assert r.status_code == 200 and r.json()["sheet"]["advances"] == [{"cls": "fighter", "level": 4, "pending": True}]
 
 
 def test_t625_pack_class_level_up_through_the_route(world, client, campaigns_root):
@@ -557,3 +558,212 @@ def test_t624_skill_proficiency_marks_include_grants(look):
     d = derive(sheet(one("fighter", 3), background="acolyte", base_abilities=True), look)
     assert d["skill_prof"]["insight"] == "proficient" and d["skill_prof"]["athletics"] == "proficient"
     assert "arcana" not in d["skill_prof"]
+
+
+# --- review K1-K12 (docs/REVIEW_dmsuite_p6_packs.md) ------------------------------------------------------
+def lvl_url(cid, c):
+    return f"/api/campaigns/{cid}/characters/{c['id']}"
+
+
+def test_k1_an_asi_level_without_a_pick_leaves_an_owed_advance(world, client, campaigns_root):
+    t, cid = world["tokens"], world["cid"]
+    write_pack(campaigns_root / "vale")
+    c = create(client, t, cid)                                                   # fighter 3
+    r = client.post(lvl_url(cid, c) + "/level-up", json={"cls": "fighter", "version": c["version"]},
+                    headers=auth(t["player"])).json()
+    assert r["sheet"]["advances"] == [{"cls": "fighter", "level": 4, "pending": True}]
+    assert r["derived"]["owed"] == [{"cls": "fighter", "level": 4, "text": "Ability increase or feat to choose"}]
+    assert r["derived"]["abilities"] == c["derived"]["abilities"]
+    # a half-made pick is owed too, not dropped
+    c2 = create(client, t, cid)
+    r2 = client.post(lvl_url(cid, c2) + "/level-up", json={"cls": "fighter", "version": c2["version"],
+                                                           "advance": {"abilities": {}}}, headers=auth(t["player"]))
+    assert r2.status_code == 200 and r2.json()["sheet"]["advances"][0]["pending"] is True
+    # the player fills it later, checked as at level-up
+    bad = client.post(lvl_url(cid, c) + "/advances", json={"cls": "fighter", "level": 4, "abilities": {"str": 3}},
+                      headers=auth(t["player"]))
+    assert bad.status_code == 422 and "+2, or +1 and +1" in bad.json()["detail"]
+    ok = client.post(lvl_url(cid, c) + "/advances", json={"cls": "fighter", "level": 4, "feat": "fixture-sturdy"},
+                     headers=auth(t["player"])).json()
+    assert ok["sheet"]["advances"] == [{"cls": "fighter", "level": 4, "feat": "fixture-sturdy"}]
+    assert ok["derived"]["owed"] == [] and ok["derived"]["feats"][0]["slug"] == "fixture-sturdy"
+    # only an owed one can be filled: not a second time, not a level that isn't owed
+    again = client.post(lvl_url(cid, c) + "/advances", json={"cls": "fighter", "level": 4, "abilities": {"str": 2}},
+                        headers=auth(t["player"]))
+    assert again.status_code == 409 and "no improvement owed" in again.json()["detail"]
+    assert client.post(lvl_url(cid, c) + "/advances", json={"cls": "fighter", "level": 4, "abilities": {"str": 2}},
+                       headers=auth(t["spectator"])).status_code == 403
+
+
+def test_k1_a_pending_advance_carries_no_pick(look):
+    with pytest.raises(SheetError, match="owed"):
+        check_choices(sheet(one("fighter", 4), advances=[{"cls": "fighter", "level": 4, "pending": True,
+                                                          "abilities": {"str": 2}}]), look)
+
+
+BAD_VALUES = [5, "x", {"a": 1}, [1], [{"a": 1}], None, True, -3]
+KEYS = {
+    "class": ["hit_die", "saves", "subclass_level", "asi_levels", "features", "resources", "multiclass",
+              "spellcasting_type", "spellcasting_ability", "cantrips_known", "spells_known", "prepares", "desc"],
+    "subclass": ["features", "resources", "spellcasting_type", "spellcasting_ability", "spell_list",
+                 "cantrips_known", "spells_known", "prepares", "desc"],
+    "feat": ["desc", "prerequisites", "ability_increase", "hp_per_level", "initiative", "passive", "speed"],
+    "race": ["ability_bonuses", "ability_bonus_options", "size", "speed", "darkvision", "languages", "traits",
+             "skills", "tools", "hp_per_level", "desc", "starting_proficiencies"],
+    "background": ["skills", "tools", "languages", "starting_proficiencies", "desc"],
+}
+
+
+@pytest.mark.parametrize("kind", sorted(KEYS))
+def test_k2_no_bad_value_reaches_the_engine(kind, srd, tmp_path, world, client, campaigns_root):
+    """Each key the engine reads, set to odd values: the schema refuses it, or the engine reads it without
+    a 500, on the sheet and on a level-up preview."""
+    t, cid = world["tokens"], world["cid"]
+    base = {"class": WARDEN, "subclass": WARDEN_PATH, "feat": STURDY, "race": LINEAGE, "background": BACKGROUND}[kind]
+    for key in KEYS[kind]:
+        for value in BAD_VALUES:
+            entry = {**base, "data": {**base["data"], key: value}}
+            write_pack(campaigns_root / "vale", [WARDEN, WARDEN_PATH, STURDY, LINEAGE, BACKGROUND, entry]
+                       if kind not in ("class", "subclass") else
+                       [e for e in (WARDEN, WARDEN_PATH) if e["kind"] != kind] + [entry, STURDY, LINEAGE, BACKGROUND],
+                       name="fuzz")
+            sheet_in = {**FIGHTER, "race": "test-lineage", "background": "test-background", "base_abilities": True,
+                        "classes": [{"cls": "test-warden", "level": 3, "subclass": "test-warden-path"}],
+                        "advances": [{"cls": "test-warden", "level": 3, "feat": "fixture-sturdy"}]}
+            r = client.post(f"/api/campaigns/{cid}/characters", json=sheet_in, headers=auth(t["dm"]))
+            assert r.status_code in (200, 422), (key, value, r.status_code, r.text)
+            if r.status_code == 200:
+                ch = r.json()
+                for path in ("", "/level-up?cls=test-warden", "/level-up?cls=fighter"):
+                    got = client.get(lvl_url(cid, ch) + path, headers=auth(t["dm"]))
+                    assert got.status_code in (200, 422), (key, value, path, got.status_code, got.text)
+                client.delete(lvl_url(cid, ch), headers=auth(t["dm"]))
+
+
+def test_k2_feat_desc_is_checked(tmp_path):
+    entries, errors = errors_for(tmp_path, {**STURDY, "data": {"desc": 5}})
+    assert entries == [] and "desc" in errors[0]
+
+
+def test_k3_invocation_prerequisites_on_offer_and_apply(look):
+    lock = sheet(one("warlock", 2), spells=[])
+    got = {c["feature"]: c for c in C.open_choices(lock.classes[0], 2, [], look, lock)}
+    offered = [o["slug"] for o in got["eldritch-invocations"]["options"]]
+    assert "eldritch-invocation-lifedrinker" not in offered and "eldritch-invocation-thirsting-blade" not in offered
+    assert "eldritch-invocation-agonizing-blast" not in offered                    # needs Eldritch Blast
+    assert "eldritch-invocation-armor-of-shadows" in offered
+    with_blast = sheet(one("warlock", 2), spells=[{"slug": "eldritch-blast"}])
+    got = {c["feature"]: c for c in C.open_choices(with_blast.classes[0], 2, [], look, with_blast)}
+    assert "eldritch-invocation-agonizing-blast" in [o["slug"] for o in got["eldritch-invocations"]["options"]]
+    blade5 = sheet(one("warlock", 5), choices=[{"cls": "warlock", "level": 3, "feature": "pact-boon",
+                                                "choice": "pact-of-the-blade"}])
+    got = {c["feature"]: c for c in C.open_choices(blade5.classes[0], 5, blade5.choices, look, blade5)}
+    assert "eldritch-invocation-thirsting-blade" in [o["slug"] for o in got["eldritch-invocations"]["options"]]
+    with pytest.raises(SheetError, match="Lifedrinker needs warlock level 12 and Pact of the Blade"):
+        check_choices(sheet(one("warlock", 2), choices=[{"cls": "warlock", "level": 2, "feature": "eldritch-invocations",
+                                                          "choice": "eldritch-invocation-lifedrinker"}]), look)
+
+
+def test_k3_refused_through_the_route(world, client):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, {**FIGHTER, "classes": one("warlock", 1), "abilities": {**FIGHTER["abilities"], "cha": 14}})
+    r = client.post(lvl_url(cid, c) + "/level-up", json={"cls": "warlock", "version": c["version"], "choices": [
+        {"feature": "eldritch-invocations", "choice": "eldritch-invocation-thirsting-blade"}]}, headers=auth(t["player"]))
+    assert r.status_code == 422 and "needs warlock level 5" in r.json()["detail"]
+
+
+LISTED = {"kind": "subclass", "slug": "listed-third-path", "name": "Listed Third Path", "data": {
+    "class": "fighter", "spellcasting_type": "third", "spellcasting_ability": "int", "spell_list": "wizard",
+    "cantrips_known": {3: 2, 10: 3}, "spells_known": {3: 3, 4: 4, 7: 5}}}
+
+
+def test_k4_a_caster_subclass_carries_its_list_and_tables(srd, tmp_path):
+    write_pack(tmp_path, ENTRIES + [LISTED])
+    store = PackStore()
+    store.ensure(1, tmp_path)
+    look = Lookup(srd, store, 1)
+    s = sheet(one("fighter", 7, "listed-third-path"), spells=[{"slug": "fire-bolt"}, {"slug": "magic-missile"},
+                                                               {"slug": "shield"}])
+    check_choices(s, look)
+    lim = derive(s, look)["spell_limits"]["fighter"]
+    assert (lim["cantrips_max"], lim["max"], lim["max_level"], lim["kind"]) == (2, 5, 2, "known")
+    with pytest.raises(SheetError, match="isn't on the wizard spell list"):
+        check_choices(sheet(one("fighter", 7, "listed-third-path"), spells=[{"slug": "cure-wounds"}]), look)
+    with pytest.raises(SheetError, match="knows 2 fighter cantrips"):
+        check_choices(sheet(one("fighter", 7, "listed-third-path"),
+                            spells=[{"slug": "fire-bolt"}, {"slug": "light"}, {"slug": "ray-of-frost"}]), look)
+
+
+def test_k4_without_a_list_any_list_with_a_note(look):
+    s = sheet(one("fighter", 7, "third-caster-path"), spells=[{"slug": "magic-missile"}, {"slug": "cure-wounds"}])
+    check_choices(s, look)
+    lim = derive(s, look)["spell_limits"]["fighter"]
+    assert lim["any_list"] is True and "any class's list" in lim["note"]
+
+
+def test_k5_turning_base_abilities_on_keeps_the_numbers(world, client):
+    t, cid = world["tokens"], world["cid"]
+    old = {**FIGHTER, "race": "hill-dwarf", "classes": one("fighter", 4),         # an acolyte with its skills marked
+           "skills": {**FIGHTER["skills"], "insight": "proficient", "religion": "proficient"},
+           "abilities": {**FIGHTER["abilities"], "con": 16, "wis": 13}}
+    c = create(client, t, cid, old)
+    before = c["derived"]
+    r = client.put(lvl_url(cid, c), json={"version": c["version"], "sheet": {**c["sheet"], "base_abilities": True}},
+                   headers=auth(t["dm"])).json()
+    assert r["sheet"]["base_abilities"] is True
+    assert r["sheet"]["abilities"]["con"] == 14 and r["sheet"]["abilities"]["wis"] == 12
+    keep = ("abilities", "mods", "saves", "skills", "max_hp", "ac", "attacks", "initiative", "passives", "speed")
+    assert {k: r["derived"][k] for k in keep} == {k: before[k] for k in keep}
+    # and back off again
+    back = client.put(lvl_url(cid, c), json={"version": r["version"], "sheet": {**r["sheet"], "base_abilities": False}},
+                      headers=auth(t["dm"])).json()
+    assert back["sheet"]["abilities"] == old["abilities"] and back["derived"]["max_hp"] == before["max_hp"]
+
+
+def test_k6_racial_bonuses_cap_at_20(look):
+    d = derive(sheet(one("fighter", 3), race="hill-dwarf", base_abilities=True, abilities={**ABIL, "con": 19}), look)
+    assert d["abilities"]["con"] == 20
+
+
+def test_k7_expertise_only_in_proficient_skills(look):
+    rogue = sheet(one("rogue", 2), skills={"stealth": "proficient"})
+    got = {c["feature"]: c for c in C.open_choices(rogue.classes[0], 2, [], look, rogue)}
+    slugs = [o["slug"] for o in got["rogue-expertise-1"]["options"]]
+    assert "skill-stealth" in slugs and "skill-arcana" not in slugs and "thieves-tools" in slugs
+    with pytest.raises(SheetError, match="proficient"):
+        check_choices(sheet(one("rogue", 2), skills={"stealth": "proficient"}, choices=[
+            {"cls": "rogue", "level": 1, "feature": "rogue-expertise-1", "choice": "skill-arcana"}]), look)
+
+
+def test_k8_multiclass_any_in_the_srd_list_shape(tmp_path, srd):
+    srd_shape = {**WARDEN, "data": {**WARDEN["data"], "multiclass": {"any": [
+        {"ability_score": {"index": "str"}, "minimum_score": 13}, {"ability_score": {"index": "dex"}, "minimum_score": 13}]}}}
+    write_pack(tmp_path, [srd_shape])
+    store = PackStore()
+    store.ensure(1, tmp_path)
+    assert not store.status[1][0]["errors"]
+    look = Lookup(srd, store, 1)
+    assert LU.multiclass_problems({**ABIL, "str": 10, "dex": 10}, ["wizard"], "test-warden", look=look) == \
+        ["Test Warden needs STR 13 or DEX 13"]
+    _, errors = errors_for(tmp_path, {**LINEAGE, "data": {**LINEAGE["data"], "speed": "quick"}})
+    assert "speed" in errors[0]
+
+
+def test_k9_dwarven_toughness_follows_the_trait(srd, tmp_path):
+    plain = {"kind": "subrace", "slug": "hill-dwarf", "name": "Hill Dwarf", "data": {
+        "race": {"index": "dwarf"}, "ability_bonuses": [{"ability_score": {"index": "wis"}, "bonus": 1}]}}
+    write_pack(tmp_path, [plain])
+    store = PackStore()
+    store.ensure(1, tmp_path)
+    replaced = derive(sheet(one("fighter", 3), race="hill-dwarf", base_abilities=True), Lookup(srd, store, 1))
+    srd_only = derive(sheet(one("fighter", 3), race="hill-dwarf", base_abilities=True), Lookup(srd))
+    assert srd_only["max_hp"] == replaced["max_hp"] + 3
+
+
+def test_k11_lookup_all_sees_past_200(srd, tmp_path):
+    feats = [{"kind": "feat", "slug": f"fixture-feat-{i:03d}", "name": f"Fixture Feat {i:03d}", "data": {"desc": "x"}}
+             for i in range(230)]
+    write_pack(tmp_path, feats)
+    store = PackStore()
+    store.ensure(1, tmp_path)
+    assert len(Lookup(srd, store, 1).all("feat")) == 231                             # and the SRD's Grappler

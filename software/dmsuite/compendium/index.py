@@ -190,6 +190,13 @@ class Compendium:
                 break
         return out[:limit]
 
+    def slugs(self, kind: str, campaign_id: int | None = None, gm: bool = True) -> set[str]:
+        """Every slug of a kind visible to a campaign, with no limit."""
+        with self.lock:
+            rows = self.db.execute("SELECT slug FROM entry WHERE kind = ? AND (campaign_id IS NULL OR campaign_id = ?) "
+                                   "AND (? OR audience = 'all')", (kind, campaign_id, gm)).fetchall()
+        return {r[0] for r in rows}
+
     def get(self, kind: str, slug: str, campaign_id: int | None = None, gm: bool = True) -> dict | None:
         with self.lock:
             rows = self.db.execute("SELECT * FROM entry WHERE kind = ? AND slug = ? AND "
