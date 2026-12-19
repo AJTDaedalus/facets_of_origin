@@ -43,9 +43,19 @@
     return raw.map((x: any) => (typeof x === "string" ? { name: "", desc: x } : { name: x?.name ?? "", desc: x?.desc ?? "" }))
               .filter((x: any) => x.name || x.desc);
   });
-  const atk = (a: any) => roll(`d20${signed(a.attack_bonus)}`, `${live?.who ?? d.name}: ${a.name} attack`, "attack", live?.target(),
+  // an attack from an action that's counted (a recharge, uses a day, a legendary action) names it, and the
+  // server spends it before rolling, or refuses (T6.46)
+  const counted = (key: string) => { const f = feat(key); return !!f && (!!f.recharge || !!f.uses || f.section === "legendary"); };
+  const atk = (a: any, key: string = a.name) => roll(`d20${signed(a.attack_bonus)}`, `${live?.who ?? d.name}: ${a.name} attack`, "attack", live?.target(),
                                { ...(hits(a).length ? { damage: hits(a) } : {}), ...(live ? { by: live.by } : {}),
+                                 ...(live && counted(key) ? { action: key } : {}),
                                  ...(live?.target() !== undefined && live?.cover?.() ? { cover: live.cover() } : {}) });
+  // a counted action that can't be used now: spent, out of uses, or more than the legendary pool has left
+  const cantUse = (a: any, key: string) => { const f = feat(key);
+    if (!live || !f) return false;
+    if (f.section === "legendary") return f.cost > poolLeft || !!live.noLegendary;
+    if (f.recharge) return spent(a.name);
+    return !!f.uses && used(a.name) >= f.uses; };
   // a multiattack is one button: each attack in turn, against the one target (T6.26)
   let rolling = $state(false);
   async function multi() {
@@ -163,7 +173,8 @@
                 attack: {list(live.features.multiattack).join(", ")}</button>
             {/if}
             {#if typeof a.attack_bonus === "number"}
-              <button class="mini" data-testid={`attack-${a.name}`} onclick={() => atk(a)}>attack {signed(a.attack_bonus)}</button>
+              <button class="mini" data-testid={`attack-${a.name}`} onclick={() => atk(a, key)} disabled={cantUse(a, key)}
+                      title={cantUse(a, key) ? "Spent or used up: see its button" : ""}>attack {signed(a.attack_bonus)}</button>
             {/if}
             {#each list(a.damage) as dmg}
               {#if dmg.damage_dice}
@@ -190,7 +201,7 @@
   {@render actionList("Legendary Actions", list(d.legendary_actions), true)}
   {#if lair.length}
     <h4>Lair Actions</h4>
-    <div data-testid="sb-lair">{#each lair as l}<p>{#if l.name}<b><i>{l.name}.</i></b> {/if}{l.desc}</p>{/each}</div>
+    <div data-testid="sb-lair">{#each lair as l}<p>{#if l.name}<b><i>{l.name}.</i></b>{" "}{/if}{l.desc}</p>{/each}</div>
   {/if}
 </article>
 

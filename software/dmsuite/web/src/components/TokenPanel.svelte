@@ -111,6 +111,36 @@
   $effect(() => { tokId; const p = prev; untrack(() => { mtarget = p !== null && everyone.some((t) => t.id === p) ? String(p) : ""; mcover = ""; }); });
   $effect(() => { if (mtarget && !everyone.some((t) => String(t.id) === mtarget)) mtarget = ""; });
   const reset = () => run(() => api("POST", `${url}/monster`, { op: "reset" }));
+  // recharge actions and per-day uses at a glance (T6.46), read from the block's features
+  let counted = $state<{ name: string; recharge: number | null; uses: number | null }[]>([]);
+  $effect(() => {
+    const id = tokId, on = isMonster;
+    counted = [];
+    if (!on) return;
+    let live = true;
+    api("GET", `/api/campaigns/${campaign}/tokens/${id}/monster`)
+      .then((r: any) => { if (live) counted = Object.entries(r.features?.actions ?? {})
+        .filter(([, f]: [string, any]) => f.section !== "legendary" && (f.recharge || f.uses))
+        .map(([name, f]: [string, any]) => ({ name, recharge: f.recharge ?? null, uses: f.uses ?? null })); })
+      .catch(() => {});
+    return () => { live = false; };
+  });
+  const isSpent = (name: string) => (token.monster_state?.spent ?? []).includes(name);
+  const usedOf = (name: string) => Number(token.monster_state?.used?.[name] ?? 0);
+
+  // undo the last damage or healing (T6.48): the GM's for any token, a player's own on their PC
+  let lastChange = $state<{ id: string; amount: number; undoable: boolean } | null>(null);
+  const hpKey = $derived(JSON.stringify([token.id, token.hp, token.temp_hp, token.conditions, token.concentration, token.death]));
+  $effect(() => {
+    hpKey;
+    const ok = canHurt && token.hp !== undefined && token.hp !== null;
+    lastChange = null;
+    if (!ok) return;
+    let live = true;
+    api("GET", `${url}/hp-history`).then((r: any) => { if (live) lastChange = r.changes?.[0] ?? null; }).catch(() => {});
+    return () => { live = false; };
+  });
+  const undoHp = () => run(() => api("POST", `${url}/hp-undo`, { id: lastChange?.id }));
 
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
@@ -136,6 +166,12 @@
       {#if token.kind === "pc" && token.hp === 0}<label class="small-text"><input type="checkbox" bind:checked={crit} data-testid="tp-crit" /> crit</label>{/if}
       {#if isGm && token.hp > 0}<label class="small-text" title="A melee hit that drops it to 0 knocks it out instead: unconscious and stable">
         <input type="checkbox" bind:checked={ko} data-testid="tp-ko" /> knock out</label>{/if}
+    </div>
+  {/if}
+  {#if lastChange?.undoable}
+    <div class="row small-text" data-testid="tp-undo-row">
+      <span class="muted">last: {lastChange.amount > 0 ? `${lastChange.amount} damage` : lastChange.amount < 0 ? `${-lastChange.amount} healed` : "no change"}</span>
+      <button class="small ghost" onclick={undoHp} data-testid="tp-undo" title="Puts back HP, temporary HP, death saves and what the change caused">Undo</button>
     </div>
   {/if}
   {#if dying}<Stabilise {campaign} char={token.character} {isGm} {me} {changed} tries={token.death?.tries ?? 0} />{/if}
@@ -206,6 +242,12 @@
           <select value={String(token.monster_state?.exhaustion ?? 0)} data-testid="tp-exhaustion"
                   onchange={(e) => run(() => api("POST", `${url}/monster`, { op: "exhaustion", level: Number((e.target as HTMLSelectElement).value) }))}>
             {#each [0, 1, 2, 3, 4, 5, 6] as n}<option value={String(n)}>{n}</option>{/each}</select></label>
+        {#each counted as c (c.name)}
+          {#if c.recharge}<span class="tag" class:spent={isSpent(c.name)} data-testid="tp-recharge"
+                                title={`Recharge ${c.recharge === 6 ? "6" : `${c.recharge}–6`}, rolled at the start of its turn`}>
+            {c.name.replace(/\s*\(recharge[^)]*\)/i, "")}: {isSpent(c.name) ? "spent" : "ready"}</span>
+          {:else if c.uses}<span class="tag" data-testid="tp-uses">{c.name.replace(/\s*\(\d+\/day[^)]*\)/i, "")}: {c.uses - usedOf(c.name)}/{c.uses} today</span>{/if}
+        {/each}
         {#if showBlock}<button class="small ghost" onclick={reset} data-testid="monster-reset"
                                title="A new day: every use, recharge and legendary action back">Reset uses</button>{/if}
       </div>
@@ -244,7 +286,7 @@
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
   .tp-name { font-size: var(--fs-md); }
-  .tag.fallen { border-color: var(--blood); color: var(--blood); }
+  .tag.fallen, .tag.spent { border-color: var(--blood); color: var(--blood); }
   .art { gap: var(--s2); }
   .timed { gap: var(--s1) var(--s2); }
 </style>

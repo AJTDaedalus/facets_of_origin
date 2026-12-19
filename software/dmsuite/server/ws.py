@@ -19,7 +19,9 @@ or {"type": "error", "cid", "message"}:
       "crit": true doubles its dice; an attack card's "damage": [{expr, type?, magical?}, ...] rides along for the
       log's Damage button (P6-D4).
       "by": a monster token's id, from a GM (T6.26): players' copies drop the expression, dice and text, and a
-      d20 card's total, so the monster's bonus doesn't show.
+      d20 card's total, so the monster's bonus doesn't show. With "action", the stat block's action the attack
+      comes from, the server spends it first (T6.46): a recharge action is marked spent, a counted one uses one,
+      and one that can't be used is refused. The action isn't kept on the card.
   {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?}   a spell from a sheet (T6.17):
       the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves the
       sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
@@ -43,7 +45,7 @@ import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from dmsuite.rules5e import attacks as A
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
@@ -346,6 +348,7 @@ class Hub:
         elif isinstance(raw_card, dict) and isinstance(raw_card.get("target"), bool):
             raise CommandError("a card's target is a name or a token id")
         by = self.monster_by(conn, viewer, raw_card)
+        action = self.monster_action(raw_card, by)
         cover, ctx = self.attack_setup(conn, viewer, raw_card, target, by)
         mode = msg.get("mode") or None              # the roller's own pick
         if mode is not None and mode not in ("adv", "dis"):
@@ -403,6 +406,11 @@ class Hub:
                 card.pop("hit", None)
             elif why and card.get("hit"):
                 card["crit"], card["crit_why"] = True, why
+        if action is not None:                       # spent before the roll is recorded, or refused (T6.46)
+            try:
+                await self.app.state.spend_action(conn.campaign_id, viewer.user_id, by, action)
+            except HTTPException as e:
+                raise CommandError(str(e.detail)) from None
         secret = bool(msg.get("secret"))
         audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
         dice = sum(len(p["dice"]) for p in result.parts)
@@ -477,6 +485,18 @@ class Hub:
             except ValueError as e:
                 raise CommandError(f"from: {e}") from None
         return cover, ctx
+
+    @staticmethod
+    def monster_action(card, by: int | None) -> str | None:
+        """A card's `action` (T6.46): the stat block's action a monster's attack comes from, checked."""
+        if not isinstance(card, dict) or card.get("action") is None:
+            return None
+        action = card["action"]
+        if by is None or card.get("kind") != "attack":
+            raise CommandError("an action goes on a monster's attack card, with by")
+        if not isinstance(action, str) or not 1 <= len(action) <= 120:
+            raise CommandError("a card's action is the name of one of the monster's actions")
+        return action
 
     def monster_by(self, conn: Conn, viewer: Viewer, card) -> int | None:
         """A card's `by`: the monster token a GM rolls for (T6.26), checked. Players' copies of its rolls keep
