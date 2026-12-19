@@ -158,26 +158,26 @@
     <p class="muted small-text">Coins split evenly among the ticked characters; what doesn't divide is yours to place.</p>
     {#each items as it, i}
       <div class="row" data-testid="loot-item">
-        <input type="number" min="1" style="width:4rem" bind:value={it.qty} />
-        <input class="grow" bind:value={it.name} />
-        <select bind:value={it.to} data-testid="loot-to">
+        <input type="number" min="1" style="width:4rem" bind:value={it.qty} aria-label="Quantity" />
+        <input class="grow" bind:value={it.name} aria-label="Item" />
+        <select bind:value={it.to} aria-label="Goes to" data-testid="loot-to">
           <option value={null}>to…</option>
           {#each pcs.filter((p) => !p.broken) as p}<option value={p.id}>{p.name}</option>{/each}
         </select>
         <button class="ghost small" onclick={() => (items = items.filter((_, j) => j !== i))}>Remove</button>
       </div>
     {/each}
-    <textarea rows="2" placeholder={"One per line: 30 gp, 2 x Potion of healing, a silver ring"} bind:value={lines}
+    <textarea rows="2" aria-label="Loot lines" placeholder={"One per line: 30 gp, 2 x Potion of healing, a silver ring"} bind:value={lines}
       data-testid="loot-lines"></textarea>
     <div class="row">
       <button class="small" disabled={!lines.trim()} onclick={parseLines} data-testid="loot-add">Add lines</button>
-      <select bind:value={fromEnc} data-testid="loot-enc"><option value="">from an encounter…</option>
+      <select bind:value={fromEnc} aria-label="Loot from an encounter" data-testid="loot-enc"><option value="">from an encounter…</option>
         {#each encounters.filter((e) => !e.error) as e}<option value={e.slug}>{e.name}</option>{/each}</select>
       <button class="small" disabled={!fromEnc} onclick={parseEncounter}>Add its loot</button>
-      <select bind:value={tableId}><option value="">roll a table…</option>
+      <select bind:value={tableId} aria-label="Treasure table"><option value="">roll a table…</option>
         {#each tables as t}<option value={t.id}>{t.name}</option>{/each}</select>
       <button class="small" disabled={!tableId} onclick={rollTable}>Roll</button>
-      <select bind:value={rarity}>{#each RARITIES as r}<option value={r}>{r}</option>{/each}</select>
+      <select bind:value={rarity} aria-label="Rarity">{#each RARITIES as r}<option value={r}>{r}</option>{/each}</select>
       <button class="small" onclick={magicItem} data-testid="loot-magic">Random magic item</button>
     </div>
     <div class="row">
@@ -190,8 +190,8 @@
     <h3>{mode === "xp" ? "Experience" : "Milestones"}</h3>
     {#if mode === "xp"}
       <div class="row">
-        <input type="number" min="1" style="width:7rem" bind:value={xpAmount} disabled={!!xpEnc} data-testid="xp-amount" />
-        <select bind:value={xpEnc}><option value="">or an encounter's XP…</option>
+        <input type="number" min="1" style="width:7rem" bind:value={xpAmount} disabled={!!xpEnc} aria-label="XP each" data-testid="xp-amount" />
+        <select bind:value={xpEnc} aria-label="XP from an encounter"><option value="">or an encounter's XP…</option>
           {#each encounters.filter((e) => !e.error) as e}<option value={e.slug}>{e.name} ({e.total_xp} XP)</option>{/each}</select>
         <button disabled={!chosen.length || (!xpEnc && !(xpAmount > 0))} onclick={awardXp} data-testid="xp-award">Award XP</button>
       </div>
@@ -207,9 +207,7 @@
 <style>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 0.2rem 0.4rem; border-bottom: 1px solid var(--line); }
-  .tag { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; margin-left: 0.4rem; }
+  .tag { margin-left: 0.4rem; }
   .hit { border-color: #3b3; color: #3b3; }
   .grow { flex: 1; min-width: 10rem; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  .small-text { font-size: 0.8rem; }
 </style>

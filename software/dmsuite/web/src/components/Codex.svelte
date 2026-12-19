@@ -91,9 +91,9 @@
 
 <div class="codex">
   <aside class="stack">
-    <div class="row">
+    <div class="row" role="tablist" aria-label="Codex view">
       {#each ["entries", "quests", "timeline"] as v}
-        <button class="small" class:ghost={view !== v} onclick={() => (view = v as any)} data-testid={`codex-view-${v}`}>{v}</button>
+        <button role="tab" aria-selected={view === v} onclick={() => (view = v as any)} data-testid={`codex-view-${v}`}>{v}</button>
       {/each}
     </div>
     {#if view === "quests"}
@@ -110,7 +110,7 @@
       {/each}
       {#if !timeline.length}<p class="muted">No dated entries.</p>{/if}
     {:else}
-    <input placeholder="Search the codex" bind:value={q} oninput={search} data-testid="codex-search" />
+    <input placeholder="Search the codex" aria-label="Search the codex" bind:value={q} oninput={search} data-testid="codex-search" />
     {#each hits ?? rows as row (row.path)}
       <button class="ghost row-btn" onclick={() => open(row.path)} data-testid="codex-row">
         <span>{row.title}</span>
@@ -131,7 +131,7 @@
     {#if entry}
       <div class="row printbar">
         {#if isGm}
-          <select bind:value={printVersion} data-testid="print-version">
+          <select bind:value={printVersion} aria-label="Version to print" data-testid="print-version">
             <option value="players">Handout (what players see)</option>
             <option value="gm">GM version (secrets marked)</option>
           </select>
@@ -174,7 +174,6 @@
   .row-btn { display: flex; justify-content: space-between; text-align: left; }
   .entry { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.25rem; }
   .gm { margin-bottom: 0.5rem; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .warn { color: var(--accent); font-size: 0.85rem; }
   .quest { padding: 0.4rem; }
   .clue { display: block; text-align: left; font-size: 0.85rem; padding: 0.1rem 0.5rem; }

@@ -155,7 +155,7 @@ Notes for the night.
     {/each}
     {#if isGm}
       <form class="row" onsubmit={(e) => { e.preventDefault(); create(); }}>
-        <input placeholder="New session title" bind:value={newTitle} data-testid="session-new-title" />
+        <input placeholder="New session title" aria-label="New session title" bind:value={newTitle} data-testid="session-new-title" />
         <button data-testid="session-create">Add</button>
       </form>
     {/if}
@@ -171,9 +171,9 @@ Notes for the night.
         {#if isGm && row.status === "running"}<button onclick={() => act("end")} data-testid="session-end">End session</button>{/if}
         {#if isGm && plan && !editing}<button class="ghost" onclick={() => { draft = plan.text; editing = true; }} data-testid="plan-edit">Edit plan</button>{/if}
       </div>
-      <div class="row views">
+      <div class="row views" role="tablist" aria-label="Session view">
         {#each (isGm ? ["plan", "timeline", "recap", "journal"] : ["journal", "timeline"]) as v}
-          <button class="small" class:ghost={view !== v} onclick={() => (chosenView = v as any)} data-testid={`view-${v}`}>
+          <button role="tab" aria-selected={view === v} onclick={() => (chosenView = v as any)} data-testid={`view-${v}`}>
             {v[0].toUpperCase() + v.slice(1)}</button>
         {/each}
       </div>
@@ -184,7 +184,7 @@ Notes for the night.
         <p class="muted">{row.status === "running" ? "This session is under way." : row.status === "ended" ? "This session has ended." : "Coming up."}</p>
       {:else if editing}
         {#if missing}<p class="muted">This session has no plan yet. It's saved as <code>sessions/{row.number}.md</code> in the campaign folder.</p>{/if}
-        <textarea rows="18" bind:value={draft} data-testid="plan-text"></textarea>
+        <textarea rows="18" bind:value={draft} aria-label="Session plan" data-testid="plan-text"></textarea>
         <div class="row">
           <button onclick={savePlan} data-testid="plan-save">Save plan</button>
           {#if !missing}<button class="ghost" onclick={() => (editing = false)}>Cancel</button>{/if}
@@ -265,6 +265,5 @@ Notes for the night.
   .quickref { border-left: 3px solid #888; padding-left: 0.6rem; margin-bottom: 0.6rem; }
   .secret { background: rgba(160, 40, 40, 0.12); padding: 0.3rem 0.5rem; white-space: pre-wrap; }
   textarea { width: 100%; font-family: monospace; }
-  .small-text { font-size: 0.85em; margin-left: 0.4rem; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
+  .small-text { margin-left: 0.4rem; }
 </style>

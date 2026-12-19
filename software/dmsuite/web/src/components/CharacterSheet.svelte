@@ -90,7 +90,7 @@
       <div class="stat hp">
         <span>HP</span>
         <div class="row">
-          <input type="number" value={s.hp.current} data-testid="sheet-hp"
+          <input type="number" value={s.hp.current} aria-label="Current hit points" data-testid="sheet-hp"
                  onchange={(e) => save((sh) => (sh.hp.current = Number((e.target as HTMLInputElement).value)))} />
           <span>/ {d.max_hp}</span>
         </div>
@@ -194,7 +194,7 @@
       {/each}
       <form class="row" onsubmit={(e) => { e.preventDefault(); if (newItem.trim()) { const n = newItem.trim(); newItem = "";
                                          save((sh) => sh.inventory.push({ name: n, qty: 1, weight: 0, notes: "" })); } }}>
-        <input placeholder="Add an item" bind:value={newItem} /><button class="small">Add</button>
+        <input placeholder="Add an item" aria-label="Add an item" bind:value={newItem} /><button class="small">Add</button>
       </form>
       <div class="row">
         {#each ["cp", "sp", "ep", "gp", "pp"] as coin}
@@ -212,7 +212,7 @@
         <button class="small" onclick={startLevel} data-testid="lvl-start">Level up…</button>
       {:else}
         <div class="row">
-          <select bind:value={lvlClass} onchange={() => { subclass = ""; previewLevel(); }} data-testid="lvl-class">
+          <select bind:value={lvlClass} aria-label="Class for the new level" onchange={() => { subclass = ""; previewLevel(); }} data-testid="lvl-class">
             {#each classOptions as o}<option value={o.slug}>{o.name}</option>{/each}
           </select>
           <span>→ level {preview.new_level}, +{preview.hp_gain} HP{preview.pb_change ? `, proficiency +${preview.pb_change}` : ""}
@@ -222,7 +222,7 @@
           ? `Not due yet: the next level needs ${preview.advancement.next_xp} XP.` : "The GM hasn't granted a level yet."}</p>{/if}
         {#if preview.features.length}<p class="muted">New: {preview.features.map((f: any) => f.name).join(", ")}</p>{/if}
         {#if preview.needs_subclass}
-          <select bind:value={subclass} onchange={previewLevel} data-testid="lvl-subclass"><option value="">choose a subclass</option>
+          <select bind:value={subclass} onchange={previewLevel} aria-label="Subclass" data-testid="lvl-subclass"><option value="">choose a subclass</option>
             {#each preview.subclass_options as o}<option value={o.slug}>{o.name}</option>{/each}</select>
         {/if}
         <div class="row">
@@ -234,7 +234,7 @@
 
     <section>
       <h4>Notes</h4>
-      <textarea rows="4" value={s.notes} onchange={(e) => save((sh) => (sh.notes = (e.target as HTMLTextAreaElement).value))}></textarea>
+      <textarea rows="4" aria-label="Notes" value={s.notes} onchange={(e) => save((sh) => (sh.notes = (e.target as HTMLTextAreaElement).value))}></textarea>
     </section>
     {#if error}<p class="error">{error}</p>{/if}
   </article>
@@ -253,8 +253,7 @@
   @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
   .line { display: flex; gap: 0.4rem; align-items: center; margin-bottom: 0.2rem; flex-wrap: wrap; }
   .skill { width: 100%; display: flex; justify-content: space-between; padding: 0.15rem 0.5rem; margin-bottom: 2px; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .slots input, .conds input[type="number"] { width: 3.5rem; }
   .conds { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-  textarea { width: 100%; background: #101114; color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+  textarea { width: 100%; }
 </style>

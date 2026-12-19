@@ -93,7 +93,7 @@
   {:else if view === "recap"}
     <p class="muted">Kept as <code>sessions/{number}.recap.md</code>. Players see it once it's published.
       {#if published}<span class="tag" data-testid="recap-published">published</span>{/if}</p>
-    <textarea rows="12" bind:value={recap} oninput={() => (recapTouched = true)} data-testid="recap-text"></textarea>
+    <textarea rows="12" aria-label="Recap" bind:value={recap} oninput={() => (recapTouched = true)} data-testid="recap-text"></textarea>
     <div class="row">
       <button disabled={busy} onclick={saveRecap} data-testid="recap-save">Save</button>
       {#if published}<button class="ghost" disabled={busy} onclick={() => setPublished(false)} data-testid="recap-unpublish">Unpublish</button>
@@ -129,7 +129,7 @@
     {/if}
     <h4>My notes</h4>
     <p class="muted small-text">Only you can read these. The GM can't.</p>
-    <textarea rows="6" bind:value={notes} oninput={() => { drafts.set(draftKey, notes); dirty = true; }} data-testid="journal-notes"></textarea>
+    <textarea rows="6" aria-label="My notes" bind:value={notes} oninput={() => { drafts.set(draftKey, notes); dirty = true; }} data-testid="journal-notes"></textarea>
     <div class="row"><button disabled={busy || !dirty} onclick={saveNotes} data-testid="journal-notes-save">Save notes</button></div>
   {/if}
   {#if saved}<p class="muted" data-testid="record-saved">{saved}</p>{/if}
@@ -141,7 +141,5 @@
   .line.private { color: var(--gm); }
   .when { min-width: 3.5rem; font-size: 0.8rem; }
   .kind { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); min-width: 4rem; }
-  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
   textarea { width: 100%; }
-  .small-text { font-size: 0.85em; }
 </style>

@@ -34,8 +34,8 @@
 <div class="comp">
   <section class="stack">
     <div class="row">
-      <input placeholder="Search monsters, spells, items, rules…" bind:value={q} oninput={later} data-testid="comp-search" />
-      <select bind:value={kind} onchange={search} data-testid="comp-kind">
+      <input placeholder="Search monsters, spells, items, rules…" aria-label="Search the compendium" bind:value={q} oninput={later} data-testid="comp-search" />
+      <select bind:value={kind} onchange={search} aria-label="Kind" data-testid="comp-kind">
         <option value="">everything</option>
         {#each ["monster", "spell", "magic-item", "equipment", "condition", "class", "race", "feature", "rule"] as k}
           <option value={k}>{k}</option>

@@ -49,10 +49,10 @@
 <form class="panel stack" onsubmit={create}>
   <h3>New character</h3>
   <div class="row">
-    <input placeholder="Name" bind:value={name} data-testid="nc-name" />
-    <select bind:value={race} data-testid="nc-race">{#each races as r}<option value={r.slug}>{r.name}</option>{/each}</select>
-    <select bind:value={cls} onchange={pickClass} data-testid="nc-class">{#each classes as c}<option value={c.slug}>{c.name}</option>{/each}</select>
-    <label>Level <input type="number" min="1" max="20" bind:value={level} style="width:4rem" /></label>
+    <label class="field">Name <input bind:value={name} data-testid="nc-name" /></label>
+    <label class="field">Race <select bind:value={race} data-testid="nc-race">{#each races as r}<option value={r.slug}>{r.name}</option>{/each}</select></label>
+    <label class="field">Class <select bind:value={cls} onchange={pickClass} data-testid="nc-class">{#each classes as c}<option value={c.slug}>{c.name}</option>{/each}</select></label>
+    <label class="field">Level <input type="number" min="1" max="20" bind:value={level} style="width:4rem" /></label>
   </div>
   <div class="row">
     {#each ABIL as a}
@@ -60,20 +60,20 @@
     {/each}
   </div>
   <div class="row">
-    <select bind:value={armor} data-testid="nc-armor"><option value="">no armour</option>
-      {#each armors as a}<option value={a.slug}>{a.name}</option>{/each}</select>
+    <label class="field">Armour <select bind:value={armor} data-testid="nc-armor"><option value="">no armour</option>
+      {#each armors as a}<option value={a.slug}>{a.name}</option>{/each}</select></label>
     <label class="row"><input type="checkbox" bind:checked={shield} data-testid="nc-shield" /> shield</label>
-    <select multiple bind:value={chosenWeapons} size="4" data-testid="nc-weapons">
-      {#each weapons as w}<option value={w.slug}>{w.name}</option>{/each}</select>
+    <label class="field">Weapons <select multiple bind:value={chosenWeapons} size="4" data-testid="nc-weapons">
+      {#each weapons as w}<option value={w.slug}>{w.name}</option>{/each}</select></label>
   </div>
   <fieldset class="skills"><legend>Skill proficiencies</legend>
     {#each skillsList as s}<label><input type="checkbox" value={s.slug} bind:group={skills} data-testid={`nc-skill-${s.slug}`} /> {s.name}</label>{/each}
   </fieldset>
-  <button data-testid="nc-create">Create</button>
+  <button class="primary" data-testid="nc-create">Create</button>
   {#if error}<p class="error">{error}</p>{/if}
 </form>
 
 <style>
   .ab input { width: 3.5rem; }
-  .skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); border: 1px solid var(--line); border-radius: 8px; }
+  .skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); border: 1px solid var(--hairline); border-radius: var(--r-panel); }
 </style>

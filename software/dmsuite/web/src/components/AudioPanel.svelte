@@ -73,7 +73,7 @@
              onchange={(e) => act({ action: "shuffle", value: e.currentTarget.checked })} /> shuffle</label>
     </div>
     <label class="row small-text">Playlist of
-      <select bind:value={sceneId} onchange={loadPlaylist} data-testid="audio-scene">
+      <select bind:value={sceneId} onchange={loadPlaylist} aria-label="Scene" data-testid="audio-scene">
         {#each scenes as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
       </select></label>
     {#if sceneId === null}<p class="muted small-text">Import a map first: playlists belong to scenes.</p>{/if}
