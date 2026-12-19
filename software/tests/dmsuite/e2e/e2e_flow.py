@@ -2345,11 +2345,6 @@ def test_phase6_polish(server):
         dm.get_by_test_id("init-end").click()
         dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("init-entry")).to_have_count(0)
-        # the GM clears the fallen goblin away
-        token(dm, "Goblin").click()
-        panel.get_by_test_id("tp-delete").click()
-        dm.get_by_test_id("confirm-ok").click()
-        expect(token(dm, "Goblin")).to_have_count(0)
         browser.close()
 
 

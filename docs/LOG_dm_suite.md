@@ -1133,3 +1133,80 @@ Gate: `python -m dmsuite check` on b473a9c passed: frontend check and build clea
 ### 6.3a review (M1–M14), 2026-12-19
 
 The review (docs/REVIEW_dmsuite_p6_monsters.md) found three leaks and a bad prefill. Players' copies of a monster attack no longer carry the natural d20, a save's damage reaches players as an amount without dice or roll text, and a condition refused for immunity stays on the GM's copy. The condition prefill now skips negated mentions, so the Pit Fiend's Fear Aura gives frightened and the Basilisk's and Medusa's gazes give restrained. Among the nits, legendary actions have their own key, a monster's exhaustion level is kept GM-only and counts at level 3, and a legendary action on the monster's own turn or while it's incapacitated is refused with the SRD rule (we chose refusal over a confirm, because the rule has no exception the GM would need). Ending combat readies recharge actions and refills legendary pools, and a long rest gives monsters their day back. The GM's resistance count is fresh on each read, the stat block clears while it loads, and the flow's player-log check now waits for the player's copy of the turn lines first. M13 is the P3-D6 design and M14 is left for 6.3b. Twenty new tests in test_p6_monsters.py, one strengthened check in the flow.
+
+## Phase 6.3b: effects on the target, falling, spawning (T6.29–T6.31), 2026-12-19
+
+On `feat/dmsuite-p6-monsters-b`, with review M14.
+
+- **T6.29:** an attack card aimed at a token now reads the target's conditions before the dice are rolled. A new
+  `rules5e/attacks.py` lists the effects: advantage against a blinded, paralyzed, petrified, restrained, stunned
+  or unconscious target, and a prone one within 5 ft, disadvantage against a prone one further off. The server
+  folds those with the roller's own mode (one advantage and one disadvantage cancel, however many there are)
+  and turns the result into dice as in 6.1. The card carries `effects` (each with its words), and a hit from
+  within 5 ft on a paralyzed or unconscious target is a crit with `crit_why`, so the log's Damage button rolls
+  critical damage. Distance comes from token positions on the scene, edge to edge, under the campaign's
+  diagonal rule (`table/tokens.edge_feet`). The attacker is the card's `from` (a token the roller controls),
+  the monster `by`, or a player's one token on the target's scene; without one, a prone target gives a
+  reminder and no mode. Cover (`half`, `three-quarters`) can be set on an attack card and adds 2 or 5 to the
+  AC it's judged against; a group save can carry cover per token on a Dex save. The token panel's quick
+  attacks and a monster's stat block send `from` and the cover pick.
+- **T6.30:** a monster or NPC that drops to 0 is dead, or knocked out (unconscious) when the damage carries
+  `ko`, which the GM ticks on the token panel or on a damage card's Apply. A PC knocked out is unconscious and
+  stable. Such a token gets `fallen` ("dead" or "knocked out"), is drawn greyed on the map for everyone, and
+  stays until the GM removes it. At the next turn change every fallen non-PC leaves the initiative, with a GM
+  note. `POST /characters/{id}/stabilise` takes a Medicine check at DC 10 by another character (the roll goes
+  to everyone's log), or the GM's spare the dying or healer's kit; it sets stable, which stops death saves.
+  The control sits on a dying PC's token panel and on the sheet's death saves.
+- **T6.31:** `POST /scenes/{sid}/spawn` places a saved encounter as numbered tokens ("Goblin 1", skipping names
+  already on the scene) in the free squares nearest the point the GM clicks, with average HP or rolled HP
+  (`hit_points_roll`, or a pack's hit dice), each roll a GM-only note and in the GM's reply. They join the
+  initiative, and with "one roll per kind" share a `group`: rolling for monsters gives each group one roll,
+  and `Tracker.share` gives the members one number, Dexterity and tiebreak, with a new last key `sub` that keeps
+  them in the order they were made. Before combat starts the GM toggles a side surprised
+  (`POST /initiative/surprise`); when the turn reaches a surprised entry it passes on at once, its turn still
+  starting and ending for timers, with a note ("Goblin 1 is surprised and loses the first turn").
+- **M14:** a PC in a group save fails a Str or Dex save on its own while paralyzed, petrified, stunned or
+  unconscious, when the save is asked or, if the condition came later, when the player rolls. The sheet's
+  save buttons for those abilities are disabled with the reason.
+
+Design calls:
+
+- A fallen monster leaves when the turn it fell in ends, not at once, so the order doesn't shift mid-turn and
+  a mistaken hit can be healed back before Next. If it fell on its own turn, it leaves when that turn ends.
+- Knocking out is the GM's tick on Apply (the attacker says so at the table). The server doesn't check that the
+  hit was melee, because a card doesn't know melee from ranged; the label says "melee". A knock-out wins over
+  massive damage on a PC.
+- Invisible isn't among the target effects, since whether it applies depends on the attacker's senses; the GM
+  picks the mode for it.
+- Players who can't see the target get the card without effects, cover or `crit_why`, and a crit there is
+  only a natural 20's. `from` is never in a player's copy. The roller's own dice still show 2d20, as before.
+- Surprise is set per side before combat, not per creature; an entry added surprised mid-fight isn't offered.
+
+Tests: `tests/dmsuite/test_p6_monsters_b.py` (56): edge distance, target effects, net mode and cover; cards
+from adjacent and at range, a player's one token as attacker, the roller's mode cancelling, crits on paralyzed
+and unconscious targets (a goblin's attack on a dying PC), cover on AC and Dex saves, refusals, a hidden
+target's blind copy; M14 at ask and at roll; dead and knocked-out monsters, a knocked-out PC, KO from a card,
+leaving the initiative, stabilising by spell, kit and Medicine and its refusals; the tracker's surprise skips
+and group sharing; spawning with average and rolled HP, numbering, hidden spawns, grouped and single rolls,
+no initiative, refusals, and surprise for either side. New browser flow `test_phase6_monsters_b` does the round
+the task describes.
+
+What I looked at: the attack cards with "advantage: target is prone, within 5 ft" and with half cover and
+disadvantage, the greyed goblin with its cross on the map, the token panel's "dead" tag, the stabilise row on
+a dying PC, the spawn form and its rolled-HP list, five surprised entries in the tracker, and the spawn form on a
+375 px phone. Before the roll, spawned entries sat mixed by their random tiebreaks; a group now shares its
+tiebreak from the start, so the list reads Goblin 1 to 3 then the wolves.
+
+Left: lair actions on initiative 20 and a recharge attack marking itself spent (from 6.3a); surprise from
+Stealth against passive Perception isn't rolled, the GM toggles it.
+
+Gate: `python -m dmsuite check` on 9fa7aeb: frontend check and build clean, 1557 unit tests passed, 24 of 26
+browser flows passed. `test_phase6_polish` failed on my own mistake (a step meant for the new flow had been
+pasted into it too); that's fixed and the flow passes alone. `test_phase2_exit_two_rounds_of_combat` fails
+because of T6.30 itself: it plays two rounds in which the visible goblin is brought to 0 HP and still takes
+turns, and then counts four initiative entries for the players. With fallen monsters leaving the initiative it
+sees one goblin turn and three entries. I tried rewording its goblin-turn count, which only moved the failure
+to the entry count further down, and put it back: the flow's premise conflicts with the task, and loosening an
+older flow's assertions is the owner's call, so it's left unchanged and failing. The options are to accept a
+rewritten phase 2 flow (count the goblin's turns while it stands and three entries after it falls), or to make
+leaving the initiative a GM step rather than automatic.
