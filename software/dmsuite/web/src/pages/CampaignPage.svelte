@@ -107,7 +107,7 @@
                           events = events.length && e.seq < events[events.length - 1].seq
                             ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
-                          if (live && e.actor && LOGGED.has(e.type) && !charName.has(e.actor)) refreshChars();   // review L3
+                          if (live && e.actor && LOGGED.has(e.type) && !charName.has(e.actor) && !owners.has(e.actor) && !gmIds.has(e.actor)) refreshChars();   // review L3
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
                           if (e.type.startsWith("session.") || e.type.startsWith("recap.") || e.type === "plan.ticked") sessionChanges += 1;
@@ -194,7 +194,9 @@
     try {
       const [res, entry] = await Promise.all([
         fetch(`/api/campaigns/${id}/codex-image/${enc}`, { headers: { Authorization: `Bearer ${token() ?? ""}` } }),
-        api("GET", `/api/campaigns/${id}/codex/${enc}`).catch(() => null)]);
+        // what the table is shown is the players' version, for a co-DM too: no secret blocks (review P1)
+        api("GET", `/api/campaigns/${id}/codex-print?path=${encodeURIComponent(path)}&version=players`)
+          .then((r: any) => r.entries?.[0] ?? null).catch(() => null)]);
       if (!res.ok || mine !== handoutSeq) return;
       const blob = await res.blob();
       if (mine !== handoutSeq) return;
@@ -249,6 +251,9 @@
   // a line from someone whose one character isn't known yet (made since the list loaded): look again, at most
   // every few seconds (review L3)
   let charsAt = -Infinity;
+  // a GM, or someone whose characters are already known, isn't a reason to look again (review P2)
+  const owners = $derived(new Set(chars.map((c) => c.owner)));
+  const gmIds = $derived(new Set(members.filter((m) => m.role === "dm" || m.role === "codm").map((m) => m.user_id)));
   function refreshChars() {
     if (performance.now() - charsAt < 3000) return;
     charsAt = performance.now();
@@ -316,7 +321,9 @@
   }
 </script>
 
-<svelte:window onkeydown={(k) => { if (k.key === "Escape" && screenOpen) screenOpen = false; }} />
+<svelte:window onkeydown={(k) => {
+  // Escape closes the top thing only: an open dialog (handout, confirm) takes it first (review P9)
+  if (k.key === "Escape" && screenOpen && !document.querySelector("dialog[open]")) screenOpen = false; }} />
 
 {#if handout}
   <dialog class="handout" bind:this={handoutEl} aria-labelledby="handout-title" data-testid="handout-modal"

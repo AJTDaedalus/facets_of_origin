@@ -79,7 +79,7 @@ def server(tmp_path):
     from PIL import Image
     book = campaigns / "lantern_road" / "book"
     Image.new("RGB", (120, 80), (200, 180, 140)).save(book / "notice.png")
-    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n")
+    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n\n:::secret\nThe nails are silver.\n:::\n")
     # a bare 12x8 map at 70 px a square, for drawing walls on in the editor (T3.9)
     Image.new("RGB", (840, 560), (70, 70, 80)).save(campaigns / "lantern_road" / "maps" / "vault.png")
     # a 40-second quiet tone for the audio flow (T5.6), made here so the demo folder stays text only
@@ -2342,3 +2342,35 @@ def test_phase6_polish(server):
         dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("init-entry")).to_have_count(0)
         browser.close()
+
+
+def test_phase6_polish_review(server):
+    """Review P1: a handout shown to the table opens as the players' version on every screen, a co-DM's
+    included, so its secret block never shows under the picture."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        open_screen(dm)
+        dm.get_by_test_id("invite-role").select_option("codm")
+        dm.get_by_test_id("invite-make").click()
+        expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
+        link = dm.get_by_test_id("invite-url").input_value()
+        close_screen(dm)
+        co = browser.new_context().new_page()
+        co.goto(link)
+        co.get_by_test_id("username").fill("cora")
+        co.get_by_test_id("password").fill("hunter2hunter2")
+        co.get_by_test_id("submit").click()
+        co.get_by_test_id("campaign-link").click()
+        expect(co.get_by_test_id("status")).to_have_text("open")
+
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="A Posted Notice").click()
+        expect(dm.get_by_test_id("codex-entry")).to_contain_text("silver")          # the GM's own view has it
+        dm.get_by_test_id("codex-toggle").click()
+        dm.get_by_test_id("codex-show").click()
+        for pg in (co, p1):
+            expect(pg.get_by_test_id("handout-modal")).to_contain_text("Nailed to the inn door")
+            expect(pg.get_by_test_id("handout-modal")).not_to_contain_text("silver")
+        browser.close()
+

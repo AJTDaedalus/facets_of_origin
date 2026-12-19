@@ -105,3 +105,11 @@ def test_accepting_an_invite_announces_the_member_too(client, world):
     assert got["type"] == "member" and (got["username"], got["role"]) == ("outsider", "spectator")
     dm_ws.__exit__(None, None, None)
 
+
+
+def test_review_p7_first_words_read_as_text():
+    """Review P7: a secret's button shows its words as read, not its Markdown or [[link]] syntax."""
+    from dmsuite.server.routes.codex import first_words
+    assert first_words("[[missing_wagon]] owed money to a smuggler") == "missing_wagon owed money to a smuggler"
+    assert first_words("Ask [[mira|Mira]] about **the** _cellar_ door") == "Ask Mira about the cellar door"
+    assert first_words("> *Hidden* note") == "Hidden note"

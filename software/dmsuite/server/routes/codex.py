@@ -1,5 +1,6 @@
 """Codex routes (TASKS T1.9, T1.10). The book is read in place; reveals are live state. Players get only
 revealed entries, with unrevealed secret blocks cut out on the server (DESIGN D-S4, D-S12)."""
+import re
 import threading
 from pathlib import Path
 
@@ -29,6 +30,10 @@ class RevealBody(BaseModel):
 
 def first_words(text: str, n: int = 6) -> str:
     """A secret's first few words, so a button can name it without its id (T6.15)."""
+    # [[target|label]] reads as its label, [[target]] as its target; emphasis and quote marks go (review P7)
+    text = re.sub(r"\[\[([^\]|]*)\|([^\]]*)\]\]", r"\2", text)
+    text = re.sub(r"\[\[([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)|^\s*>+\s*", "", text, flags=re.M)
     words = text.split()
     return " ".join(words[:n]) + ("…" if len(words) > n else "")
 

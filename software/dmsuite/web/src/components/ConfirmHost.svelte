@@ -6,13 +6,16 @@
   let dlg: HTMLDialogElement | undefined = $state();
   let okBtn: HTMLButtonElement | undefined = $state();
   let back: HTMLElement | null = null;
+  let openedAt = 0;
+  let downOnBackdrop = false;
 
   $effect(() => {
     const a = confirming.ask;
     if (!dlg) return;
-    if (a && !dlg.open) {
-      back = document.activeElement as HTMLElement | null;
-      dlg.showModal();
+    if (a) {
+      // a second question replacing the first gets its focus placed again (review P3)
+      if (!dlg.open) { back = document.activeElement as HTMLElement | null; dlg.showModal(); }
+      openedAt = performance.now();
       // the safe answer has the focus for a harmful action, the action otherwise
       queueMicrotask(() => (a.danger ? dlg?.querySelector<HTMLButtonElement>("[data-testid=confirm-cancel]") : okBtn)?.focus());
     } else if (!a && dlg.open) {
@@ -29,7 +32,12 @@
 
 <dialog bind:this={dlg} class="confirm" aria-labelledby="confirm-title" data-testid="confirm-dialog"
         oncancel={(e) => { e.preventDefault(); answer(false); }}
-        onclick={(e) => { if (e.target === dlg) answer(false); }}>
+        onpointerdown={(e) => (downOnBackdrop = e.target === dlg)}
+        onclick={(e) => {
+          // a backdrop click answers no, but not the second half of a double click on the button that asked,
+          // nor a drag that started inside the dialog (review P4)
+          if (e.target === dlg && downOnBackdrop && performance.now() - openedAt > 400) answer(false);
+        }}>
   {#if confirming.ask}
    <div class="inner">
     <h3 id="confirm-title" class="serif">{confirming.ask.title}</h3>

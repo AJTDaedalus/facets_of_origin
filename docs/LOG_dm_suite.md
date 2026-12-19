@@ -875,3 +875,10 @@ handout, a confirm, the codex entry, the compendium's empty search, the map libr
 tokens, a fogged player's map, the phone table and sheet, the phone DM's drawer and the 900×1100 tablet.
 
 Gate: `python -m dmsuite check` passed on this commit: svelte-check and the build clean, 1246 unit tests and 20 browser flows. The first gate run failed on the R3 backlog test (the stored `member.joined` event above) and was fixed by making the notice transient.
+
+**6.2b review (P1–P10).** `docs/REVIEW_dmsuite_p6_polish.md`. The one Important finding was that a handout opened on a
+co-DM's screen in the GM's version, secret blocks and all. It now loads the players' version for everyone, and
+`test_phase6_polish_review` checks it with a co-DM. Nits fixed: the character reload no longer runs on GM lines,
+the confirm dialog refocuses a replacing question and ignores the tail of a double click, secret buttons read as
+text, and Escape closes a dialog before the Screen drawer. P5, P6, P8 and P10 are noted in the review.
+
