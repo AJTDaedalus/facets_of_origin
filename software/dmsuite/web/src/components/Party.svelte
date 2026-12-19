@@ -40,6 +40,7 @@
   const coinText = (c: Record<string, number>) => COINS.filter((k) => c[k]).map((k) => `${c[k]} ${k}`).join(", ");
 
   let seq = 0;
+  let loading = $state(true);
   async function load() {
     const mine = ++seq;
     try {
@@ -47,6 +48,7 @@
       if (mine !== seq) return;
       mode = p.mode; problem = p.problem; pcs = p.pcs; rest = p.rest;
     } catch (err) { error = (err as Error).message; }
+    finally { if (mine === seq) loading = false; }
   }
   async function loadLists() {
     try { encounters = await api("GET", `/api/campaigns/${campaign}/encounters`); } catch { encounters = []; }
@@ -145,7 +147,8 @@
         {/each}
       </tbody>
     </table>
-    {#if !pcs.length}<p class="muted">No characters yet.</p>{/if}
+    {#if loading}<p class="muted" data-testid="loading">Loading the party…</p>
+    {:else if !pcs.length}<p class="muted">No characters yet.</p>{/if}
   </div>
 
   <div class="panel stack">

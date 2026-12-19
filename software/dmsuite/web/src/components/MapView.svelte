@@ -903,7 +903,7 @@
   .feet { font-weight: 600; color: var(--brass); font-variant-numeric: tabular-nums; }
   /* a fixed share of the board, so selecting a token never resizes (and so rescales) the map mid-drag. When
      what's in it runs past the bottom, a brass shadow at the edge says there's more (review L9) */
-  .under { display: flex; gap: var(--s3); align-items: flex-start; flex-wrap: wrap; flex: none; height: 26%; min-height: 150px;
+  .under { display: flex; gap: var(--s3); align-items: flex-start; flex-wrap: wrap; flex: none; height: 24%; min-height: 140px;
            overflow-y: auto; scrollbar-color: var(--control) transparent; scrollbar-width: thin;
            background:
              linear-gradient(var(--ink) 40%, transparent) top / 100% 28px no-repeat local,
