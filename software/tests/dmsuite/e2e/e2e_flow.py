@@ -2345,6 +2345,11 @@ def test_phase6_polish(server):
         dm.get_by_test_id("init-end").click()
         dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("init-entry")).to_have_count(0)
+        # the GM clears the fallen goblin away
+        token(dm, "Goblin").click()
+        panel.get_by_test_id("tp-delete").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(token(dm, "Goblin")).to_have_count(0)
         browser.close()
 
 
@@ -2891,4 +2896,173 @@ def test_phase6_monsters(server):
         shot(ph, "monsters_token_panel_phone")
         shot_of(ph.get_by_test_id("token-panel"), "monsters_token_panel_phone_panel")
         shot_of(ph.get_by_test_id("tp-block"), "monsters_block_phone")
+        browser.close()
+
+
+def test_phase6_monsters_b(server):
+    """T6.29-T6.31: Aria attacks a prone goblin from beside it (advantage, and the card says why) and from across
+    the room (disadvantage), with cover on the card. A goblin dropped to 0 is shown fallen and leaves the
+    initiative when the turn ends. Aria, dying, is stabilised by the GM. A saved encounter is spawned on the
+    scene with rolled HP, shown to the GM alone, shares one initiative per kind, and the surprised monsters lose
+    their first turn. Players' copies carry no rolled HP. All SRD 5.1 monsters."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        status, _ = call(dm, "PUT", f"/api/campaigns/{cid}/encounters/ambush-b?create=true",
+                         {"name": "Ambush at the Ford", "monsters": [{"slug": "goblin", "count": 3}, {"slug": "wolf", "count": 2}]})
+        assert status == 200
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        status, tb = call(dm, "GET", f"/api/campaigns/{cid}/table")
+        cols, rows = tb["scene"]["cols"], tb["scene"]["rows"]
+        ids = {t["name"]: t["id"] for t in tb["tokens"]}
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Aria']}", {"x": 2, "y": 2})[0] == 200
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}", {"x": 3, "y": 2, "conditions": ["prone"]})[0] == 200
+
+        # T6.29: from beside the prone goblin, advantage; the card says why
+        token(p1, "Aria").click()
+        p1.get_by_test_id("qa-target").select_option("Goblin")
+        p1.get_by_test_id("qa-atk-longsword").click()
+        near = p1.get_by_test_id("roll-card").filter(has_text="Aria: Longsword attack vs Goblin").last
+        expect(near.get_by_test_id("card-why")).to_have_text("advantage: target is prone, within 5 ft")
+        expect(near).to_contain_text("2d20kh1")
+        # from across the room, disadvantage, and with half cover on the card
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}", {"x": 8, "y": 2})[0] == 200
+        expect(token(p1, "Goblin")).to_have_attribute("transform", re.compile(r"translate\("))
+        p1.get_by_test_id("qa-cover").select_option("half")
+        n = p1.get_by_test_id("roll-card").filter(has_text="Aria: Longsword attack vs Goblin").count()
+        p1.get_by_test_id("qa-atk-longsword").click()
+        cards = p1.get_by_test_id("roll-card").filter(has_text="Aria: Longsword attack vs Goblin")
+        expect(cards).to_have_count(n + 1)
+        far = cards.last
+        expect(far.get_by_test_id("card-why")).to_have_text("disadvantage: target is prone, beyond 5 ft")
+        expect(far.get_by_test_id("card-cover")).to_have_text("half cover, +2 AC")
+        expect(far).to_contain_text("2d20kl1")
+        gfar = dm.get_by_test_id("roll-card").filter(has_text="Aria: Longsword attack vs Goblin").last
+        expect(gfar.get_by_test_id("card-ac")).to_have_text("AC 17 with cover")                 # 15 + 2
+        shot_of(far, "monsters_b_card_effects_cover")
+        shot_of(near, "monsters_b_card_advantage")
+
+        # T6.30: the goblin falls in Aria's turn, is shown fallen, and leaves the initiative when the turn ends
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}", {"x": 3, "y": 2, "conditions": []})[0] == 200
+        token(dm, "Aria").click()
+        dm.get_by_test_id("tp-init").click()
+        token(dm, "Goblin").click()
+        dm.get_by_test_id("tp-init").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)
+        tr = call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["initiative"]
+        eid = {e["name"]: e["id"] for e in tr["entries"]}
+        assert call(dm, "POST", f"/api/campaigns/{cid}/initiative/set", {"entry": eid["Aria"], "init": 20})[0] == 200
+        assert call(dm, "POST", f"/api/campaigns/{cid}/initiative/set", {"entry": eid["Goblin"], "init": 10})[0] == 200
+        dm.get_by_test_id("init-start").click()
+        expect(dm.get_by_test_id("log-turn").filter(has_text="round 1: Aria's turn")).to_have_count(1)
+        panel = dm.get_by_test_id("token-panel")
+        panel.get_by_test_id("tp-amount").fill("50")
+        panel.get_by_test_id("tp-damage").click()
+        expect(token(dm, "Goblin")).to_have_attribute("data-fallen", "dead")
+        expect(token(p1, "Goblin")).to_have_attribute("data-fallen", "dead")
+        expect(panel.get_by_test_id("tp-fallen")).to_have_text("dead")
+        expect(dm.get_by_test_id("init-fallen")).to_have_text("dead")
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)                       # not mid-turn
+        expect(dm.get_by_test_id("log-note").filter(has_text="Goblin is dead")).to_have_count(1)
+        shot_of(dm.get_by_test_id("map"), "monsters_b_fallen_token")
+        shot_of(panel, "monsters_b_fallen_panel")
+        dm.get_by_test_id("init-next").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(1)
+        expect(dm.get_by_test_id("log-note").filter(has_text="Goblin leaves the initiative")).to_have_count(1)
+        expect(token(dm, "Goblin")).to_have_attribute("data-fallen", "dead")              # until the GM removes it
+        expect(p1.get_by_test_id("log")).not_to_contain_text("Goblin is dead")
+
+        # T6.30: Aria drops to 0 and is dying; the GM stabilises her with spare the dying
+        hp = next(t["hp"] for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"] if t["name"] == "Aria")
+        token(dm, "Aria").click()
+        panel.get_by_test_id("tp-amount").fill(str(hp))
+        panel.get_by_test_id("tp-damage").click()
+        stab = panel.get_by_test_id("stabilise")
+        expect(stab.get_by_test_id("stab-spell")).to_be_visible()
+        expect(dm.get_by_test_id("init-dying")).to_have_text("dying ✓0 ✗0")
+        shot_of(panel, "monsters_b_stabilise")
+        stab.get_by_test_id("stab-spell").click()
+        expect(dm.get_by_test_id("init-dying")).to_have_text("stable")
+        expect(p1.get_by_test_id("log-note").filter(has_text="Aria is stable (spare the dying)")).to_have_count(1)
+        expect(panel.get_by_test_id("stabilise")).to_have_count(0)
+        dm.get_by_test_id("init-end").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(0)
+        # the GM clears the fallen goblin away
+        token(dm, "Goblin").click()
+        panel.get_by_test_id("tp-delete").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(token(dm, "Goblin")).to_have_count(0)
+
+        # T6.31: the saved encounter, placed where the GM clicks, with rolled HP each shown to the GM
+        dm.get_by_test_id("spawn-enc").select_option("ambush-b")
+        dm.get_by_test_id("spawn-hp").select_option("rolled")
+        expect(dm.get_by_test_id("spawn-group")).to_be_checked()
+        shot_of(dm.get_by_test_id("spawn-form"), "monsters_b_spawn_form")
+        dm.get_by_test_id("spawn-place").click()
+        expect(dm.get_by_test_id("spawn-hint")).to_be_visible()
+        click_square(dm, 6.5, 5.5, cols, rows)
+        result = dm.get_by_test_id("spawn-result")
+        expect(result.locator("li")).to_have_count(5)
+        expect(result).to_contain_text("Goblin 1: HP")
+        expect(result).to_contain_text("(2d6 [")
+        expect(result).to_contain_text("Wolf 2: HP")
+        expect(dm.get_by_test_id("token")).to_have_count(6)
+        expect(p1.get_by_test_id("token")).to_have_count(6)
+        for n in ("Goblin 1", "Goblin 2", "Goblin 3", "Wolf 1", "Wolf 2"):
+            expect(dm.get_by_test_id("log-note").filter(has_text=f"{n}: HP ")).to_have_count(1)
+        expect(dm.get_by_test_id("init-entry")).to_have_count(5)
+        shot(dm, "monsters_b_spawned_page")
+        shot_of(dm.get_by_test_id("map"), "monsters_b_spawned_map")
+        # players get no rolled HP: not on the tokens, not in the log
+        mine = call(p1, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"]
+        spawned = [t for t in mine if re.match(r"^(Goblin|Wolf) \d$", t["name"])]
+        assert len(spawned) == 5 and all(not {"hp", "hp_max", "monster", "monster_state"} & set(t) for t in spawned)
+        expect(p1.get_by_test_id("log-turn").last).to_be_attached()
+        assert "2d6" not in str(call(p1, "GET", f"/api/campaigns/{cid}/events")[1])
+        expect(p1.get_by_test_id("log")).not_to_contain_text("HP ")
+
+        # one initiative per kind, and the surprised monsters lose their first turn
+        token(dm, "Aria").click()
+        dm.get_by_test_id("tp-init").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(6)
+        dm.get_by_test_id("init-roll-monsters").click()
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Goblin 1 and 2 more: initiative")).to_have_count(1)
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Wolf 1 and 1 more: initiative")).to_have_count(1)
+        tr = call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["initiative"]
+        inits = {e["name"]: e["init"] for e in tr["entries"]}
+        assert inits["Goblin 1"] == inits["Goblin 2"] == inits["Goblin 3"] and inits["Wolf 1"] == inits["Wolf 2"]
+        names = [e["name"].split()[0] for e in tr["entries"] if e["name"] != "Aria"]
+        assert names in (["Goblin"] * 3 + ["Wolf"] * 2, ["Wolf"] * 2 + ["Goblin"] * 3)
+        aria = next(e["id"] for e in tr["entries"] if e["name"] == "Aria")
+        assert call(dm, "POST", f"/api/campaigns/{cid}/initiative/set", {"entry": aria, "init": 1})[0] == 200
+        dm.get_by_test_id("init-surprise-monsters").click()
+        expect(dm.get_by_test_id("init-surprised")).to_have_count(5)
+        expect(dm.get_by_test_id("init-surprise-monsters")).to_have_attribute("aria-pressed", "true")
+        shot_of(dm.get_by_test_id("initiative"), "monsters_b_surprise")
+        dm.get_by_test_id("init-start").click()
+        expect(dm.get_by_test_id("log-turn").filter(has_text="round 1: Aria's turn")).to_have_count(2)
+        expect(dm.get_by_test_id("log-note").filter(has_text="is surprised and loses the first turn")).to_have_count(5)
+        expect(dm.get_by_test_id("init-surprised")).to_have_count(0)
+        expect(dm.get_by_test_id("init-round")).to_have_text("round 1")
+        dm.get_by_test_id("init-next").click()
+        expect(dm.get_by_test_id("init-round")).to_have_text("round 2")
+        expect(dm.locator("[data-testid=init-entry][aria-current=true]")).to_contain_text(re.compile(r"Goblin 1|Wolf 1"))
+
+        # the spawn form and the stabilise control on a phone
+        ph = same_login(browser, dm, dm.url, **PHONE)
+        ph.get_by_test_id("rail-fold").click()
+        ph.get_by_test_id("spawn-form").scroll_into_view_if_needed()
+        expect(ph.get_by_test_id("spawn-form")).to_be_visible()
+        fits_a_phone(ph, "the spawn form in the DM's tools")
+        shot(ph, "monsters_b_spawn_phone")
+        shot_of(ph.get_by_test_id("spawn-form"), "monsters_b_spawn_phone_form")
         browser.close()

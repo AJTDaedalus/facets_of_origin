@@ -10,7 +10,7 @@
   import { ask } from "../lib/confirm.svelte";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
-  import type { Roller } from "../lib/fmt";
+  import type { Cover, Roller } from "../lib/fmt";
   import TokenPanel from "./TokenPanel.svelte";
   import MonsterBlock from "./MonsterBlock.svelte";
   import Initiative from "./Initiative.svelte";
@@ -32,7 +32,7 @@
   let tokens = $state<any[]>([]);
   let drawings = $state<any[]>([]);
   let diagonals = $state<Rule>("five");
-  let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog" | "walls" | "template">("move");
+  let tool = $state<"move" | "ruler" | "draw" | "ping" | "fog" | "walls" | "template" | "spawn">("move");
   // area templates (T3.12): the stored ones, and one being placed (origin on pointer down, aim on drag)
   let templates = $state<any[]>([]);
   let saves = $state<any[]>([]);
@@ -56,6 +56,7 @@
   // a monster's stat block over the map, and the token its attacks aim at (T6.26)
   let showBlock = $state(false);
   let mtarget = $state("");
+  let mcover = $state<Cover | "">("");
   let penColor = $state("#d03030");
   let gmLayer = $state(false);
   let pings = $state<Point[]>([]);
@@ -212,10 +213,11 @@
         if (mine === loadSeq) image = url;
       }
       if (isGm) {
-        const [sc, lib, ch] = await Promise.all([api("GET", `/api/campaigns/${campaign}/scenes`),
-                                                 api("GET", `/api/campaigns/${campaign}/map-library`),
-                                                 api("GET", `/api/campaigns/${campaign}/characters`)]);
-        if (mine === loadSeq) { scenes = sc; library = lib; chars = ch; }
+        const [sc, lib, ch, en] = await Promise.all([api("GET", `/api/campaigns/${campaign}/scenes`),
+                                                     api("GET", `/api/campaigns/${campaign}/map-library`),
+                                                     api("GET", `/api/campaigns/${campaign}/characters`),
+                                                     api("GET", `/api/campaigns/${campaign}/encounters`).catch(() => [])]);
+        if (mine === loadSeq) { scenes = sc; library = lib; chars = ch; encounters = en.filter((x: any) => !x.error); }
       }
     } catch (e) { if (mine === loadSeq) error = (e as Error).message; }
   }
@@ -334,6 +336,7 @@
       return;
     }
     if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
+    if (tool === "spawn" && isGm) { spawnAt(Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))); return; }
     if (tool === "walls" && isGm && !viewAs) { wallDown(at, ev.altKey); return; }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
     if (hit) {
@@ -499,6 +502,30 @@
     } catch (e) { error = (e as Error).message; claimed.delete(key); }
   }
   function zoom(f: number) { zoomAt(vx + vw / 2, vy + vh / 2, f); }
+
+  // --- spawning a saved encounter (T6.31): pick it, then click the map where the monsters appear ----------
+  let encounters = $state<{ slug: string; name: string }[]>([]);
+  let spawnEnc = $state("");
+  let spawnHp = $state<"average" | "rolled">("average");
+  let spawnInit = $state(true);
+  let spawnGroup = $state(true);
+  let spawned = $state<{ id: number; name: string; hp: number; roll?: string }[]>([]);
+  function placeSpawn() {
+    spawned = [];
+    tool = "spawn";
+    if (narrow()) railFolded = true;            // on a phone the drawer covers the map
+  }
+  async function spawnAt(x: number, y: number) {
+    tool = "move";
+    error = "";
+    try {
+      const r: any = await api("POST", `/api/campaigns/${campaign}/scenes/${scene!.id}/spawn`,
+                               { encounter: spawnEnc, x, y, hp: spawnHp, initiative: spawnInit, group: spawnInit && spawnGroup,
+                                 hidden: addHidden });
+      spawned = r.tokens;
+      await load();
+    } catch (e) { error = (e as Error).message; }
+  }
 </script>
 
 <svelte:window onkeydown={keydown} />
@@ -570,6 +597,23 @@
           <div class="row"><input placeholder="Marker name" aria-label="Marker name" bind:value={markerName} />
             <button class="small" disabled={!markerName.trim()} onclick={() => addToken({ kind: "marker", name: markerName })}
                     aria-label="Add the marker">+</button></div>
+          <h4>Spawn an encounter</h4>
+          {#if encounters.length}
+            <div class="stack small-text" data-testid="spawn-form">
+              <select bind:value={spawnEnc} aria-label="Saved encounter" data-testid="spawn-enc"><option value="">encounter…</option>
+                {#each encounters as e (e.slug)}<option value={e.slug}>{e.name}</option>{/each}</select>
+              <label class="row">hit points <select bind:value={spawnHp} data-testid="spawn-hp">
+                <option value="average">average</option><option value="rolled">rolled</option></select></label>
+              <label class="row"><input type="checkbox" bind:checked={spawnInit} data-testid="spawn-init" /> add to initiative</label>
+              {#if spawnInit}<label class="row"><input type="checkbox" bind:checked={spawnGroup} data-testid="spawn-group" /> one roll per kind</label>{/if}
+              <button class="small" disabled={!spawnEnc} onclick={placeSpawn} data-testid="spawn-place">Place on the map…</button>
+            </div>
+          {:else}<p class="muted small-text">Saved encounters (the Fights tab) can be spawned here.</p>{/if}
+          {#if spawned.length}
+            <ul class="spawned small-text" data-testid="spawn-result">
+              {#each spawned as t (t.id)}<li>{t.name}: HP {t.hp}{#if t.roll} <span class="muted">({t.roll})</span>{/if}</li>{/each}
+            </ul>
+          {/if}
         {/if}
     </div>
     </aside>
@@ -617,6 +661,10 @@
           {/each}
           {#if wallKind === "light"}<label class="row small-text">radius <input type="number" min="5" max="300" step="5" bind:value={lightFt} /> ft</label>{/if}
           <span class="muted small-text">{wallKind === "light" ? "click to place, click a light to pick it" : "click corners, click the last one again to stop; click a wall to pick it"}</span>
+        {/if}
+        {#if tool === "spawn"}
+          <span class="feet" data-testid="spawn-hint">Click where the monsters appear</span>
+          <button class="ghost small" onclick={() => (tool = "move")}>Cancel</button>
         {/if}
         {#if ruler}<span class="feet" data-testid="ruler-feet">{feetBetween(ruler.x1, ruler.y1, ruler.x2, ruler.y2, diagonals)} ft</span>{/if}
         {#if dragTok}<span class="feet" data-testid="drag-feet">{dragFeet} ft</span>{/if}
@@ -699,7 +747,8 @@
           {@const r = (t.size * g) / 2}
           {@const hw = healthOf(t)}
           <g transform={`translate(${pos.x * g + r} ${pos.y * g + r})`} class="tok" class:hidden-tok={t.hidden}
-             class:gm-tok={t.layer === "gm"} data-testid="token" data-name={t.name} data-id={t.id} data-health={hw ?? undefined}>
+             class:gm-tok={t.layer === "gm"} class:fallen={!!t.fallen} data-testid="token" data-name={t.name} data-id={t.id}
+             data-health={hw ?? undefined} data-fallen={t.fallen ?? undefined}>
             {#if t.art && art[t.art]}
               <clipPath id={`clip-${t.id}`}><circle r={r * 0.92} /></clipPath>
               <image href={art[t.art]} x={-r} y={-r} width={2 * r} height={2 * r} clip-path={`url(#clip-${t.id})`} />
@@ -748,7 +797,7 @@
                 <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.2} fill="#fff">{t.conditions.length}</text>
                 <title>{t.conditions.join(", ")}</title></g>
             {/if}
-            <title>{t.name}{hw ? ` (${hw})` : ""}{t.hidden ? ", hidden" : ""}</title>
+            <title>{t.name}{t.fallen ? ` (${t.fallen})` : hw ? ` (${hw})` : ""}{t.hidden ? ", hidden" : ""}</title>
           </g>
         {/each}
         {#if isGm && !viewAs && (showWalls || tool === "walls")}
@@ -812,7 +861,7 @@
       {/if}
       {#if showBlock && sel && sel.kind === "monster" && sel.monster && isGm && !viewAs}
         <MonsterBlock {campaign} token={sel} {roll} changed={load} close={() => (showBlock = false)} ownTurn={turnToken === sel.id}
-                      target={() => (mtarget ? Number(mtarget) : undefined)}
+                      target={() => (mtarget ? Number(mtarget) : undefined)} cover={() => mcover || undefined}
                       askSave={(p) => (savePrefill = { ...p, n: (savePrefill?.n ?? 0) + 1 })} />
       {/if}
       </div>
@@ -837,7 +886,7 @@
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
                                          .map((t) => ({ id: t.id, name: t.name }))}
                                everyone={tokens.filter((t) => t.id !== sel.id && t.kind !== "marker").map((t) => ({ id: t.id, name: t.name }))}
-                               prev={prevSel} bind:showBlock bind:mtarget />
+                               prev={prevSel} bind:showBlock bind:mtarget bind:mcover />
         {:else}<p class="muted small-text pick-hint">Select a token to see it here.</p>{/if}
       </div>
     {:else}
@@ -934,6 +983,9 @@
   .door circle { cursor: pointer; }
   .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; }
   .hidden-tok { opacity: 0.45; }
+  /* a creature at 0 HP stays on the map, greyed, until the GM removes it (T6.30) */
+  .tok.fallen { filter: grayscale(1) brightness(0.7); }
+  .spawned { margin: 0; padding-left: 1.1rem; }
   .gm-tok circle { stroke-dasharray: 4 3; }
   .ping { animation: ping 2s ease-out forwards; transform-box: fill-box; transform-origin: center; }
   @keyframes ping { from { opacity: 1; transform: scale(0.3); } to { opacity: 0; transform: scale(1.6); } }

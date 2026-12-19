@@ -39,6 +39,7 @@
   const inOrder = $derived(new Set((tr?.entries ?? []).map((e: any) => e.token)));
   const loose = $derived(effects.filter((f) => !inOrder.has(f.token)));
   const tokenOf = (id: number | null) => tokens.find((t) => t.id === id);
+  const isPc = (e: any) => tokenOf(e.token)?.kind === "pc";
   function dying(id: number | null): string {
     const t = tokenOf(id);
     if (!t?.death || t.hp !== 0) return "";
@@ -93,6 +94,8 @@
       {#if tk && tk.hp !== undefined && tk.hp !== null}
         <span class="stat" class:low={tk.hp_max && tk.hp * 2 <= tk.hp_max} title="Hit points" data-testid="init-hp">{tk.hp}<span class="muted">/{tk.hp_max ?? "?"}</span></span>{/if}
       {#if tk && tk.ac !== undefined && tk.ac !== null}<span class="stat muted" title="Armour class" data-testid="init-ac">AC {tk.ac}</span>{/if}
+      {#if e.surprised}<span class="tag" title="Loses the first turn" data-testid="init-surprised">surprised</span>{/if}
+      {#if tk?.fallen}<span class="tag" data-testid="init-fallen" title="Leaves the initiative when this turn ends">{tk.fallen}</span>{/if}
       {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
       {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}
         <button class="small" onclick={() => deathSave(e.token)} data-testid="init-death">Death save</button>{/if}
@@ -145,6 +148,17 @@
     {/if}
     <div class="row"><input class="grow" placeholder="Other entry" aria-label="Add another entry by name" bind:value={extra} />
       <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }} aria-label="Add the entry">+</button></div>
+    {#if !tr?.active && (tr?.entries ?? []).length}
+      <!-- surprise is settled before the first turn (T6.31): a surprised side loses it -->
+      <div class="row small-text" role="group" aria-label="Surprise" data-testid="init-surprise">
+        <span class="muted">surprised:</span>
+        {#each [["monsters", "Monsters"], ["party", "Party"]] as [side, l]}
+          {@const on = (tr.entries ?? []).some((e: any) => e.surprised && (side === "party") === isPc(e))}
+          <button class="small toggle" aria-pressed={on} onclick={() => post("surprise", { side, on: !on })}
+                  data-testid={`init-surprise-${side}`}>{l}</button>
+        {/each}
+      </div>
+    {/if}
     <div class="row">
       {#if !tr?.active}<button class="small primary" disabled={!(tr?.entries ?? []).length} onclick={() => post("start")} data-testid="init-start">Start combat</button>
       {:else}<button class="small danger" onclick={async () => { if (await ask({ title: "End combat?", body: "The tracker is cleared for everyone.", ok: "End combat", danger: true })) post("end"); }} data-testid="init-end">End combat</button>{/if}

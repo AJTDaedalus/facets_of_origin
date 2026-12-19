@@ -3,18 +3,21 @@
   import { untrack } from "svelte";
   import { api } from "../lib/api";
   import { ask } from "../lib/confirm.svelte";
-  import { signed, type Roller } from "../lib/fmt";
+  import { COVERS, signed, type Cover, type Roller } from "../lib/fmt";
+  import Stabilise from "./Stabilise.svelte";
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                       "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
   let { campaign, token, isGm, me, changed, roll, targets, everyone = [], prev = null,
-        showBlock = $bindable(false), mtarget = $bindable("") }:
+        showBlock = $bindable(false), mtarget = $bindable(""), mcover = $bindable("") }:
     { campaign: number; token: any; isGm: boolean; me: number; changed: () => void; roll: Roller;
       targets: { id: number; name: string }[];
       /** for a monster's attacks: every other token the GM can aim at, and the one selected before this */
       everyone?: { id: number; name: string }[]; prev?: number | null;
       /** the stat block, shown over the map by MapView, and the target its attacks aim at */
-      showBlock?: boolean; mtarget?: string } = $props();
+      showBlock?: boolean; mtarget?: string;
+      /** the cover the monster's target has (T6.29) */
+      mcover?: Cover | "" } = $props();
   let amount = $state(0);
   let error = $state("");
   const mine = $derived(token.controllers?.includes(me));
@@ -27,14 +30,21 @@
   }
   // a critical hit on a dying PC is two death save failures (T3.15, review D5)
   let crit = $state(false);
+  // the attacker's choice to knock a creature out when a melee hit drops it to 0 (T6.30)
+  let ko = $state(false);
   const hit = (sign: number) => run(async () => {
-    await api("POST", `${url}/damage`, { amount: sign * Math.abs(amount), ...(sign > 0 && crit ? { crit: true } : {}) });
-    crit = false;
+    await api("POST", `${url}/damage`, { amount: sign * Math.abs(amount), ...(sign > 0 && crit ? { crit: true } : {}),
+                                         ...(sign > 0 && ko ? { ko: true } : {}) });
+    crit = false; ko = false;
   });
+  // a dying PC (T6.30): at 0 HP, neither stable nor dead
+  const dying = $derived(token.kind === "pc" && token.hp === 0 && token.character != null && !!token.death
+                         && !token.death.stable && !token.death.dead);
   const patch = (body: object) => run(() => api("PATCH", url, body));
   // Your own character's attacks, rolled from the map against a chosen target (T2.14)
   let attacks = $state<any[]>([]);
   let target = $state("");
+  let cover = $state<Cover | "">("");
   // a number, so a reload (a new token object with the same character) doesn't refetch (review X1)
   const charId = $derived<number | null>(token.kind === "pc" && mine ? token.character ?? null : null);
   $effect(() => {
@@ -50,6 +60,8 @@
   // the target is a token id, judged by the server against its AC (T3.10)
   $effect(() => { if (target && !targets.some((t) => String(t.id) === target)) target = ""; });
   const aim = () => (target ? Number(target) : undefined);
+  // the attack comes from this token, so the server can tell "within 5 ft" (T6.29); cover only with a target
+  const from = () => (target ? { from: token.id, ...(cover ? { cover } : {}) } : {});
 
   // Vision (T3.9): darkvision in feet (blank keeps the stat block's or race's) and a carried light
   const LIGHTS = ["torch", "lantern", "light", "candle"];
@@ -74,7 +86,7 @@
   // token (the one selected before this, or a pick), and marks recharge, uses and legendary actions
   const isMonster = $derived(isGm && token.kind === "monster" && !!token.monster);
   // a new token, or a new "selected before", resets the pick (the map may tell us the second after the first)
-  $effect(() => { tokId; const p = prev; untrack(() => { mtarget = p !== null && everyone.some((t) => t.id === p) ? String(p) : ""; }); });
+  $effect(() => { tokId; const p = prev; untrack(() => { mtarget = p !== null && everyone.some((t) => t.id === p) ? String(p) : ""; mcover = ""; }); });
   $effect(() => { if (mtarget && !everyone.some((t) => String(t.id) === mtarget)) mtarget = ""; });
   const reset = () => run(() => api("POST", `${url}/monster`, { op: "reset" }));
 
@@ -86,7 +98,8 @@
 
 <div class="panel stack tp" data-testid="token-panel">
   <div class="row head"><b class="serif tp-name" data-testid="tp-name">{token.name}</b><span class="muted">{token.kind}</span>
-    {#if token.hidden}<span class="tag">hidden</span>{/if}{#if token.layer === "gm"}<span class="tag">GM layer</span>{/if}</div>
+    {#if token.hidden}<span class="tag">hidden</span>{/if}{#if token.layer === "gm"}<span class="tag">GM layer</span>{/if}
+    {#if token.fallen}<span class="tag fallen" data-testid="tp-fallen">{token.fallen}</span>{/if}</div>
   {#if token.hp !== undefined && token.hp !== null}
     <div data-testid="tp-hp">HP <b>{token.hp}</b> / {token.hp_max ?? "?"}{#if token.temp_hp} <span class="muted">+{token.temp_hp} temp</span>{/if}
       {#if token.ac !== null && token.ac !== undefined}<span class="muted"> · AC {token.ac}</span>{/if}</div>
@@ -99,8 +112,11 @@
       <button class="small" onclick={() => hit(1)} data-testid="tp-damage">Damage</button>
       <button class="small ghost" onclick={() => hit(-1)} data-testid="tp-heal">Heal</button>
       {#if token.kind === "pc" && token.hp === 0}<label class="small-text"><input type="checkbox" bind:checked={crit} data-testid="tp-crit" /> crit</label>{/if}
+      {#if isGm && token.hp > 0}<label class="small-text" title="A melee hit that drops it to 0 knocks it out instead: unconscious and stable">
+        <input type="checkbox" bind:checked={ko} data-testid="tp-ko" /> knock out</label>{/if}
     </div>
   {/if}
+  {#if dying}<Stabilise {campaign} char={token.character} {isGm} {me} {changed} />{/if}
   {#if (token.conditions ?? []).length}<div class="row">{#each token.conditions as c}<span class="tag">{c}</span>{/each}</div>{/if}
   {#if token.concentration}<div class="row"><span class="tag" data-testid="tp-conc">concentrating: {token.concentration}</span>
     {#if canConc}<button class="ghost small" onclick={() => concentrate(null)} data-testid="tp-conc-end">End</button>{/if}</div>
@@ -146,6 +162,8 @@
         <label class="row small-text">target
           <select bind:value={mtarget} data-testid="tp-target"><option value="">none</option>
             {#each everyone as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
+        {#if mtarget}<select bind:value={mcover} aria-label="The target's cover" data-testid="tp-cover">
+          {#each COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
         <label class="row small-text" title="Level 3 or more gives disadvantage on its saves">exhaustion
           <select value={String(token.monster_state?.exhaustion ?? 0)} data-testid="tp-exhaustion"
                   onchange={(e) => run(() => api("POST", `${url}/monster`, { op: "exhaustion", level: Number((e.target as HTMLSelectElement).value) }))}>
@@ -160,11 +178,13 @@
       <label class="row small-text">target
         <select bind:value={target} data-testid="qa-target"><option value="">none</option>
           {#each targets as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
+      {#if target}<select bind:value={cover} aria-label="The target's cover" data-testid="qa-cover">
+        {#each COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
       {#each attacks as a}
         <div class="row"><span class="grow">{a.name}</span>
           <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", aim(),
                                              { damage: [{ expr: a.damage, ...(a.damage_type ? { type: a.damage_type } : {}),
-                                                          ...(a.magical ? { magical: true } : {}) }] })}
+                                                          ...(a.magical ? { magical: true } : {}) }], ...from() })}
                   data-testid={`qa-atk-${a.slug}`}>{signed(a.to_hit)}</button>
           <button class="small ghost" onclick={() => roll(a.damage, `${token.name}: ${a.name} damage`, "damage", aim(),
                                                    { ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) })}
@@ -186,4 +206,5 @@
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
   .tp-name { font-size: var(--fs-md); }
+  .tag.fallen { border-color: var(--blood); color: var(--blood); }
 </style>

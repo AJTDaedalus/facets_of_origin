@@ -4,10 +4,11 @@
   import { ask } from "../lib/confirm.svelte";
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
+  import Stabilise from "./Stabilise.svelte";
 
-  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, onChanged }:
+  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, me = 0, onChanged }:
     { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
-      isGm?: boolean; onChanged?: () => void } = $props();
+      isGm?: boolean; me?: number; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
   const CONDS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
@@ -531,7 +532,9 @@
           <div class="line">
             <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check", cm)}>
               {a.toUpperCase()} <span title={sourceLine(a) ? `${s.abilities[a]} base, ${sourceLine(a)}` : undefined} data-testid={`score-${a}`}>{d.abilities?.[a] ?? s.abilities[a]}{#if sourceLine(a)}<sup aria-hidden="true">↑</sup><span class="visually-hidden">, raised: {sourceLine(a)}</span>{/if}</span> ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+            <!-- a Str or Dex save while paralyzed, petrified, stunned or unconscious fails with no roll (review M14) -->
             <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
+                    disabled={sm?.auto === "fail"} title={sm?.auto === "fail" ? modeWord(sm) : undefined}
                     data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
@@ -562,6 +565,9 @@
         <!-- rolled from the initiative tracker, which keeps the count (T3.15) -->
         <div class="line" data-testid="sheet-death"><span>✓ {s.death_saves.success} ✗ {s.death_saves.failure}
           {#if s.death_saves.dead}<b>dead</b>{:else if s.death_saves.stable}stable{/if}</span></div>
+        {#if s.hp.current === 0 && !s.death_saves.stable && !s.death_saves.dead}
+          <Stabilise {campaign} char={id} {isGm} {me} changed={() => { queue = queue.then(() => load(id)).catch(() => {}); }} />
+        {/if}
       </section>
     </div>
 

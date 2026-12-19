@@ -171,12 +171,14 @@
   // Damage cards aimed at a token can be applied from the log (T3.11): GMs to anything, a player to their PC
   let ownPcs = $state<number[]>([]);
   let mult = $state<Record<number, string>>({});
+  let ko = $state<Record<number, boolean>>({});               // knock out instead of killing (T6.30)
   // keyed by the card's id, shared by every audience's copy of the roll (review C1); players get no amount
   const applied = $derived(new Map(events.filter((e) => e.type === "damage.applied").map((e) => [e.payload.card_id, e.payload])));
   async function applyCard(seq: number, tid: number) {
     error = "";
     const m = mult[seq];
-    try { await api("POST", `/api/campaigns/${id}/tokens/${tid}/damage`, { card: seq, ...(m ? { multiplier: Number(m) } : {}) }); }
+    try { await api("POST", `/api/campaigns/${id}/tokens/${tid}/damage`, { card: seq, ...(m ? { multiplier: Number(m) } : {}),
+                                                                           ...(ko[seq] ? { ko: true } : {}) }); }
     catch (err) { error = (err as Error).message; }
   }
 
@@ -405,9 +407,17 @@
             <span class="kind">{c.kind}</span>
             {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}{#if e.payload.total !== undefined}:
             <strong>{e.payload.total}</strong>{/if}
-            {#if c.crit}<span class="tag hit nat">natural 20</span>{:else if c.fumble}<span class="tag bad nat">natural 1</span>{/if}
+            {#if c.crit_why}<span class="tag hit nat" data-testid="card-crit">critical hit</span>
+            {:else if c.crit}<span class="tag hit nat">natural 20</span>{:else if c.fumble}<span class="tag bad nat">natural 1</span>{/if}
             {#if c.hit !== undefined}<span class="tag verdict" class:hit={c.hit} class:bad={c.hit === false} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
-            {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
+            {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}{c.cover ? " with cover" : ""}</span>{/if}
+            {#if c.cover}<span class="tag" data-testid="card-cover">{c.cover === "half" ? "half cover, +2 AC" : "¾ cover, +5 AC"}</span>{/if}
+            {#if c.effects?.length || c.crit_why}
+              <!-- why the roll had advantage or disadvantage, from the target's conditions (T6.29) -->
+              <span class="why small-text" data-testid="card-why">{[...(c.effects ?? []).map((x: any) =>
+                x.mode === "adv" ? `advantage: ${x.why}` : x.mode === "dis" ? `disadvantage: ${x.why}` : x.why),
+                ...(c.crit_why ? [`a hit is a critical hit: ${c.crit_why}`] : [])].join("; ")}</span>
+            {/if}
             {#if c.kind === "attack" && c.damage && c.hit !== false && (isGm || e.actor === myId)}
               {#if damaged.has(c.id)}<span class="tag" data-testid="card-damage-rolled">damage rolled</span>
               {:else}<button class="small" onclick={() => rollDamage(e)} data-testid="card-damage">{c.crit ? "Critical damage" : "Damage"}</button>{/if}
@@ -424,6 +434,8 @@
                 {#if isGm}<select class="small" bind:value={mult[e.seq]} title="multiplier" aria-label="Damage multiplier" data-testid="card-mult">
                   <option value="">auto</option><option value="0">×0</option><option value="0.5">×½</option>
                   <option value="1">×1</option><option value="2">×2</option></select>{/if}
+                {#if isGm}<label class="small-text" title="A melee hit that drops it to 0 knocks it out instead"><input type="checkbox"
+                  bind:checked={ko[e.seq]} data-testid="card-ko" /> KO</label>{/if}
                 <button class="small" onclick={() => applyCard(e.seq, c.target_id)} data-testid="card-apply">Apply</button>
               {/if}
             {/if}</span>
@@ -618,6 +630,7 @@
   .verdict.bad::before { content: "✗ "; }
   .nat.hit::before { content: "★ "; }
   .nat.bad::before { content: "☠ "; }
+  .card .why { display: block; color: var(--muted); font-style: italic; }
   .short, .lbl-short { display: none; }
   @media (max-width: 1100px) {
     .long { display: none; }

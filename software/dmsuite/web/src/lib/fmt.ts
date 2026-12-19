@@ -6,12 +6,19 @@ export const text = (v: unknown): string[] =>
   Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : [];
 export const crLabel = (cr: number): string =>
   cr === 0.125 ? "1/8" : cr === 0.25 ? "1/4" : cr === 0.5 ? "1/2" : String(cr);
+export type Cover = "half" | "three-quarters";
+/** Cover a GM or player can set on an attack (T6.29), and what it adds to AC and Dex saves. */
+export const COVERS: [Cover | "", string][] = [["", "no cover"], ["half", "half cover (+2)"], ["three-quarters", "¾ cover (+5)"]];
 export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "spell";
 /** Send a roll to the table; `kind` makes it a card in the log (TASKS T2.11). */
 /** Extra card fields: a damage card's type and whether it's magical (T3.11). */
 export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[];
                           /** the monster token a GM rolls for (T6.26): players' copies drop its numbers */
                           by?: number;
+                          /** the attacking token, for "within 5 ft" against a prone or paralyzed target (T6.29) */
+                          from?: number;
+                          /** the target's cover, added to its AC (T6.29) */
+                          cover?: Cover;
                           /** the roller's own conditions' mode (T6.20); not part of the card */
                           mode?: "adv" | "dis" };
 /** Cast a spell from a sheet (T6.17); resolves to "" or the server's reason. */
@@ -28,6 +35,8 @@ export type Roller = (expr: string, label: string, kind?: CardKind, target?: str
 export type LiveBlock = {
   by: number; who: string; features: Record<string, any>; state: Record<string, any>;
   target: () => number | undefined;
+  /** the cover the panel set for its attacks (T6.29) */
+  cover?: () => Cover | undefined;
   act: (op: "use" | "undo", key: string) => void;
   askSave: (p: Record<string, any>) => void;
   /** why legendary actions can't be used now (its own turn, or incapacitated), if they can't (review M8) */

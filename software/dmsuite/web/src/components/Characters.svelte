@@ -41,7 +41,7 @@
     {#if creating}
       <NewCharacter {campaign} onCreated={(id) => { creating = false; open = id; load(); }} />
     {:else if open}
-      <CharacterSheet {campaign} id={open} {roll} {cast} {changes} {isGm} onChanged={load} />
+      <CharacterSheet {campaign} id={open} {roll} {cast} {changes} {isGm} {me} onChanged={load} />
     {:else if !loading}
       <p class="muted">{rows.length ? "Pick a character, or make a new one." : "No characters yet. Make one with New character."}</p>
     {/if}
