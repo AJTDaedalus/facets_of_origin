@@ -346,3 +346,6 @@ re-run reports shares, never names or text from the books.
 | T6.60 | The private re-run | The subclass packs, and the spell pack of the book whose lists the layout text lost, are imported again (`--replace` only for importer-made packs) and COVERAGE.md is updated. The LOG gives shares only |
 
 - T6.55–T6.60 on `feat/dmsuite-p6-loose-ends`.
+- Review J (`docs/REVIEW_dmsuite_p6_loose_ends.md`) fixed on the same branch. T6.56's nested shapes are the
+  ones listed; a race's `ability_bonuses` items, a feat's `prerequisites` and `ability_increase`, a spell's
+  or monster's nested objects and a subclass's `spells_by_level` aren't checked for unknown keys (J8).

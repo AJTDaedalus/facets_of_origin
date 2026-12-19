@@ -323,12 +323,14 @@ SCHEMA_KEYS["subrace"] = SCHEMA_KEYS["race"] | {"race"}
 # background's language choices
 EXTENSION_KEYS = {"subclass": {"spells_by_level"}, "magic-item": {"attunement", "charges", "recharge"},
                   "feat": {"prerequisite"}, "background": {"language_choices"}}
-FEATURE_KEYS = {"level", "name", "slug", "desc", "choose"}
-CHOOSE_KEYS = {"count", "options", "type"}
-OPTION_KEYS = {"name", "slug", "requires"}
-RESOURCE_KEYS = {"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"}
-PREPARES_KEYS = {"ability", "divisor"}
-BONUS_OPTION_KEYS = {"choose", "from", "amount", "type"}       # `type` is in the SRD's own shape
+FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose"})
+CHOOSE_KEYS = frozenset({"count", "options", "type"})
+OPTION_KEYS = frozenset({"name", "slug", "requires"})
+RESOURCE_KEYS = frozenset({"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"})
+PREPARES_KEYS = frozenset({"ability", "divisor"})
+BONUS_OPTION_KEYS = frozenset({"choose", "from", "amount", "type"})       # `type` is in the SRD's own shape
+FUZZY_MAX = 3            # more unknown keys than this in one object reads as a data dump: no suggestions (J4)
+KEY_SHOWN = 40           # characters of an unknown key a warning shows
 
 
 @lru_cache(maxsize=None)
@@ -345,18 +347,38 @@ def srd_keys(kind: str) -> frozenset:
     return frozenset(out)
 
 
+@lru_cache(maxsize=None)
 def known_keys(kind: str) -> frozenset:
-    return srd_keys(kind) | SCHEMA_KEYS.get(kind, set()) | EXTENSION_KEYS.get(kind, set())
+    return frozenset(srd_keys(kind) | SCHEMA_KEYS.get(kind, set()) | EXTENSION_KEYS.get(kind, set()))
+
+
+@lru_cache(maxsize=None)
+def _ordered(known: frozenset) -> tuple:
+    return tuple(sorted(known))
+
+
+@lru_cache(maxsize=4096)
+def _near(key: str, known: frozenset) -> str | None:
+    near = difflib.get_close_matches(key, _ordered(known), n=1, cutoff=0.75)
+    return near[0] if near else None
+
+
+def _shown(k) -> str:
+    if isinstance(k, str) and len(k) > KEY_SHOWN:
+        return repr(k[:KEY_SHOWN]) + "…"
+    return repr(k)
 
 
 def unknown(keys, known, at: str = "") -> list[str]:
-    """One warning per key not in `known`, naming the close one when there is one."""
+    """One warning per key not in `known`, naming the close one when there is one. The close match is looked
+    for only when few keys in the object are unknown, once per key, and a long key is cut (review J4)."""
+    known = known if isinstance(known, frozenset) else frozenset(known)
+    bad = [k for k in keys if k not in known]
+    fuzzy = len(bad) <= FUZZY_MAX
     out = []
-    for k in keys:
-        if k in known:
-            continue
-        near = difflib.get_close_matches(str(k), sorted(known), n=1, cutoff=0.75)
-        out.append(f"{at}unknown key {k!r} is ignored" + (f" (did you mean {near[0]}?)" if near else ""))
+    for k in bad:
+        near = _near(str(k), known) if fuzzy and len(str(k)) <= 2 * KEY_SHOWN else None
+        out.append(f"{at}unknown key {_shown(k)} is ignored" + (f" (did you mean {near}?)" if near else ""))
     return out
 
 

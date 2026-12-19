@@ -169,7 +169,10 @@ def read_class_lists(path) -> dict[str, list[str]]:
         raise ImportRefused(f"--class-lists: {p.name} must be a mapping of class names to lists of spell names")
     out: dict[str, list[str]] = {}
     for k, v in doc.items():
-        c = slug(str(k))
+        if not isinstance(k, str):         # YAML reads `no:` or `on:` as a bool and `1:` as a number (review J6)
+            raise ImportRefused(f"--class-lists: {k!r} isn't a class name; put a class name such as wizard "
+                                "(in quotes if YAML would read it as yes/no or a number)")
+        c = slug(k)
         if not c:
             raise ImportRefused(f"--class-lists: {k!r} doesn't name a class")
         if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
@@ -179,9 +182,12 @@ def read_class_lists(path) -> dict[str, list[str]]:
 
 
 def merge_class_lists(entries: list[dict], lists: dict[str, list[str]], rep: "Report") -> None:
-    """Add the owner's class lists to the parsed spells' classes; a name that matches no spell in the book
-    (exactly, or through one close spelling) is a warning."""
-    by_key = {squash(e["name"]): e for e in entries}
+    """Add the owner's class lists to the parsed spells' classes. A name matches a spell exactly (case,
+    spacing and punctuation aside) or through one close spelling, which the report names (review J5); a
+    name that matches no spell in the book is a warning. A class the SRD lacks gets no API url."""
+    by_key: dict[str, list[dict]] = {}
+    for e in entries:
+        by_key.setdefault(squash(e["name"]), []).append(e)
     names = {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text())}
     for cls, spell_names in lists.items():
         for n in spell_names:
@@ -189,15 +195,22 @@ def merge_class_lists(entries: list[dict], lists: dict[str, list[str]], rep: "Re
             if k not in by_key:
                 near = difflib.get_close_matches(k, list(by_key), n=1, cutoff=0.9)
                 k = near[0] if near else None
+                if k is not None:
+                    rep.warnings.append((n, f"read as {by_key[k][0]['name']} (the closest spell name in this "
+                                            f"book), for {cls}'s list"))
             if k is None:
                 rep.warnings.append((n, f"the class lists file puts it on {cls}'s list, but it names no spell in "
                                         "this book"))
                 continue
-            e = by_key[k]
-            if cls not in {c["index"] for c in e.get("classes") or []}:
-                e["classes"] = sorted((e.get("classes") or []) + [
-                    {"index": cls, "name": names.get(cls) or title(cls.replace("-", " ")),
-                     "url": f"/api/2014/classes/{cls}"}], key=lambda c: c["index"])
+            if len(by_key[k]) > 1:
+                rep.warnings.append((n, f"names {len(by_key[k])} spells in this book ("
+                                        + ", ".join(e["name"] for e in by_key[k]) + f"); each is put on {cls}'s list"))
+            for e in by_key[k]:
+                if cls not in {c["index"] for c in e.get("classes") or []}:
+                    c = {"index": cls, "name": names.get(cls) or title(cls.replace("-", " "))}
+                    if cls in names:
+                        c["url"] = f"/api/2014/classes/{cls}"
+                    e["classes"] = sorted((e.get("classes") or []) + [c], key=lambda c: c["index"])
 
 
 def run(source, kind: str, pack: str, campaign, dry_run: bool = False, audience: str | None = None,

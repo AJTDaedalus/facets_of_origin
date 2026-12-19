@@ -1562,3 +1562,45 @@ Before the commit: `python -m dmsuite check` passed on the committed tree (1,747
 tests), and the diff was searched for every capitalised name. The ones that aren't invented are SRD
 names. One fixture first borrowed a book's preamble wording for a spell list; it was rewritten in invented
 words before anything was committed.
+
+### 6.9 review fixes (J1–J11), 2026-12-19
+
+The review of this slice (`docs/REVIEW_dmsuite_p6_loose_ends.md`, round J) found four Important problems, six
+nits and one pre-existing gap, and the owner ruled on each. The fixes are in the review's Outcomes section.
+The regression tests went into `tests/dmsuite/test_p6_loose_ends_review.py` before any fix, and 16 of the 23
+failed on 9c855c3. Of the seven that passed, three cover paths that worked but had no test (a planted key in
+the SRD check, a failed raw read, a missing `pdftotext`), and four are guards for cases the old code got
+right: a featureless peer after the real subclass, a new campaign edited before any advance, peers whose
+level lines name one subclass, and the 6.9 raw fixture.
+
+In short, a campaign from before 6.9 now stores its minute count the first time anything reads the clock, so
+editing `campaign.yaml` after that can't move its timers. The subclass parser treats two headings in the same
+style as peers that never fold, unless their level lines name one subclass, and a group heading set in the
+singular opens its group when the book has no plural one. The raw-text class lists match whole names only,
+against the book's spells and the SRD's, and they can now add a class to a spell the layout text put on some
+lists, when the layout text read no list for that class. Unknown-key warnings are computed only by the loads
+that show them, fold repeats into one line with a count, stop at 200 lines and cost about 0.1 s on a
+3,000-entry pack where they cost 3 s. The owner's class-lists file reports a close spelling it accepted and
+refuses a key YAML reads as a bool or a number. DESIGN "Importing your books" now covers `--class-lists`,
+the raw pass, the warnings and the subclass sorting, P6-D12 covers the first-read pin and the weekday, and
+TASKS 6.9 lists the nested shapes the key check leaves out (J8).
+
+One change to the ruling on J2 came from the private run. Read literally, "peers never fold" split one
+subclass in two, because a garbled heading for its spell table looked like a second "Circle of ..." heading,
+though both blocks' level lines named the same subclass. Shared level lines now win over the style. The same
+run showed that dropping the three-letter name check outright lost a subclass, so the check stays for
+headings that aren't peers.
+
+The private re-run imported the three spell packs from their PDFs, so each read the raw text, and the three
+subclass packs from the same extracts as before. Given as shares only, every subclass in the three books (100%) is
+now an entry of its own with the right class, against 99% after 6.9, and 1% of the entries is still a
+fragment. Spells on no class list are 0.6%, 1.1% and none of the three spell packs, as
+before. In the pack whose lists the layout text loses, 38% of the spells gained a class from raw lists the
+layout text kept only the headings of. Where the layout text read a class's list and the raw list names more, the layout reading
+stands and the report says so, and the SRD contradicted the raw text in 98% of the cases it could check.
+COVERAGE.md has a new section. All packs load with no errors and no unknown-key warnings.
+
+Before the commit, `python -m dmsuite check` passed on the merged tree (this branch with 6.8 merged in), with
+1,819 unit tests and 28 browser-flow tests. The added lines were searched for capitalised names, and the ones
+that aren't invented are SRD names. Two fixtures first echoed a book's wording for a group's opening line and
+were rewritten in invented words before the commit.

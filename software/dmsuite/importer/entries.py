@@ -239,11 +239,13 @@ def _groups() -> dict[str, str]:
     return {squash(s["subclass_flavor"]): s["class"]["index"] for s in _srd("Subclasses") if s.get("subclass_flavor")}
 
 
-def _group_class(head: str) -> str | None:
+def _group_class(head: str, singular: bool = False) -> str | None:
+    """The class whose subclass group this heading opens. The plural ("PRIMAL PATHS") heads the subclasses;
+    the singular ("PRIMAL PATH") is usually the class feature that offers them, so it counts only with
+    `singular`, for a book that sets the group heading in the singular and has no plural one (review J2)."""
     h = squash(head)
     for g, cls in _groups().items():
-        # the plural: "PRIMAL PATHS" heads the subclasses; "PRIMAL PATH" is the class feature that offers them
-        if h in (g + "s", g + "es"):
+        if h in (g + "s", g + "es") or (singular and h == g):
             return cls
     return None
 
@@ -313,6 +315,9 @@ def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
     counts: dict[str, int] = {}
     for head, _, _ in secs:
         counts[squash(head)] = counts.get(squash(head), 0) + 1
+    # a class whose group heading the book sets only in the singular: that heading opens the group
+    plural = {_group_class(h) for h, _, _ in secs} - {None}
+    singular = {c for h, _, _ in secs if (c := _group_class(h, singular=True)) and c not in plural}
 
     for head, page, body in secs:
         try:
@@ -324,7 +329,7 @@ def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
             if (counts[squash(head)] >= 4 and not lv) or re.match(r"PART\s*[\dIl1]\b", head.strip()):
                 continue
             head = re.sub(r"\s+FEATURES$", "", re.sub(r"\s{2,}", " ", head.strip()))
-            g = _group_class(head)
+            g = _group_class(head) or ((c := _group_class(head, singular=True)) in singular and c) or None
             if g and not cls:
                 block, current_cls, group = None, g, group + 1
                 continue
@@ -378,9 +383,11 @@ def _sort_blocks(blocks: list[dict], res: Result) -> list[dict]:
 
     - features whose level line names a class ("2nd-level paladin feature") are the class's: dropped;
     - a block whose features start below the class's subclass level is class features: dropped;
+    - two headings set in the same style ("Path of ..." and "Path of ...") are peers and never fold, so a
+      featureless one is dropped on its own (review J2), unless both blocks' level lines name one subclass;
     - a block whose level lines name the subclass before it, a block after a heading that has no features
-      yet, and a block after a subclass cut short (features at only one level) fold into that subclass,
-      unless the block's heading has the group's style ("Path of ...") and the one before doesn't;
+      yet and shares a word of its name, and a block after a subclass cut short (features at only one level)
+      fold into that subclass, unless the block's heading has the group's style and the one before doesn't;
     - a block whose features start above the subclass level folds into the subclass before it;
     - a subclass's features run upward in level, so the rest are dropped where the levels run back;
     - a heading with no features at the end is dropped.
@@ -419,10 +426,21 @@ def _sort_blocks(blocks: list[dict], res: Result) -> list[dict]:
 
     def shares(a: dict, b: dict) -> bool:
         """The two headings share a word ("Tenets of Devotion" and "Oath of Devotion"), allowing a plural, or
-        their names begin with the same three letters."""
+        their names begin with the same three letters. Only asked of headings that aren't peers."""
         x0, y0 = _key(a["name"]), _key(b["name"])
         return any(x == y or (min(len(x), len(y)) >= 5 and (x.startswith(y) or y.startswith(x)))
                    for x in words(a) for y in words(b)) or (len(x0) >= 3 and x0[:3] == y0[:3])
+
+    def peers(a: dict, b: dict) -> bool:
+        """Both headings are set in the same subclass style ("Path of the ..." twice, or both ending in the
+        group's noun): two subclasses side by side, which never fold together (review J2). The same heading
+        twice (a title page, then the subclass), through a scan slip, isn't two peers."""
+        if _same(a["name"], b["name"]):
+            return False
+        if style(a) is not None and style(a) == style(b):
+            return True
+        x, y = a["name"].lower().split(), b["name"].lower().split()
+        return bool(noun and x and y and ((x[0] == noun == y[0]) or (x[-1] == noun == y[-1])))
 
     def owner(b: dict) -> str | None:
         tags = [f["_owner"] for f in b["features"] if f.get("_owner")]
@@ -479,8 +497,13 @@ def _sort_blocks(blocks: list[dict], res: Result) -> list[dict]:
             cur = b
             continue
         tag, cur_tag = owner(b), owner(cur)
-        if tag and cur_tag:
-            together, why = _same(tag, cur_tag), "its level lines name the same subclass"
+        if tag and cur_tag and _same(tag, cur_tag):
+            # both blocks' level lines name one subclass: the same subclass, whatever the headings say
+            together, why = True, "its level lines name the same subclass"
+        elif peers(b, cur):
+            together = False                # e.g. a featureless "Path of ..." before or after a real one
+        elif tag and cur_tag:
+            together, why = False, ""
         elif not cur["features"]:
             # a subclass's heading is often followed straight away by a sidebar ("Tenets of ..."), which shares
             # a word of its name; a heading with no features followed by an unrelated one wasn't a subclass

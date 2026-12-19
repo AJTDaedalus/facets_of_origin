@@ -346,7 +346,21 @@ def build(app) -> APIRouter:
 
     # --- calendar and timeline ----------------------------------------------------------------------------
     def calendar_of(cid: int) -> Calendar:
-        return Calendar.from_config(campaign_meta(cid).get("calendar"))
+        """The campaign's calendar. Every path that reads the clock comes through here, so a campaign from
+        before 6.9 has its minute count stored here the first time, before an edit to campaign.yaml could
+        move its timers (review J1)."""
+        cal = Calendar.from_config(campaign_meta(cid).get("calendar"))
+        pin_once(cid, cal)
+        return cal
+
+    def pin_once(cid: int, cal: Calendar) -> None:
+        if db.in_writer():
+            return            # inside a write: the writer pins it itself (an advance, a new timer)
+        with db.session() as s:
+            if s.get(KeyValue, f"clock-minutes:{cid}") is not None:
+                return
+        # pin_clock reads the count again inside the write, so two first reads at once store the same value
+        db.write_sync(lambda s: pin_clock(s, cid, cal))
 
     def now(cid: int, cal: Calendar):
         with db.session() as s:
@@ -362,6 +376,7 @@ def build(app) -> APIRouter:
         m = require_role(app, user, cid, ANY)
         meta = campaign_meta(cid)
         cal, problems = Calendar.from_config_checked(meta.get("calendar"))
+        pin_once(cid, cal)
         out = {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
                "today": cal.describe(*now(cid, cal)), "weather": weather_now(cid)}
         if m.role in GM:

@@ -1832,7 +1832,13 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   longer has reads as the nearest one it has (the month's last day, or the year's last day when the month
   is gone), and the GM's calendar view says so until the clock moves on, which stores the new date. A
   campaign from before 6.9 has no count yet, so it starts from the old calendar's minute count, the unit
-  its timers were stored in, and the first write pins it (6.7 review G11). Two alternatives were rejected.
+  its timers were stored in (6.7 review G11). The first time anything reads the clock (the calendar view,
+  the timers, a rest, an advance) the count is stored, inside a write, so an edit made after that can't
+  move a timer (review J1). An edit made while the server is down, before 6.9 has ever started on that
+  campaign, is read as the calendar the timers were stored in, since the old one isn't kept anywhere. The
+  weekday follows the date's place in the edited year, so it can change when month lengths do. A stored
+  date with a day of 0 or past its month, which the old parser threw away for the calendar's start, now
+  reads as the nearest day (review J10). Two alternatives were rejected.
   Re-basing timers on the edited calendar needs the old calendar kept somewhere, and resetting them on an
   edit throws away running timers. Keeping the clock as a count of days would move the date the GM and
   the players see whenever a month's length changed.

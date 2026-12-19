@@ -188,7 +188,8 @@ def clock_moved(s, campaign_id: int, cal: Calendar) -> str | None:
 
 # The clock as a count of minutes played (P6-D12). Timers end on this count, not on calendar positions, so an
 # edit to the months or weekdays never moves them. A campaign from before 6.9 has no count yet: it reads as
-# the calendar's own minute count, which is what its timers were stored in, and the first write pins it.
+# the calendar's own minute count, which is what its timers were stored in, and the first read through the
+# server's `calendar_of` stores it, inside a write (review J1).
 def _count_key(campaign_id: int) -> str:
     return f"clock-minutes:{campaign_id}"
 

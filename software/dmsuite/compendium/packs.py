@@ -66,8 +66,8 @@ def validate(entry, where: str) -> tuple[dict | None, str | None]:
     return {"kind": kind, "slug": slug, "name": name.strip(), "data": data}, None
 
 
-PACK_KEYS = {"pack", "audience", IMPORT_MARK, "entries"}
-ENTRY_KEYS = {"kind", "slug", "name", "data"}
+PACK_KEYS = frozenset({"pack", "audience", IMPORT_MARK, "entries"})
+ENTRY_KEYS = frozenset({"kind", "slug", "name", "data"})
 
 
 def unknown_in_entry(entry) -> list[str]:
@@ -88,13 +88,47 @@ def entry_warnings(entry, where: str) -> list[str]:
     return [f"{label}: {w}" for w in out]
 
 
+MAX_WARNINGS = 200       # lines of unknown-key warnings a pack shows; the rest are counted (review J4)
+
+
+def pack_warnings(doc: dict, filename: str, loaded: list[int] | None = None) -> list[str]:
+    """Unknown-key warnings for a pack document: its own keys, then each loaded entry's (`loaded` is their
+    positions; every entry that validates when it's None). A warning repeated across entries is one line
+    with the count, and past MAX_WARNINGS lines the rest are counted, not listed."""
+    lines = [f"{filename}: {w}" for w in packschema.unknown(doc, PACK_KEYS)]
+    raws = doc.get("entries") or []
+    if loaded is None:
+        loaded = [i for i, raw in enumerate(raws) if validate(raw, "")[0] is not None]
+    seen: dict[str, list[str]] = {}
+    for i in loaded:
+        raw = raws[i]
+        label = f"entry {i + 1}" + (f" ({raw.get('kind')} {raw.get('slug')})" if raw.get("slug") else "")
+        for w in unknown_in_entry(raw):
+            seen.setdefault(w, []).append(label)
+    for w, labels in seen.items():
+        if len(labels) == 1:
+            lines.append(f"{filename} {labels[0]}: {w}")
+        else:
+            first = labels[0].replace(" (", ", ", 1).rstrip(")")
+            lines.append(f"{filename}, {len(labels)} entries ({first}, and {len(labels) - 1} more): {w}")
+    if len(lines) > MAX_WARNINGS:
+        lines = lines[:MAX_WARNINGS] + [f"{filename}: {len(lines) - MAX_WARNINGS} more warnings not shown"]
+    return lines
+
+
 def read_pack(path: Path) -> tuple[str, str, list[dict], list[str]]:
-    name, audience, entries, errors, _ = read_pack_full(path)
+    """The pack's name, audience, loaded entries and errors, without the warning pass (review J4): what the
+    homebrew editor's write and the importer use."""
+    name, audience, entries, errors, _ = _read_pack(path, warn=False)
     return name, audience, entries, errors
 
 
 def read_pack_full(path: Path) -> tuple[str, str, list[dict], list[str], list[str]]:
     """The pack's name, audience, loaded entries, errors (what was refused) and warnings (unknown keys)."""
+    return _read_pack(path, warn=True)
+
+
+def _read_pack(path: Path, warn: bool) -> tuple[str, str, list[dict], list[str], list[str]]:
     name = path.stem
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -104,11 +138,10 @@ def read_pack_full(path: Path) -> tuple[str, str, list[dict], list[str], list[st
         return name, "gm", [], [f"{path.name}: expected a mapping with an `entries` list"], []
     audience = doc.get("audience", "gm")
     errors = []
-    warnings = [f"{path.name}: {w}" for w in packschema.unknown(doc, PACK_KEYS)]
     if audience not in AUDIENCES:
         errors.append(f"{path.name}: audience must be gm or all; treating it as gm")
         audience = "gm"
-    entries = []
+    entries, loaded = [], []
     for i, raw in enumerate(doc.get("entries") or []):
         where = f"{path.name} entry {i + 1}"
         ok, err = validate(raw, where)
@@ -116,7 +149,8 @@ def read_pack_full(path: Path) -> tuple[str, str, list[dict], list[str], list[st
             errors.append(err)
         else:
             entries.append(ok)
-            warnings += entry_warnings(raw, where)
+            loaded.append(i)
+    warnings = pack_warnings(doc, path.name, loaded) if warn else []
     return name, audience, entries, errors, warnings
 
 
