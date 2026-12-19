@@ -26,6 +26,7 @@ from dmsuite.table.scenes import MAP_SUFFIXES, MAX_PIXELS, MAX_UVTT_BYTES, resol
 THUMB = 256
 THUMBS_AT_ONCE = asyncio.Semaphore(2)        # a full-size decode at a time per core or so (review M3)
 UVTT = (".dd2vtt", ".uvtt")
+STALE_SLACK = 0.5                             # seconds a recipe may seem newer than its render and not be stale
 
 
 class RenderBody(BaseModel):
@@ -39,7 +40,8 @@ def recipe_entry(folder: Path, rel: str) -> dict:
     if not all(p.is_file() for p in made):
         return {"path": rel, "outputs": None, "stale": False}
     try:
-        stale = (folder / rel).stat().st_mtime > min(p.stat().st_mtime for p in made)
+        # with a little slack: multigrain timestamps don't order mtimes across files to the millisecond
+        stale = (folder / rel).stat().st_mtime > min(p.stat().st_mtime for p in made) + STALE_SLACK
     except OSError:
         stale = False
     return {"path": rel, "outputs": outs, "stale": stale}

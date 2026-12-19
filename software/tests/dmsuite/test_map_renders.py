@@ -269,6 +269,25 @@ def test_route_says_when_a_recipe_changed_after_its_render(client, recipes, camp
     assert tiny["stale"] is True
 
 
+def test_a_recipe_a_hair_newer_than_its_outputs_is_not_stale(tmp_path):
+    """Linux's multigrain timestamps (6.13+) don't order the mtimes of different files: a file written after
+    another can carry a coarse time a few milliseconds earlier. A recipe written just before its render then
+    looked newer than the render's outputs, and test_route_renders_into_the_map_library failed now and then
+    in the full suite. Only a recipe changed well after its outputs counts as stale."""
+    import os
+    (tmp_path / "maps" / "mapgen").mkdir(parents=True)
+    recipe = tmp_path / "maps" / "tiny.map.yaml"
+    recipe.write_text(SMALL)
+    for p in R.outputs_for("maps/tiny.map.yaml").values():
+        (tmp_path / p).write_text("x")
+        os.utime(tmp_path / p, (1000.0, 1000.0))
+    os.utime(recipe, (1000.02, 1000.02))
+    from dmsuite.server.routes.maps import recipe_entry
+    assert recipe_entry(tmp_path, "maps/tiny.map.yaml")["stale"] is False
+    os.utime(recipe, (1002.0, 1002.0))
+    assert recipe_entry(tmp_path, "maps/tiny.map.yaml")["stale"] is True
+
+
 def test_route_reports_a_broken_recipe(client, recipes):
     t, cid = recipes["tokens"], recipes["cid"]
     base, h = f"/api/campaigns/{cid}", auth(t["dm"])
