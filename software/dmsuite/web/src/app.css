@@ -1,27 +1,168 @@
+/* "Lantern and ink" (DECISIONS P6-D7, TASKS T6.8): one palette, type scale and component layer for the
+   whole app. tests/dmsuite/test_design_tokens.py reads the hex values below and checks their contrast. */
 :root {
-  --bg: #16171a; --panel: #212328; --line: #34373e; --text: #e8e6e1; --muted: #9a9890;
-  --accent: #c9a45c; --danger: #d0645a; --gm: #8c78c8;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg);
+  /* palette */
+  --ink: #14110f;        /* page */
+  --surface: #1f1a16;    /* panels */
+  --raised: #2a231d;     /* cards on panels, hover, disabled fill */
+  --hairline: #3a3129;   /* decorative dividers only, never a control's edge */
+  --control: #806f57;    /* input and secondary-button borders: 3:1 or more */
+  --text: #ece3d0;
+  --muted: #ab9d85;
+  --brass: #d4a84f;      /* primary actions, links, the selected tab */
+  --on-brass: #1a1206;
+  --blood: #e8705f;      /* danger, damage, errors */
+  --verdigris: #5fc08f;  /* success, healing, hits */
+  --arcane: #ab9cf0;     /* GM-only and secret */
+  --focus: #ffd479;
+  --parchment: #f3e9d2;  /* things in the world: stat blocks, spells, handouts, the roll toast */
+  --parch-ink: #2b2116;
+  --parch-muted: #6b5a43;
+  --rubric: #8a2a12;
+  --brass-hi: #e0b75e;   /* a primary button under the pointer */
+  --parch-hi: #e8d9b5;   /* a button on parchment under the pointer */
+  --void: #0e0c0a;       /* behind the map, darker than the page */
+  --ember: #3a2a12;      /* the warm end of the turn banner */
+
+  /* the names the components were written against */
+  --bg: var(--ink); --panel: var(--surface); --line: var(--hairline); --accent: var(--brass);
+  --danger: var(--blood); --gm: var(--arcane);
+
+  /* type: a system sans for working surfaces, a system serif for things in the world (no web fonts) */
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+  --fs-cap: 0.75rem;   /* 12 px, captions only */
+  --fs-sm: 0.8125rem;  /* 13 */
+  --fs-base: 0.9375rem;/* 15 */
+  --fs-md: 1.125rem;   /* 18 */
+  --fs-lg: 1.375rem;   /* 22 */
+  --fs-xl: 1.625rem;   /* 26 */
+  --fs-xxl: 2rem;      /* 32 */
+
+  /* spacing on a 4 px base, and shape */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --r-control: 6px; --r-panel: 10px;
+  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+
+  font-family: var(--sans); font-size: var(--fs-base); line-height: 1.4;
+  color: var(--text); background: var(--ink); color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-button, input, select { font: inherit; color: inherit; }
-input, select { background: #101114; border: 1px solid var(--line); border-radius: 6px; padding: 0.45rem 0.6rem; }
-button { background: var(--accent); color: #1b1408; border: 0; border-radius: 6px; padding: 0.45rem 0.9rem; cursor: pointer; }
-button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
-button:disabled { opacity: 0.5; cursor: default; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+h1, h2, h3, h4 { line-height: 1.2; }
+h2 { font-size: var(--fs-lg); }
+h3 { font-size: var(--fs-md); }
+h4 { font-size: var(--fs-base); }
+a { color: var(--brass); }
+.serif { font-family: var(--serif); }
+.num, .tabular { font-variant-numeric: tabular-nums; }
+
+/* fields */
+button, input, select, textarea { font: inherit; color: inherit; }
+input, select, textarea {
+  background: var(--ink); border: 1px solid var(--control); border-radius: var(--r-control);
+  padding: 0.4rem 0.6rem; min-width: 0;
+}
+textarea { line-height: 1.4; }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--brass); }
+input[type="range"] { accent-color: var(--brass); padding: 0; border: 0; background: none; }
+input[type="color"] { padding: 2px; width: 2.4rem; height: 2rem; }
+label { color: var(--text); }
+
+/* buttons: secondary by default; one .primary per area; .quiet for minor actions; .danger for harm */
+button {
+  background: transparent; color: var(--text); border: 1px solid var(--control); border-radius: var(--r-control);
+  padding: 0.4rem 0.85rem; cursor: pointer; line-height: 1.25;
+}
+button:hover:not(:disabled) { background: var(--raised); }
+button.ghost { background: transparent; }
+button.primary { background: var(--brass); color: var(--on-brass); border-color: var(--brass); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--brass-hi); }
+button.quiet { border-color: transparent; background: transparent; color: var(--brass); padding-left: 0.4rem; padding-right: 0.4rem; }
+button.quiet:hover:not(:disabled) { text-decoration: underline; background: transparent; }
+button.danger { color: var(--blood); border-color: var(--blood); }
+button:disabled, button.primary:disabled {
+  background: var(--raised); color: var(--muted); border-color: var(--hairline); cursor: default;
+}
+button.small, select.small, input.small { font-size: var(--fs-sm); padding: 0.15rem 0.5rem; }
+
+/* a tool or switch that stays pressed: a raised face with a brass bar under it, not a gold button */
+button.toggle[aria-pressed="true"] {
+  background: var(--raised); border-color: var(--brass); color: var(--text);
+  box-shadow: inset 0 -3px 0 var(--brass); font-weight: 600;
+}
+.seg { display: inline-flex; gap: 0; }
+.seg > button { border-radius: 0; margin-left: -1px; }
+.seg > button:first-child { border-radius: var(--r-control) 0 0 var(--r-control); margin-left: 0; }
+.seg > button:last-child { border-radius: 0 var(--r-control) var(--r-control) 0; }
+
+/* tabs: text with an underline when selected */
+[role="tablist"] { display: flex; gap: var(--s1); flex-wrap: wrap; }
+button[role="tab"] {
+  border: 0; border-radius: 0; background: transparent; color: var(--muted);
+  padding: 0.5rem 0.7rem; box-shadow: inset 0 -2px 0 transparent;
+}
+button[role="tab"]:hover:not(:disabled) { background: transparent; color: var(--text); }
+button[role="tab"][aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--brass); font-weight: 600; }
+
+/* focus is always visible, and never mistaken for a pressed tool */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; }
+
+/* chips, tags and panels */
+.tag, .chip {
+  display: inline-block; font-size: var(--fs-cap); line-height: 1.5; padding: 0 0.45rem; border-radius: 999px;
+  background: var(--raised); border: 1px solid var(--hairline); color: var(--text); white-space: nowrap;
+}
+.tag.hit, .chip.good { color: var(--verdigris); border-color: var(--verdigris); }
+.tag.bad, .chip.bad { color: var(--blood); border-color: var(--blood); }
+.tag.gm, .chip.gm { color: var(--arcane); border-color: var(--arcane); }
+.panel {
+  background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-panel); padding: var(--s4);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 200, 0.04);
+}
+.parchment { background: var(--parchment); color: var(--parch-ink); }
+.parchment .muted { color: var(--parch-muted); }
 .muted { color: var(--muted); }
-.error { color: var(--danger); }
-.row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
-.stack { display: flex; flex-direction: column; gap: 0.75rem; }
+.small-text { font-size: var(--fs-sm); }
+.error { color: var(--blood); }
+.row { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; gap: var(--s3); }
+.grow { flex: 1; }
+.visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
 
 /* Phones (T5.8, DECISIONS P5-D6): big enough to tap, and nothing wider than the screen. */
 @media (max-width: 600px) {
+  :root { font-size: 16px; }
   button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) { min-height: 40px; }
   input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
   img, svg, table, pre { max-width: 100%; }
   pre { overflow-x: auto; }
   table { display: block; overflow-x: auto; }
-  .panel { padding: 0.75rem; }
+  .panel { padding: var(--s3); }
 }
+
+/* The Table tab uses the whole window (T6.10): the app is one screen tall and the campaign page fills what
+   the header leaves. Other pages keep a readable width; the Screen drawer widens them. */
+body:has(.campaign.on-table) #app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+body:has(.campaign.on-table) main { flex: 1; min-height: 0; max-width: none; width: 100%; padding: var(--s2) var(--s3) var(--s3); }
+body:has(.campaign.with-screen:not(.on-table)) main { max-width: 1540px; }
+@media (max-width: 760px) {
+  body:has(.campaign.on-table) #app { height: auto; display: block; }
+  body:has(.campaign.on-table) main { padding: var(--s3); }
+}
+
+/* a form field with its label above it */
+.field { display: inline-flex; flex-direction: column; gap: 2px; font-size: var(--fs-sm); color: var(--muted); }
+.field > input, .field > select, .field > textarea { font-size: var(--fs-base); color: var(--text); }
+
+/* buttons on parchment: dark ink on the page, a rubric edge */
+.parchment button { color: var(--parch-ink); border-color: var(--parch-muted); background: rgba(255, 255, 255, 0.35); }
+.parchment button:hover:not(:disabled) { background: var(--parch-hi); }
+/* links and errors on parchment use its own ink: the dark-panel brass and blood are too light here (review L6) */
+.parchment a { color: var(--rubric); }
+.parchment .error { color: var(--rubric); }
+.parchment button:focus-visible { outline-color: var(--rubric); }

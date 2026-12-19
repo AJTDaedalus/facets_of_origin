@@ -14,7 +14,7 @@
   })));
 </script>
 
-<article class="card" data-testid="spellcard">
+<article class="card parchment" data-testid="spellcard">
   <h3>{d.name}</h3>
   <p class="sub">{level}{d.ritual ? " (ritual)" : ""}</p>
   <p><b>Casting Time</b> {d.casting_time ?? "—"}</p>
@@ -40,10 +40,9 @@
 </article>
 
 <style>
-  .card { background: #eef0f6; color: #1c2030; border-radius: 6px; padding: 0.8rem 1rem; }
-  h3 { margin: 0; color: #283a7a; }
+  .card { border-radius: var(--r-panel); padding: 0.8rem 1rem; box-shadow: var(--shadow-float); }
+  h3 { margin: 0; color: var(--rubric); font-family: var(--serif); font-size: var(--fs-xl); }
   .sub { margin: 0 0 0.4rem; font-style: italic; }
   p { margin: 0.25rem 0; }
-  .muted { color: #555b70; }
-  .mini { font-size: 0.75rem; padding: 0.1rem 0.45rem; }
+  .mini { font-size: var(--fs-cap); padding: 0.1rem 0.45rem; }
 </style>

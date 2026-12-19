@@ -73,18 +73,19 @@
   </aside>
   <section class="stack">
     <div class="row">
-      <input placeholder="Encounter name" bind:value={name} data-testid="enc-name" />
-      <input placeholder="Party levels (blank: the campaign's characters)" bind:value={partyText} data-testid="enc-party" />
+      <label class="field">Name <input bind:value={name} data-testid="enc-name" /></label>
+      <label class="field">Party levels <input placeholder="e.g. 3, 3, 4" bind:value={partyText} aria-describedby="enc-party-hint" data-testid="enc-party" />
+        <span class="muted small-text" id="enc-party-hint">Blank: the campaign's characters</span></label>
     </div>
     <div class="row">
-      <input placeholder="Add a monster" bind:value={q} oninput={find} data-testid="enc-search" />
+      <input placeholder="Add a monster" aria-label="Add a monster" bind:value={q} oninput={find} data-testid="enc-search" />
       {#each hits as h (h.slug)}
         <button class="small ghost" onclick={() => add(h)} data-testid="enc-hit">{h.name}</button>
       {/each}
     </div>
     {#each picks as p, i (p.slug)}
       <div class="row">
-        <input type="number" min="1" max="100" bind:value={p.count} style="width:4.5rem" data-testid={`enc-count-${p.slug}`} />
+        <input type="number" min="1" max="100" bind:value={p.count} style="width:4.5rem" aria-label={`How many: ${p.name ?? p.slug}`} data-testid={`enc-count-${p.slug}`} />
         <span>{p.name ?? p.slug}</span>
         {#if result?.monsters?.find((m: any) => m.slug === p.slug)?.xp_unknown}<span class="error">XP unknown</span>{/if}
         <button class="small ghost" onclick={() => picks.splice(i, 1)}>remove</button>
@@ -98,9 +99,9 @@
         {/each}
       </select>
     </label>
-    <textarea rows="3" placeholder="Notes" bind:value={notes}></textarea>
-    <textarea rows="3" placeholder="Loot, one item per line" bind:value={lootText} data-testid="enc-loot"></textarea>
-    <button onclick={save} disabled={!name.trim()} data-testid="enc-save">Save</button>
+    <label class="field">Notes <textarea rows="3" bind:value={notes}></textarea></label>
+    <label class="field">Loot <textarea rows="3" placeholder="One item per line" bind:value={lootText} data-testid="enc-loot"></textarea></label>
+    <button class="primary" onclick={save} disabled={!name.trim()} data-testid="enc-save">Save</button>
     {#if result}
       <div class="panel" data-testid="enc-result">
         <b>{result.total_xp} XP</b> against a party of {result.party_levels.length}
@@ -117,7 +118,6 @@
   .enc { display: grid; grid-template-columns: 240px 1fr; gap: 1rem; }
   @media (max-width: 760px) { .enc { grid-template-columns: 1fr; } }
   .row-btn { display: flex; justify-content: space-between; text-align: left; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  textarea { width: 100%; background: #101114; color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+  textarea { width: 100%; }
   .small-print { font-size: 0.75rem; }
 </style>

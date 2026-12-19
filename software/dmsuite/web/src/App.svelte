@@ -34,12 +34,13 @@
   const printQuery = $derived(campaignMatch?.[2] ? campaignMatch[3] ?? "" : null);    // T5.10
 </script>
 
-<header class="row">
-  <strong>DM Suite</strong>
+<header class="row app-head">
+  <strong class="brand serif">DM Suite</strong>
   {#if me}
-    <span class="muted">{me.username}</span>
+    <span class="spacer"></span>
     <a href="#/">Campaigns</a>
-    <button class="ghost" onclick={logout} data-testid="logout">Log out</button>
+    <span class="muted">{me.username}</span>
+    <button class="quiet small" onclick={logout} data-testid="logout">Log out</button>
   {/if}
 </header>
 
@@ -60,7 +61,8 @@
 </main>
 
 <style>
-  header { padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--line); }
-  header a { color: var(--accent); }
-  main { padding: 1.25rem; max-width: 1100px; margin: 0 auto; }
+  .app-head { padding: var(--s1) var(--s4); border-bottom: 1px solid var(--hairline); background: var(--surface); gap: var(--s3); }
+  .brand { font-size: var(--fs-md); letter-spacing: 0.02em; color: var(--brass); }
+  .spacer { flex: 1; }
+  main { padding: var(--s4); max-width: 1180px; margin: 0 auto; }
 </style>

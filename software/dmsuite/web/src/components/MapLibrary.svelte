@@ -83,7 +83,7 @@
         {#if r.outputs}
           <div class="row" data-testid="library-row">
             <span class="muted small-text name grow">{r.outputs.dd2vtt}</span>
-            <button class="small" class:ghost={imported(r.outputs.dd2vtt)} onclick={() => onimport(r.outputs!.dd2vtt)}
+            <button class="small" class:quiet={imported(r.outputs.dd2vtt)} onclick={() => onimport(r.outputs!.dd2vtt)}
                     data-testid="library-import">{imported(r.outputs.dd2vtt) ? "Import again" : "Import"}</button>
           </div>
         {/if}
@@ -96,7 +96,7 @@
       {#if thumbs[m.path]}<img src={thumbs[m.path]} alt="" class="thumb" />
       {:else}<div class="thumb none"></div>{/if}
       <span class="name small-text grow">{m.path}</span>
-      <button class="small" class:ghost={m.imported} onclick={() => onimport(m.path)} data-testid="library-import">
+      <button class="small" class:quiet={m.imported} onclick={() => onimport(m.path)} data-testid="library-import">
         {m.imported ? "Import again" : "Import"}</button>
     </div>
   {/each}

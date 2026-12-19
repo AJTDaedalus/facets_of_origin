@@ -30,14 +30,14 @@
   <h2>You're invited</h2>
   {#if me}
     <p>Join this campaign as <strong>{me.username}</strong>?</p>
-    <button onclick={accept} data-testid="accept">Join</button>
+    <button class="primary" onclick={accept} data-testid="accept">Join</button>
   {:else}
     <form class="stack" onsubmit={register}>
       <p class="muted">Pick a username and password for this server.</p>
-      <input placeholder="Username" bind:value={username} autocomplete="username" data-testid="username" />
-      <input placeholder="Password (8+ characters)" type="password" bind:value={password}
-             autocomplete="new-password" data-testid="password" />
-      <button data-testid="submit">Create account and join</button>
+      <label class="field">Username <input bind:value={username} autocomplete="username" data-testid="username" /></label>
+      <label class="field">Password <input placeholder="8 or more characters" type="password" bind:value={password}
+             autocomplete="new-password" data-testid="password" /></label>
+      <button class="primary" data-testid="submit">Create account and join</button>
     </form>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}

@@ -18,7 +18,7 @@
   const cr = $derived(typeof d.challenge_rating === "number" ? crLabel(d.challenge_rating) : d.challenge_rating);
 </script>
 
-<article class="block" data-testid="statblock">
+<article class="block parchment" data-testid="statblock">
   <h3>{d.name}</h3>
   <p class="sub">{d.size} {d.type}{d.subtype ? ` (${d.subtype})` : ""}{d.alignment ? `, ${d.alignment}` : ""}</p>
   <hr />
@@ -79,15 +79,15 @@
 </article>
 
 <style>
-  .block { background: #f4ecd8; color: #2a1f14; border-radius: 6px; padding: 0.8rem 1rem; }
-  h3 { margin: 0; color: #7a200d; font-variant: small-caps; }
-  h4 { color: #7a200d; border-bottom: 1px solid #7a200d; margin: 0.6rem 0 0.3rem; }
+  .block { border-radius: var(--r-panel); padding: 0.8rem 1rem; box-shadow: var(--shadow-float); }
+  h3 { margin: 0; color: var(--rubric); font-variant: small-caps; font-family: var(--serif); font-size: var(--fs-xl); }
+  h4 { color: var(--rubric); border-bottom: 1px solid var(--rubric); margin: 0.6rem 0 0.3rem; font-family: var(--serif); font-size: var(--fs-md); }
   .sub { margin: 0; font-style: italic; }
-  hr { border: 0; border-top: 2px solid #922610; }
+  hr { border: 0; border-top: 2px solid var(--rubric); }
   p { margin: 0.2rem 0; }
   .abilities { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.25rem; }
-  .ability { background: transparent; color: inherit; display: flex; flex-direction: column; padding: 0.2rem; }
+  .ability { display: flex; flex-direction: column; align-items: center; padding: 0.2rem; }
   .ability span:first-child { font-weight: 700; }
-  .mini { font-size: 0.75rem; padding: 0.1rem 0.45rem; margin-left: 0.25rem; }
+  .mini { font-size: var(--fs-cap); padding: 0.1rem 0.45rem; margin-left: 0.25rem; }
   .action { margin-bottom: 0.35rem; }
 </style>

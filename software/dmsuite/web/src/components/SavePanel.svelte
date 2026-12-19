@@ -52,12 +52,12 @@
     {:else}
       <div class="panel stack small-text" data-testid="save-form">
         <div class="row">
-          <select bind:value={ability} data-testid="save-ability">{#each ABILITIES as a}<option value={a}>{a.toUpperCase()}</option>{/each}</select>
+          <select bind:value={ability} aria-label="Ability" data-testid="save-ability">{#each ABILITIES as a}<option value={a}>{a.toUpperCase()}</option>{/each}</select>
           <label>DC <input type="number" min="1" max="40" bind:value={dc} size="3" data-testid="save-dc" /></label>
-          <input placeholder="what (Fireball)" bind:value={label} data-testid="save-label" />
+          <input placeholder="what (Fireball)" aria-label="What calls for the save" bind:value={label} data-testid="save-label" />
         </div>
         <div class="row">
-          <select bind:value={from} data-testid="save-from">
+          <select bind:value={from} aria-label="Who saves" data-testid="save-from">
             <option value="">tokens I tick</option>
             {#each templates as t (t.id)}<option value={t.id}>the {t.size} ft {t.shape} ({(t.hits ?? []).length})</option>{/each}
           </select>
@@ -73,7 +73,7 @@
         {/if}
         <div class="row">
           <label>damage <input type="number" min="0" max="10000" bind:value={amount} size="4" data-testid="save-damage" /></label>
-          <select bind:value={dtype}><option value="">untyped</option>{#each DAMAGE_TYPES as t}<option value={t}>{t}</option>{/each}</select>
+          <select bind:value={dtype} aria-label="Damage type"><option value="">untyped</option>{#each DAMAGE_TYPES as t}<option value={t}>{t}</option>{/each}</select>
           <label><input type="checkbox" bind:checked={half} /> half on a success</label>
         </div>
         <div class="row">
@@ -93,14 +93,14 @@
           <span class="grow">{e.name}</span>
           {#if e.roll}<span class="muted">{e.roll.total}</span>{/if}
           {#if e.success === true}<span class="tag hit" data-testid="save-result">saved</span>
-          {:else if e.success === false}<span class="tag" data-testid="save-result">failed</span>
+          {:else if e.success === false}<span class="tag bad" data-testid="save-result">failed</span>
           {:else if isGm || e.can_roll}<button class="small" onclick={() => rollFor(sv.id, e.token)} data-testid="save-roll">Roll</button>
           {:else}<span class="muted">waiting</span>{/if}
           {#if e.applied !== null && e.applied !== undefined}<span class="muted" data-testid="save-applied">−{e.applied}</span>{/if}
         </div>
       {/each}
       {#if sv.entries.some((e: any) => e.can_roll) || (isGm && pending(sv))}
-        <select class="small" bind:value={mode[sv.id]}><option value="normal">normal</option><option value="advantage">advantage</option>
+        <select class="small" bind:value={mode[sv.id]} aria-label="Roll mode"><option value="normal">normal</option><option value="advantage">advantage</option>
           <option value="disadvantage">disadvantage</option></select>
       {/if}
       {#if isGm}
@@ -118,4 +118,5 @@
 <style>
   .wrap { flex-wrap: wrap; }
   .saves .panel { padding: 0.4rem; }
+  .saves > button { align-self: flex-start; }
 </style>

@@ -71,12 +71,12 @@
 </script>
 
 <div class="panel stack screen" data-testid="dm-screen">
-  <div class="row panes">
-    <button class:ghost={pane !== "rules"} onclick={() => (pane = "rules")} data-testid="screen-rules">Rules</button>
+  <div class="row panes" role="tablist" aria-label="Screen">
+    <button role="tab" aria-selected={pane === "rules"} onclick={() => (pane = "rules")} data-testid="screen-rules">Rules</button>
     {#if isGm}
-      <button class:ghost={pane !== "tables"} onclick={() => (pane = "tables")} data-testid="screen-tables">Tables</button>
-      <button class:ghost={pane !== "names"} onclick={() => (pane = "names")} data-testid="screen-names">Names</button>
-      <button class:ghost={pane !== "today"} onclick={() => (pane = "today")} data-testid="screen-today">Today</button>
+      <button role="tab" aria-selected={pane === "tables"} onclick={() => (pane = "tables")} data-testid="screen-tables">Tables</button>
+      <button role="tab" aria-selected={pane === "names"} onclick={() => (pane = "names")} data-testid="screen-names">Names</button>
+      <button role="tab" aria-selected={pane === "today"} onclick={() => (pane = "today")} data-testid="screen-today">Today</button>
     {/if}
   </div>
   {#if error}<p class="error">{error}</p>{/if}
@@ -90,7 +90,7 @@
         <button class="small" onclick={() => roll(t.id, false)} data-testid="rule-table-roll">Roll {t.name}</button>
       {/each}{/if}
     {:else}
-      <input placeholder="Search the rules" bind:value={q} data-testid="rules-search" />
+      <input placeholder="Search the rules" aria-label="Search the rules" bind:value={q} data-testid="rules-search" />
       <div class="scroll">
         {#each sections.slice(0, 80) as s (s.kind + s.slug)}
           <button class="ghost item" onclick={() => openRule(s)} data-testid="rule-row">
@@ -101,7 +101,7 @@
       <p class="muted tiny">SRD 5.1, CC BY 4.0</p>
     {/if}
   {:else if pane === "tables"}
-    <input placeholder="Find a table" bind:value={tq} data-testid="tables-search" />
+    <input placeholder="Find a table" aria-label="Find a table" bind:value={tq} data-testid="tables-search" />
     <label class="row"><input type="checkbox" bind:checked={showRoll} data-testid="table-show" /> show to the table</label>
     <div class="scroll">
       {#each tables as t (t.id)}
@@ -129,7 +129,7 @@
     </div>
     <p>Weather: <span data-testid="screen-weather">{weather ?? "not set"}</span></p>
     <form class="row" onsubmit={(e) => { e.preventDefault(); if (weatherText.trim()) setWeather({ text: weatherText.trim() }); }}>
-      <input placeholder="Set the weather" bind:value={weatherText} data-testid="weather-input" />
+      <input placeholder="Set the weather" aria-label="Set the weather" bind:value={weatherText} data-testid="weather-input" />
       <button class="small" data-testid="weather-set">Set</button>
     </form>
     <div class="row">
@@ -153,8 +153,7 @@
   .scroll { overflow-y: auto; max-height: 36vh; display: flex; flex-direction: column; gap: 0.2rem; }
   .item { text-align: left; justify-content: space-between; }
   .panes button { font-size: 0.8rem; padding: 0.15rem 0.45rem; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  .tag { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; margin-left: 0.3rem; }
+  .tag { margin-left: 0.3rem; }
   .tiny { font-size: 0.75rem; }
   .result { border-left: 3px solid var(--accent); padding-left: 0.4rem; }
 </style>

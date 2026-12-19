@@ -48,7 +48,3 @@
     {#if error}<p class="error">{error}</p>{/if}
   </div>
 {/if}
-
-<style>
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-</style>

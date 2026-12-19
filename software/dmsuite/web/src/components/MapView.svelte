@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import SavePanel from "./SavePanel.svelte";
   import MapLibrary from "./MapLibrary.svelte";
   import { aim, outline, type Draft as TplDraft, type Shape as TplShape } from "../lib/templates";
@@ -19,10 +19,11 @@
                  cols: number; rows: number; source?: string; light?: string; vision?: string;
                  walls?: { segments: Seg[]; lights: Light[]; rev: string } };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
-  let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]), mapChanges = 0 }:
+  let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]), mapChanges = 0,
+        myTurn = $bindable(null), rail }:
     { campaign: number; isGm: boolean; members: Member[]; changes: number; me: number;
       send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller;
-      ownPcs?: number[]; mapChanges?: number } = $props();
+      ownPcs?: number[]; mapChanges?: number; myTurn?: { entry: string | number; name: string } | null; rail?: Snippet } = $props();
 
   let scene = $state<Scene | null>(null);
   let tokens = $state<any[]>([]);
@@ -117,6 +118,13 @@
     return !!t && t.kind === "pc" && (t.controllers ?? []).includes(me);
   };
   const sel = $derived(tokens.find((t) => t.id === selected) ?? null);
+  // the page's turn banner (T6.11): whose turn it is, when the token is one of this user's PCs
+  $effect(() => {
+    const cur = initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current) : null;
+    const next = cur && mineToken(cur.token) ? { entry: cur.id, name: String(cur.name) } : null;
+    const was = untrack(() => myTurn);
+    if (next?.entry !== was?.entry || next?.name !== was?.name) myTurn = next;
+  });
 
   let active = $state<number | null>(null);
   let overrides = $state<Record<string, number>>({});
@@ -127,7 +135,7 @@
   let error = $state("");
   let gridPx = $state(70);
   let forUser = $state("");
-  let showScenes = $state(true);
+  let railFolded = $state(false);      // the DM's rail folds away to give the map the room (T6.10)
 
   // the view box, in map pixels
   let vx = $state(0), vy = $state(0), vw = $state(1), vh = $state(1);
@@ -466,17 +474,35 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
-<div class="mapwrap">
+<div class="tablegrid" class:gm-grid={isGm} class:folded={railFolded}>
   {#if isGm}
-    <div class="panel gm stack" data-testid="scene-panel">
-      <button class="ghost small" onclick={() => (showScenes = !showScenes)}>{showScenes ? "Hide scenes" : "Scenes"}</button>
-      {#if showScenes}
+    <aside class="leftrail" aria-label="The DM's tools">
+      <button class="quiet small fold" onclick={() => (railFolded = !railFolded)} aria-expanded={!railFolded}
+              aria-controls={`dm-rail-${campaign}`} title={railFolded ? "Show the DM's tools" : "Fold the DM's tools away"}
+              data-testid="rail-fold">{railFolded ? "»" : "« Fold"}</button>
+    <div class="panel gm stack" id={`dm-rail-${campaign}`} class:hidden={railFolded} data-testid="scene-panel">
         <p class="muted small-text">Everyone sees: <b data-testid="active-scene">{sceneName(active)}</b>
           {#if preview !== null}· you're previewing <b>{sceneName(preview)}</b>{/if}</p>
         {#each Object.entries(overrides) as [uid, sid]}
           <p class="muted small-text">{members.find((m) => String(m.user_id) === uid)?.username ?? uid} sees {sceneName(sid)}
             <button class="ghost small" onclick={() => activate(null, Number(uid))}>back to the table</button></p>
         {/each}
+        {#if scene}
+          <h4>This scene</h4>
+        <div class="row small-text vis" data-testid="vision-settings">
+          <label>light <select value={scene.light ?? "bright"} onchange={(e) => sceneSet({ light: (e.target as HTMLSelectElement).value })}
+                               disabled={viewAs !== ""} data-testid="scene-light">
+            <option value="bright">bright</option><option value="dim">dim</option><option value="dark">dark</option></select></label>
+          <label>vision <select value={scene.vision ?? "manual"} onchange={(e) => sceneSet({ vision: (e.target as HTMLSelectElement).value })}
+                                disabled={viewAs !== ""} data-testid="scene-vision">
+            <option value="manual">manual fog</option><option value="dynamic">dynamic</option></select></label>
+          <label>view as <select bind:value={viewAs} data-testid="view-as">
+            <option value="">the GM</option>{#each players as p}<option value={String(p.user_id)}>{p.username}</option>{/each}</select></label>
+          {#if !viewAs}<label><input type="checkbox" bind:checked={showWalls} /> walls</label>{/if}
+          {#if scene.vision === "dynamic" && !viewAs}<button class="ghost small" onclick={forgetExplored}>Forget explored</button>{/if}
+          {#if viewAs}<b class="feet" data-testid="viewing-as">Viewing as {players.find((p) => String(p.user_id) === viewAs)?.username}</b>{/if}
+        </div>
+        {/if}
         <h4>Scenes</h4>
         {#each scenes as s (s.id)}
           <div class="row scene" data-testid="scene-row">
@@ -490,7 +516,7 @@
         {/each}
         {#if scenes.length && players.length}
           <div class="row">
-            <select bind:value={forUser} data-testid="scene-user">
+            <select bind:value={forUser} aria-label="Show the previewed scene to a player" data-testid="scene-user">
               <option value="">Show the previewed scene to…</option>
               {#each players as p}<option value={String(p.user_id)}>{p.username}</option>{/each}
             </select>
@@ -506,34 +532,39 @@
           {#each chars as c (c.id)}
             <button class="small ghost pick" onclick={() => addToken({ kind: "pc", character: c.id })} data-testid="add-pc">+ {c.name}</button>
           {/each}
-          <input placeholder="Monster, e.g. goblin" bind:value={mq} oninput={searchMonsters} data-testid="add-monster-q" />
+          <input placeholder="Monster, e.g. goblin" aria-label="Find a monster to add" bind:value={mq} oninput={searchMonsters} data-testid="add-monster-q" />
           {#each mhits as h (h.slug)}
             <button class="small ghost pick" onclick={() => addToken({ kind: "monster", monster: h.slug })} data-testid="add-monster">+ {h.name}</button>
           {/each}
-          <div class="row"><input placeholder="Marker name" bind:value={markerName} />
-            <button class="small" disabled={!markerName.trim()} onclick={() => addToken({ kind: "marker", name: markerName })}>+</button></div>
+          <div class="row"><input placeholder="Marker name" aria-label="Marker name" bind:value={markerName} />
+            <button class="small" disabled={!markerName.trim()} onclick={() => addToken({ kind: "marker", name: markerName })}
+                    aria-label="Add the marker">+</button></div>
         {/if}
-      {/if}
     </div>
+    </aside>
   {/if}
-  <div class="board">
+  <section class="board" aria-label="Map">
     {#if scene}
-      <div class="tools row">
-        <span class="muted" data-testid="scene-name">{scene.name}</span>
-        <button class="ghost small" onclick={() => zoom(0.8)}>+</button>
-        <button class="ghost small" onclick={() => zoom(1.25)}>−</button>
-        <button class="ghost small" onclick={fit}>Fit</button>
+      <div class="tools row" data-testid="map-tools">
+        <span class="scene-title serif" data-testid="scene-name">{scene.name}</span>
+        <span class="seg" role="group" aria-label="Zoom">
+          <button class="small" onclick={() => zoom(0.8)} aria-label="Zoom in">+</button>
+          <button class="small" onclick={() => zoom(1.25)} aria-label="Zoom out">−</button>
+          <button class="small" onclick={fit}>Fit</button>
+        </span>
+        <span class="seg" role="group" aria-label="Map tool">
         {#each [["move", "Move"], ["ruler", "Ruler"], ["draw", "Draw"], ["ping", "Ping"], ...(spectator ? [] : [["template", "Template"]]), ...(isGm && !viewAs ? [["fog", "Fog"], ["walls", "Walls"]] : [])] as [k, l]}
-          <button class="small" class:ghost={tool !== k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
+          <button class="small toggle" aria-pressed={tool === k} onclick={() => (tool = k as any)} data-testid={`tool-${k}`}>{l}</button>
         {/each}
+        </span>
         {#if tool === "draw"}
-          <input type="color" bind:value={penColor} title="Pen colour" />
+          <input type="color" bind:value={penColor} title="Pen colour" aria-label="Pen colour" />
           {#if isGm}<label class="row small-text"><input type="checkbox" bind:checked={gmLayer} /> GM layer</label>{/if}
           <button class="ghost small" onclick={eraseMine}>Undo my last</button>
           {#if isGm}<button class="ghost small" onclick={clearAll}>Clear all</button>{/if}
         {/if}
         {#if tool === "template"}
-          <select bind:value={tplShape} data-testid="tpl-shape">
+          <select bind:value={tplShape} aria-label="Template shape" data-testid="tpl-shape">
             {#each ["sphere", "cone", "cube", "line"] as k}<option value={k}>{k}</option>{/each}</select>
           <label class="row small-text">{tplShape === "sphere" ? "radius" : tplShape === "cube" ? "side" : "length"}
             <input type="number" min="5" max="1000" step="5" bind:value={tplSize} data-testid="tpl-size" /> ft</label>
@@ -550,7 +581,7 @@
         {/if}
         {#if tool === "walls" && isGm}
           {#each ["wall", "door", "window", "light"] as k}
-            <button class="small" class:ghost={wallKind !== k} onclick={() => { wallKind = k as any; chain = null; }}
+            <button class="small toggle" aria-pressed={wallKind === k} onclick={() => { wallKind = k as any; chain = null; }}
                     data-testid={`wall-kind-${k}`}>{k}</button>
           {/each}
           {#if wallKind === "light"}<label class="row small-text">radius <input type="number" min="5" max="300" step="5" bind:value={lightFt} /> ft</label>{/if}
@@ -558,25 +589,13 @@
         {/if}
         {#if ruler}<span class="feet" data-testid="ruler-feet">{feetBetween(ruler.x1, ruler.y1, ruler.x2, ruler.y2, diagonals)} ft</span>{/if}
         {#if dragTok}<span class="feet" data-testid="drag-feet">{dragFeet} ft</span>{/if}
+        {#if viewAs}<b class="feet">Viewing as {players.find((p) => String(p.user_id) === viewAs)?.username}</b>{/if}
       </div>
       {#if isGm}
-        <div class="tools row small-text" data-testid="vision-settings">
-          <label>light <select value={scene.light ?? "bright"} onchange={(e) => sceneSet({ light: (e.target as HTMLSelectElement).value })}
-                               disabled={viewAs !== ""} data-testid="scene-light">
-            <option value="bright">bright</option><option value="dim">dim</option><option value="dark">dark</option></select></label>
-          <label>vision <select value={scene.vision ?? "manual"} onchange={(e) => sceneSet({ vision: (e.target as HTMLSelectElement).value })}
-                                disabled={viewAs !== ""} data-testid="scene-vision">
-            <option value="manual">manual fog</option><option value="dynamic">dynamic</option></select></label>
-          <label>view as <select bind:value={viewAs} data-testid="view-as">
-            <option value="">the GM</option>{#each players as p}<option value={String(p.user_id)}>{p.username}</option>{/each}</select></label>
-          {#if !viewAs}<label><input type="checkbox" bind:checked={showWalls} /> walls</label>{/if}
-          {#if scene.vision === "dynamic" && !viewAs}<button class="ghost small" onclick={forgetExplored}>Forget explored</button>{/if}
-          {#if viewAs}<b class="feet" data-testid="viewing-as">Viewing as {players.find((p) => String(p.user_id) === viewAs)?.username}</b>{/if}
-        </div>
         {#if tool === "walls" && (seg || lamp) && !viewAs}
           <div class="tools row small-text" data-testid="wall-panel">
             {#if seg}
-              <select value={seg.kind} onchange={(e) => wallEdit({ op: "set", id: seg!.id, kind: (e.target as HTMLSelectElement).value })} data-testid="seg-kind">
+              <select value={seg.kind} aria-label="Kind of wall" onchange={(e) => wallEdit({ op: "set", id: seg!.id, kind: (e.target as HTMLSelectElement).value })} data-testid="seg-kind">
                 <option value="wall">wall</option><option value="door">door</option><option value="window">window</option></select>
               {#if seg.kind === "door"}
                 <label><input type="checkbox" checked={seg.closed} onchange={() => wallEdit({ op: "set", id: seg!.id, closed: !seg!.closed })} data-testid="seg-closed" /> closed</label>
@@ -740,37 +759,57 @@
         {/if}
         {#if sel}<TokenPanel {campaign} token={sel} isGm={isGm && !viewAs} {me} changed={load} {roll}
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
-                                         .map((t) => ({ id: t.id, name: t.name }))} />{/if}
-        {#if initiative && (isGm || initiative.entries.length)}
-          <Initiative {campaign} state={initiative} isGm={isGm && !viewAs} mine={mineToken} {tokens} changed={load} />{/if}
+                                         .map((t) => ({ id: t.id, name: t.name }))} />
+        {:else}<p class="muted small-text pick-hint">Select a token to see it here.</p>{/if}
       </div>
     {:else}
       <p class="muted empty" data-testid="no-scene">{isGm ? "No scene is shown. Import a map and show it to the table." : "The DM hasn't put a map on the table."}</p>
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
-  </div>
+  </section>
+  <aside class="rightrail" aria-label="Initiative and the log">
+    {#if scene && initiative && (isGm || initiative.entries.length)}
+      <Initiative {campaign} state={initiative} isGm={isGm && !viewAs} mine={mineToken} {tokens} changed={load} />{/if}
+    {@render rail?.()}
+  </aside>
 </div>
 
 <style>
-  .mapwrap { display: flex; gap: 0.75rem; align-items: flex-start; }
-  .gm { width: 240px; flex: none; max-height: 70vh; overflow-y: auto; }
-  .board { flex: 1; min-width: 0; }
-  svg { width: 100%; height: 62vh; background: #222; border-radius: 6px; touch-action: none; cursor: grab; display: block; }
-  .tools { gap: 0.3rem; margin-bottom: 0.3rem; }
+  /* the table (T6.10): the DM's rail, the map filling the height, and a right rail for initiative and the log */
+  .tablegrid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s3); height: 100%; min-height: 0; }
+  .tablegrid.gm-grid { grid-template-columns: 260px minmax(0, 1fr) 340px; }
+  .tablegrid.gm-grid.folded { grid-template-columns: 3.2rem minmax(0, 1fr) 340px; }
+  .leftrail { display: flex; flex-direction: column; gap: var(--s2); min-height: 0; overflow-y: auto; }
+  .fold { align-self: flex-start; }
+  .gm { flex: none; }
+  .gm h4 { color: var(--brass); font-family: var(--serif); font-weight: 600; border-bottom: 1px solid var(--hairline); padding-bottom: 2px; }
+  .board { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: var(--s2); }
+  svg { flex: 1 1 0; width: 100%; min-height: 240px; background: var(--void); border-radius: var(--r-panel); touch-action: none;
+        cursor: grab; display: block; border: 1px solid var(--hairline);
+        box-shadow: 0 0 0 1px #000, inset 0 0 40px rgba(0, 0, 0, 0.6); }
+  .rightrail { display: flex; flex-direction: column; gap: var(--s2); min-height: 0; overflow-y: auto; }
+  .rightrail > :global(*) { flex: none; }
+  .rightrail > :global(.talkbox) { flex: 1 1 auto; min-height: 16rem; }
+  .hidden { display: none !important; }
+  .scene-title { font-size: var(--fs-md); color: var(--text); margin-right: var(--s2); }
+  .tools { gap: var(--s2); }
   .scene { gap: 0.3rem; }
+  .vis { gap: var(--s2); }
+  .vis label { display: flex; align-items: center; gap: var(--s1); }
   .name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
   /* in the sidebar's column a flex: 1 button shrank to a sliver (T6.4): the pick list keeps its size, and a
      scene's name takes its own line above its buttons */
   .pick { flex: none; width: 100%; text-align: left; overflow-wrap: anywhere; }
   .scene .name { flex: 1 1 100%; overflow-wrap: anywhere; white-space: normal; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  .small-text { font-size: 0.8rem; }
-  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
-  .empty { padding: 3rem 1rem; text-align: center; border: 1px dashed var(--line); border-radius: 6px; }
+  .empty { padding: 3rem 1rem; text-align: center; border: 1px dashed var(--control); border-radius: var(--r-panel); }
   input[type="number"] { width: 4.5rem; }
-  .feet { font-weight: 600; color: var(--accent); }
-  .under { display: flex; gap: 0.75rem; align-items: flex-start; flex-wrap: wrap; }
-  .under > :global(*) { flex: 1; min-width: 240px; }
+  .feet { font-weight: 600; color: var(--brass); font-variant-numeric: tabular-nums; }
+  /* a fixed share of the board, so selecting a token never resizes (and so rescales) the map mid-drag */
+  .under { display: flex; gap: var(--s3); align-items: flex-start; flex-wrap: wrap; flex: none; height: 24%; min-height: 140px;
+           overflow-y: auto; }
+  .pick-hint { margin: var(--s2) 0; }
+  .under > :global(*) { flex: 1; min-width: 200px; }
+  .under > :global(.tp) { flex: 3; order: -1; min-width: 300px; }
   .tok { cursor: pointer; }
   .door circle { cursor: pointer; }
   .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; }
@@ -779,5 +818,14 @@
   .ping { animation: ping 2s ease-out forwards; transform-box: fill-box; transform-origin: center; }
   @keyframes ping { from { opacity: 1; transform: scale(0.3); } to { opacity: 0; transform: scale(1.6); } }
   h4 { margin: 0.4rem 0 0.1rem; }
-  @media (max-width: 760px) { .mapwrap { flex-direction: column; } .gm { width: auto; } }
+  @media (max-width: 1100px) {
+    .tablegrid, .tablegrid.gm-grid, .tablegrid.gm-grid.folded { grid-template-columns: minmax(0, 1fr) 300px; }
+    .leftrail { grid-column: 1 / -1; max-height: none; }
+  }
+  @media (max-width: 760px) {
+    .tablegrid, .tablegrid.gm-grid, .tablegrid.gm-grid.folded { display: flex; flex-direction: column; height: auto; }
+    svg { flex: none; height: 62vh; }
+    .under { height: auto; min-height: 0; }
+    .rightrail { overflow: visible; }
+  }
 </style>
