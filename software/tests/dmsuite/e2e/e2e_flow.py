@@ -1233,7 +1233,7 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("table-row").filter(has_text="Road weather").get_by_test_id("table-roll").click()
         expect(p1.get_by_test_id("log-table")).to_contain_text("Road weather")
         p2.get_by_test_id("chat-input").fill("Bram slips the coin into his boot")
-        p2.locator("form").filter(has=p2.get_by_test_id("chat-input")).get_by_role("checkbox").check()
+        p2.get_by_test_id("chat-to").select_option("gm")             # the "to GM" box became a recipient list (T6.42)
         p2.get_by_test_id("chat-send").click()
         expect(dm.get_by_test_id("log-line").last).to_contain_text("slips the coin")
 
@@ -3078,4 +3078,271 @@ def test_phase6_monsters_b(server):
         fits_a_phone(ph, "the spawn form in the DM's tools")
         shot(ph, "monsters_b_spawn_phone")
         shot_of(ph.get_by_test_id("spawn-form"), "monsters_b_spawn_phone_form")
+        browser.close()
+
+
+def grid_picture(path, w=700, h=480, grid=48, ox=12, oy=20):
+    """A plain map with its own grid drawn on it, off the corner by (ox, oy) and `grid` px a square: what a
+    downloaded map with a margin looks like. Made here, so the repo holds no map images."""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (w, h), (196, 178, 140))
+    d = ImageDraw.Draw(im)
+    for x in range(ox, w, grid):
+        d.line([(x, 0), (x, h)], fill=(70, 55, 40), width=2)
+    for y in range(oy, h, grid):
+        d.line([(0, y), (w, y)], fill=(70, 55, 40), width=2)
+    d.rectangle([ox + grid * 3, oy + grid * 2, ox + grid * 6, oy + grid * 5], outline=(40, 30, 20), width=5)
+    im.save(path)
+
+
+def test_phase6_maps(server, tmp_path):
+    """T6.37-T6.43: the GM uploads a map with an odd grid and a margin, lines the grid up with the live preview
+    and hides the lines, gives a goblin a picture, and its conditions show as lettered badges. The GM changes a
+    member's role and makes a reset link that Aria uses once; Bram changes his own password. The clock runs a
+    torch out and takes a timed condition off. A posted notice is revealed and shown to Aria alone, Aria
+    whispers to Bram, and both a sheet and the GM roll saved rolls. At the end the GM removes Bram."""
+    shots = os.environ.get("DMSUITE_SHOTS")
+    pic = tmp_path / "upload_cave.png"
+    grid_picture(pic)
+    from PIL import Image
+    Image.new("RGB", (64, 64), (60, 120, 60)).save(tmp_path / "goblin.png")
+    (tmp_path / "map.gif").write_bytes(b"GIF89a")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+
+        # T6.37: a wrong file is refused in the browser, a picture becomes a scene
+        dm.get_by_test_id("map-file").set_input_files(str(tmp_path / "map.gif"))
+        expect(dm.get_by_test_id("map-file-problem")).to_have_text("choose a PNG, JPEG, WebP, .dd2vtt or .uvtt file")
+        expect(dm.get_by_test_id("map-upload-send")).to_be_disabled()
+        dm.get_by_test_id("grid-px").fill("50")
+        dm.get_by_test_id("map-file").set_input_files(str(pic))
+        dm.get_by_test_id("map-name").fill("The Upload Cave")
+        shot_of(dm.get_by_test_id("map-upload"), "maps_upload_form")
+        dm.get_by_test_id("map-upload-send").click()
+        expect(dm.get_by_test_id("scene-name")).to_have_text("The Upload Cave")
+        dm.get_by_test_id("scene-row").filter(has_text="The Upload Cave").get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("scene-name")).to_have_text("The Upload Cave")
+        tb = call(dm, "GET", f"/api/campaigns/{cid}/table")[1]
+        assert tb["scene"]["grid"] == 50 and tb["scene"]["source"] == "upload"
+
+        # T6.38: the grid lined up with a live preview, then saved; players draw the same
+        dm.get_by_test_id("grid-align").click()
+        dm.get_by_test_id("grid-grid").fill("48")
+        dm.get_by_test_id("grid-ox").fill("12")
+        dm.get_by_test_id("grid-oy").fill("20")
+        img = dm.get_by_test_id("map-image")
+        expect(img).to_have_attribute("x", re.compile(r"^-12\.5"))           # 12 px at 50/48, before saving
+        expect(p1.get_by_test_id("map-image")).to_have_attribute("x", "0")     # a preview is the GM's alone
+        if shots:
+            dm.get_by_test_id("map").screenshot(path=str(Path(shots) / "maps_grid_preview.png"))
+        shot_of(dm.get_by_test_id("grid-panel"), "maps_grid_panel")
+        dm.get_by_test_id("grid-save").click()
+        expect(dm.get_by_test_id("grid-align")).to_be_visible()
+        sc = call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["scene"]
+        assert (sc["grid"], sc["offset_x"], sc["offset_y"]) == (48, 12, 20)
+        expect(p1.get_by_test_id("map-image")).to_have_attribute("x", "-12")
+        expect(p1.get_by_test_id("grid-lines")).to_have_count(1)
+        dm.get_by_test_id("grid-show").uncheck()
+        expect(p1.get_by_test_id("grid-lines")).to_have_count(0)
+        if shots:
+            p1.get_by_test_id("map").screenshot(path=str(Path(shots) / "maps_grid_hidden_player.png"))
+        dm.get_by_test_id("grid-show").check()
+        expect(p1.get_by_test_id("grid-lines")).to_have_count(1)
+
+        # T6.37: a goblin gets a picture from the GM's computer
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        ids = {t["name"]: t["id"] for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"]}
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}", {"x": 4, "y": 3})[0] == 200
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Aria']}", {"x": 2, "y": 3})[0] == 200
+        token(dm, "Goblin").click()
+        dm.get_by_test_id("tp-art-file").set_input_files(str(tmp_path / "goblin.png"))
+        expect(token(dm, "Goblin").locator("image")).to_have_count(1)
+        expect(token(p1, "Goblin").locator("image")).to_have_count(1)
+        shot_of(dm.get_by_test_id("tp-art"), "maps_token_art_control")
+
+        # T6.39: a badge per condition; the tooltip names them; past four the last badge counts the rest
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}",
+                    {"conditions": ["prone", "blinded", "poisoned"]})[0] == 200
+        marks = token(p1, "Goblin").get_by_test_id("cond-mark")
+        expect(marks).to_have_count(3)
+        assert sorted(marks.evaluate_all("els => els.map(e => e.querySelector('text').textContent.trim())")) == ["Bl", "Po", "Pr"]
+        tip = token(p1, "Goblin").locator(":scope > title")
+        expect(tip).to_have_text(re.compile(r"Goblin \(unhurt\) · blinded, poisoned, prone$"))
+        expect(token(dm, "Goblin").locator(":scope > title")).to_have_text(re.compile(r"7/7 HP · blinded, poisoned, prone$"))
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}",
+                    {"conditions": ["prone", "blinded", "poisoned", "restrained", "deafened"]})[0] == 200
+        expect(token(p1, "Goblin").get_by_test_id("cond-more").locator("text")).to_have_text("+2")
+        if shots:
+            p1.get_by_role("button", name="Zoom in").click()
+            p1.get_by_role("button", name="Zoom in").click()
+            p1.get_by_test_id("map").screenshot(path=str(Path(shots) / "maps_condition_badges_player.png"))
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{ids['Goblin']}", {"conditions": []})[0] == 200
+        expect(token(p1, "Goblin").get_by_test_id("cond-mark")).to_have_count(0)
+
+        # T6.40: the DM changes Bram's role and back, and makes Aria a reset link
+        open_screen(dm)
+        bram = dm.get_by_test_id("member").filter(has_text="bram")
+        bram.get_by_test_id("member-role").select_option("spectator")
+        members = lambda: {m["username"]: m["role"] for m in call(dm, "GET", f"/api/campaigns/{cid}")[1]["members"]}  # noqa: E731
+        for _ in range(50):
+            if members()["bram"] == "spectator":
+                break
+            dm.wait_for_timeout(100)
+        assert members()["bram"] == "spectator"
+        bram.get_by_test_id("member-role").select_option("player")
+        for _ in range(50):
+            if members()["bram"] == "player":
+                break
+            dm.wait_for_timeout(100)
+        assert members()["bram"] == "player"
+        dm.get_by_test_id("member").filter(has_text="aria").get_by_test_id("member-reset").click()
+        url = dm.get_by_test_id("reset-url")
+        expect(url).to_have_value(re.compile(r"/#/reset/"))
+        shot_of(dm.get_by_test_id("screen-drawer"), "maps_members_reset_link")
+        link = url.input_value()
+        close_screen(dm)
+        fresh = browser.new_context().new_page()
+        fresh.goto(link)
+        expect(fresh.get_by_test_id("reset-user")).to_have_text("aria")
+        fresh.get_by_test_id("reset-password").fill("a brand new phrase")
+        fresh.get_by_test_id("reset-again").fill("a brand new phrase")
+        shot(fresh, "maps_reset_page")
+        fresh.get_by_test_id("reset-submit").click()
+        expect(fresh.get_by_test_id("campaign-link")).to_be_visible()
+        expect(p1.get_by_test_id("status")).not_to_have_text("open")          # her old session is over
+        fresh.goto(link)
+        expect(fresh.get_by_test_id("reset-error")).to_contain_text("already used")
+        fresh.goto(server.url)
+        fresh.get_by_test_id("campaign-link").click()
+        expect(fresh.get_by_test_id("status")).to_have_text("open")
+        p1 = fresh
+        # Bram changes his own password from the account menu
+        p2.get_by_test_id("account").click()
+        p2.get_by_test_id("account-link").click()
+        p2.get_by_test_id("pw-current").fill("hunter2hunter2")
+        p2.get_by_test_id("pw-new").fill("bram's new words")
+        p2.get_by_test_id("pw-again").fill("bram's new words")
+        p2.get_by_test_id("pw-change").click()
+        expect(p2.get_by_test_id("pw-done")).to_be_visible()
+        shot(p2, "maps_account_password")
+        p2.goto(server.url)
+        p2.get_by_test_id("campaign-link").click()
+        expect(p2.get_by_test_id("status")).to_have_text("open")
+
+        # T6.41: the clock runs a torch out (the GM is told) and takes a timed condition off
+        open_screen(dm)
+        dm.get_by_test_id("screen-today").click()
+        before = dm.get_by_test_id("clock").inner_text()
+        dm.get_by_test_id("time-1m").click()
+        expect(dm.get_by_test_id("clock")).not_to_have_text(before)
+        dm.get_by_test_id("timer-label").fill("Torch")
+        dm.get_by_test_id("timer-n").fill("1")
+        dm.get_by_test_id("timer-unit").select_option("h")
+        dm.get_by_test_id("timer-add").click()
+        expect(dm.get_by_test_id("timer")).to_have_count(1)
+        expect(dm.get_by_test_id("timer-left")).to_have_text("1 h left")
+        dm.get_by_test_id("time-n").fill("25")
+        dm.get_by_test_id("time-unit").select_option("min")
+        dm.get_by_test_id("time-by").click()
+        expect(dm.get_by_test_id("timer-left")).to_have_text("35 min left")
+        shot_of(dm.get_by_test_id("timers"), "maps_timers")
+        dm.get_by_test_id("time-1h").click()
+        expect(dm.get_by_test_id("timer")).to_have_count(0)
+        expect(dm.get_by_test_id("log-timer")).to_have_text("time's up: Torch")
+        expect(p1.get_by_test_id("log-timer")).to_have_count(0)
+        close_screen(dm)
+        token(dm, "Goblin").click()
+        dm.get_by_test_id("tp-timed-cond").select_option("frightened")
+        dm.get_by_test_id("tp-timed-n").fill("10")
+        dm.get_by_test_id("tp-timed-unit").select_option("1")
+        dm.get_by_test_id("tp-timed-add").click()
+        expect(token(p1, "Goblin").get_by_test_id("cond-mark").locator("text")).to_have_text("Fr")
+        open_screen(dm)
+        dm.get_by_test_id("time-10m").click()
+        expect(token(p1, "Goblin").get_by_test_id("cond-mark")).to_have_count(0)
+        expect(dm.get_by_test_id("log-note").filter(has_text="Goblin is no longer frightened")).to_have_count(1)
+        close_screen(dm)
+
+        # T6.42: the notice and its secret for Aria alone, then the handout shown to her
+        aria_id = {m["username"]: m["user_id"] for m in call(dm, "GET", f"/api/campaigns/{cid}")[1]["members"]}["aria"]
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_role("button", name=re.compile("A Posted Notice")).first.click()
+        dm.get_by_test_id("codex-one-who").select_option(str(aria_id))
+        dm.get_by_test_id("codex-one-toggle").click()
+        expect(dm.get_by_test_id("codex-shown-to")).to_contain_text("aria")
+        dm.locator("[data-testid^=codex-one-secret-]").first.click()
+        expect(dm.get_by_test_id("codex-shown-to")).to_have_text("Shown alone to: aria (the entry, secret 1)")
+        shot_of(dm.get_by_test_id("codex-entry"), "maps_codex_one_player")
+        p1.get_by_test_id("tab-codex").click()
+        p1.get_by_role("button", name=re.compile("A Posted Notice")).first.click()
+        expect(p1.get_by_test_id("codex-entry")).to_contain_text("The nails are silver.")
+        p2.get_by_test_id("tab-codex").click()
+        expect(p2.get_by_role("button", name=re.compile("A Posted Notice"))).to_have_count(0)
+        p1.get_by_test_id("tab-table").click()
+        p2.get_by_test_id("tab-table").click()
+        dm.get_by_test_id("codex-one-show").click()
+        expect(p1.get_by_test_id("handout-modal")).to_be_visible()
+        expect(p1.get_by_test_id("handout-text")).to_contain_text("The nails are silver.")
+        shot(p1, "maps_handout_one_player")
+        p1.get_by_test_id("handout-close").click()
+        expect(dm.get_by_test_id("log-handout")).to_have_text(re.compile("shows aria “A Posted Notice”"))
+        p2.wait_for_timeout(300)
+        expect(p2.get_by_test_id("handout-modal")).to_have_count(0)
+        expect(p2.get_by_test_id("log-handout")).to_have_count(0)
+
+        # T6.42: Aria whispers to Bram; the GM sees it, marked
+        dm.get_by_test_id("tab-table").click()
+        p1.get_by_test_id("chat-to").select_option(label="bram (whisper)")
+        p1.get_by_test_id("chat-input").fill("Cover the back door")
+        p1.get_by_test_id("chat-send").click()
+        line = lambda pg: pg.get_by_test_id("log-line").filter(has_text="Cover the back door")  # noqa: E731
+        expect(line(p2).get_by_test_id("log-whisper")).to_have_text("whispers to you")
+        expect(line(dm).get_by_test_id("log-whisper")).to_have_text("whisper to bram")
+        expect(line(p1).get_by_test_id("log-whisper")).to_have_text("whisper to bram")
+        shot_of(p2.get_by_test_id("log"), "maps_whisper_recipient")
+
+        # T6.43: a saved roll on Aria's sheet, and one beside the GM's dice box
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        p1.get_by_test_id("sheet-macros").locator("summary").click()
+        p1.get_by_test_id("sheet-macro-name").fill("Sneak Attack")
+        p1.get_by_test_id("sheet-macro-expr").fill("1d8+3d6")
+        p1.get_by_test_id("sheet-macro-kind").select_option("damage")
+        p1.get_by_test_id("sheet-macro-type").select_option("piercing")
+        p1.get_by_test_id("sheet-macro-save").click()
+        expect(p1.get_by_test_id("sheet-macro")).to_have_count(1)
+        shot_of(p1.get_by_test_id("sheet-macros"), "maps_sheet_saved_roll")
+        p1.get_by_test_id("sheet-macro-roll").click()
+        expect(p1.get_by_test_id("roll-toast").last).to_contain_text("Aria: Sneak Attack")
+        card = dm.get_by_test_id("roll-card").filter(has_text="Aria: Sneak Attack")
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("piercing")
+        dm.get_by_test_id("my-macros-toggle").click()
+        box = dm.get_by_test_id("my-macros-box")
+        box.get_by_test_id("my-macros").locator("summary").click()
+        box.get_by_test_id("my-macro-name").fill("Goblin volley")
+        box.get_by_test_id("my-macro-expr").fill("4d6")
+        box.get_by_test_id("my-macro-save").click()
+        expect(box.get_by_test_id("my-macro")).to_have_count(1)
+        shot_of(box, "maps_dm_saved_rolls")
+        dm.get_by_test_id("my-macros-toggle").click()
+        expect(dm.get_by_test_id("my-macros-box")).to_have_count(0)
+        dm.get_by_test_id("my-macro-quick").click()                    # from the quick-roll row
+        expect(dm.get_by_test_id("log-line").filter(has_text="Goblin volley")).to_have_count(1)
+        shot_of(dm.get_by_role("group", name="Quick rolls"), "maps_dm_saved_quick")
+
+        # T6.40: the GM removes Bram, whose page says so
+        open_screen(dm)
+        dm.get_by_test_id("member").filter(has_text="bram").get_by_test_id("member-remove").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(dm.get_by_test_id("member").filter(has_text="bram")).to_have_count(0)
+        expect(p2.get_by_text("you are no longer a member of this campaign")).to_be_visible()
+        if shots:
+            dm.screenshot(path=str(Path(shots) / "maps_dm_table.png"))
         browser.close()

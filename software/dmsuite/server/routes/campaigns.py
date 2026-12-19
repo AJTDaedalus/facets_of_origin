@@ -1,4 +1,5 @@
 """Campaign routes: register a campaign folder, invite by role, manage members, read events."""
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -7,14 +8,17 @@ from typing import Literal
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from dmsuite.server.auth import admin_user, current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
-from dmsuite.storage.models import Campaign, Invite, Membership, User
+from dmsuite.server.routes.auth import drop_resets, reset_hash, reset_problem
+from dmsuite.rules5e.sheet import Macro
+from dmsuite.storage.models import Campaign, Invite, KeyValue, Membership, PasswordReset, PlayerReveal, User
 from dmsuite.table.events import PAGE, Viewer, clamp_seq, last_seq, visible_since
 
 INVITE_DAYS = 7
+RESET_HOURS = 48
 
 
 def read_campaign_yaml(folder: Path) -> dict:
@@ -169,9 +173,65 @@ def build(app) -> APIRouter:
             if m is None:
                 raise HTTPException(404, "not a member")
             m.role = body.role
+            drop_resets(s, uid)
         await db.write(change)
         app.state.hub.refresh_member(cid, uid)
         return {"ok": True}
+
+    @r.post("/campaigns/{cid}/members/{uid}/reset-link")
+    async def reset_link(cid: int, uid: int, user: User = Depends(current_user)):
+        """A one-time password reset link for a member (T6.40). The DM passes it on and never sees the password.
+        It's refused for an admin, and for someone who is also in a campaign another DM runs, since the link
+        would open that campaign too. A newer link replaces an older one."""
+        require_role(app, user, cid, ("dm",))
+        if uid == user.id:
+            raise HTTPException(400, "change your own password from the account menu")
+        code = secrets.token_urlsafe(32)
+        expires = datetime.now(timezone.utc) + timedelta(hours=RESET_HOURS)
+
+        def make(s):
+            problem = reset_problem(s, user.id, uid, cid)
+            if problem:
+                raise HTTPException(*problem)
+            target = s.get(User, uid)
+            drop_resets(s, uid)
+            s.add(PasswordReset(token_hash=reset_hash(code), user_id=uid, campaign_id=cid, created_by=user.id,
+                                expires=expires))
+            return target.username
+        name = await db.write(make)
+        base = app.state.settings.external_url.rstrip("/")
+        return {"url": f"{base}/#/reset/{code}", "expires": expires.isoformat(), "username": name,
+                "hours": RESET_HOURS}
+
+    # --- saved rolls (T6.43): each member's own, beside the dice box ------------------------------------
+    @r.get("/campaigns/{cid}/macros")
+    def my_macros(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+        with db.session() as s:
+            kv = s.get(KeyValue, f"macros:{cid}:{user.id}")
+        try:
+            got = json.loads(kv.value) if kv else []
+        except ValueError:
+            got = []
+        return got if isinstance(got, list) else []
+
+    @r.put("/campaigns/{cid}/macros")
+    async def save_macros(cid: int, body: list[Macro], user: User = Depends(current_user)):
+        require_role(app, user, cid, ANY)
+        if len(body) > 30:
+            raise HTTPException(422, "at most 30 saved rolls")
+        out = [m.model_dump() for m in body]
+
+        def save(s):
+            key = f"macros:{cid}:{user.id}"
+            kv = s.get(KeyValue, key)
+            value = json.dumps(out)
+            if kv is None:
+                s.add(KeyValue(key=key, value=value))
+            else:
+                kv.value = value
+        await db.write(save)
+        return out
 
     @r.delete("/campaigns/{cid}/members/{uid}")
     async def remove(cid: int, uid: int, user: User = Depends(current_user)):
@@ -186,6 +246,12 @@ def build(app) -> APIRouter:
             if target is None:
                 raise HTTPException(404, "not a member")
             s.delete(target)
+            drop_resets(s, uid)
+            # what was theirs in this campaign goes too, so being added back starts clean (review G10)
+            s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.user_id == uid))
+            kv = s.get(KeyValue, f"macros:{cid}:{uid}")
+            if kv is not None:
+                s.delete(kv)
         await db.write(drop)
         app.state.hub.refresh_member(cid, uid)
         return {"ok": True}

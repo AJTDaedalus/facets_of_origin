@@ -38,6 +38,10 @@ def describe(e: dict, names: dict[int, str], viewer: int | None = None) -> tuple
     p, t = e["payload"], e["type"]
     who = names.get(e["actor"], f"user {e['actor']}") if e["actor"] else "the server"
     if t == "chat":
+        if p.get("to") == "user":                          # a whisper (T6.42, review G5)
+            to = "you" if viewer is not None and p.get("to_user") == viewer else \
+                p.get("to_name") or names.get(p.get("to_user"), "someone")
+            return "chat", f"{who} (whisper to {to}): {p['text']}"
         return "chat", f"{who}{' (to the GM)' if p.get('to') == 'gm' else ''}: {p['text']}"
     if t == "roll":
         card = p.get("card")

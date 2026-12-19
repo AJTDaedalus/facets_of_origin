@@ -180,11 +180,11 @@ def build(app) -> APIRouter:
             # a new rest closes the last short rest; a short rest opens one for its PCs' hit dice
             set_rest(s, cid, {"kind": "short", "chars": [n["id"] for n in notes if n["benefit"]]}
                      if body.kind == "short" else None)
-            tev, today = app.state.advance_in(s, cid, user.id, cal, REST_MINUTES[body.kind], f"{body.kind} rest")
+            tevs, today = app.state.advance_in(s, cid, user.id, cal, REST_MINUTES[body.kind], f"{body.kind} rest")
             ev = as_dict(append(s, cid, user.id, "rest.taken", {
                 "kind": body.kind, "minutes": REST_MINUTES[body.kind],
                 "chars": [{k: n[k] for k in ("id", "name", "benefit", "reason") if k in n} for n in notes]}, "all"))
-            return evs + [tev, ev], notes, today
+            return evs + tevs + [ev], notes, today
         evs, notes, today = await db.write(save)
         await emit(cid, evs)
         return {"kind": body.kind, "chars": notes, "today": today}

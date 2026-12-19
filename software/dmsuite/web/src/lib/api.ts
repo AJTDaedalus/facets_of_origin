@@ -28,3 +28,17 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   }
   return data as T;
 }
+
+// A file sent as the request body (T6.37): a map or a token's art. The server reads the bytes, not the name.
+export async function upload<T = any>(path: string, file: Blob): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+  const t = token();
+  if (t) headers.Authorization = `Bearer ${t}`;
+  const res = await fetch(path, { method: "POST", headers, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401) setToken(null);
+    throw new ApiError(res.status, typeof data.detail === "string" ? data.detail : res.statusText);
+  }
+  return data as T;
+}

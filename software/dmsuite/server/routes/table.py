@@ -27,10 +27,11 @@ from dmsuite.rules5e import monsters as MO
 from dmsuite.rules5e import saves as SV
 from dmsuite.rules5e.core import CONDITIONS, INCAPACITATING
 from dmsuite.rules5e.sheet import HP, DeathSaves, Lookup, Sheet, derive
-from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
-                                    User)
+from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, KeyValue, Membership, Scene,
+                                    TableState, Token, User)
 from dmsuite.rules5e.dice import DiceError, parse as parse_dice, roll as roll_dice, with_mode
 from dmsuite.table import fog as F
+from dmsuite.table import grid as GR
 from dmsuite.table import light as L
 from dmsuite.table import view as PV
 from dmsuite.table import templates as TP
@@ -59,6 +60,11 @@ class SceneEdit(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     light: Literal["bright", "dim", "dark"] | None = None
     vision: Literal["manual", "dynamic"] | None = None
+    # lining the grid up with the picture after import (T6.38): pixels a square and where square (0, 0) starts
+    grid: float | None = Field(default=None, ge=8, le=1024)
+    offset_x: float | None = Field(default=None, ge=0, le=1024)
+    offset_y: float | None = Field(default=None, ge=0, le=1024)
+    show_grid: bool | None = None
 
 
 class CustomLight(BaseModel):
@@ -176,6 +182,20 @@ class MonsterUse(BaseModel):
     op: Literal["use", "undo", "reset", "exhaustion"]
     action: str | None = Field(None, min_length=1, max_length=120)
     level: int | None = Field(None, ge=0, le=6)              # for "exhaustion" (review M7)
+
+
+MAX_TIMER_MINUTES = 3650 * 24 * 60
+MAX_TIMERS = 50
+
+
+class TimerAdd(BaseModel):
+    """A timer on the in-game clock (T6.41): a name, or a condition on a token for the timer's length, or both."""
+    model_config = {"extra": "forbid"}
+    label: str | None = Field(None, max_length=80)
+    minutes: int = Field(ge=1, le=MAX_TIMER_MINUTES)
+    token: int | None = Field(None, ge=1, le=2**31 - 1)
+    condition: str | None = Field(None, max_length=40)
+    tell: bool = False
 
 
 class EffectAdd(BaseModel):
@@ -332,7 +352,8 @@ def scene_for_gm(sc: Scene) -> dict:
 def scene_for_player(sc: Scene) -> dict:
     return {"id": sc.id, "name": sc.name, "asset": sc.asset, "width": sc.width, "height": sc.height,
             "grid": sc.grid, "cols": sc.cols, "rows": sc.rows, "light": sc.light or "bright",
-            "vision": sc.vision or "manual"}
+            "vision": sc.vision or "manual", "offset_x": sc.offset_x or 0, "offset_y": sc.offset_y or 0,
+            "show_grid": sc.show_grid is not False}
 
 
 def scene_dict(sc: Scene) -> dict:
@@ -651,8 +672,10 @@ def build(app) -> APIRouter:
 
     app.state.character_changed = character_changed
 
-    def check_place(sc: Scene, x: float, y: float, size: float) -> None:
+    def check_place(sc: Scene, x: float, y: float, size: float, axes: set[str] = frozenset({"x", "y"})) -> None:
         for v, n, what in ((x, sc.cols, "x"), (y, sc.rows, "y")):
+            if what not in axes:
+                continue
             hi = max(0.0, n - size)
             if not math.isfinite(v) or v < -1e-6 or v > hi + 1e-6:
                 raise HTTPException(422, f"{what} must be from 0 to {hi:g} on this map")
@@ -908,6 +931,8 @@ def build(app) -> APIRouter:
         D3). `tr` is the tracker in hand, if the caller is changing it; otherwise the stored one changes."""
         if not gone:
             return
+        drop_clock_timers(s, cid, lambda x: x.get("token") == tid and x.get("condition") in gone)
+        forget_applications(s, cid, tid, gone)
         st = state(s, cid) if tr is None else None
         t = tr or Tracker(st.initiative)
         hit = [ef["id"] for ef in t.effects if ef["token"] == tid and ef["condition"] in gone]
@@ -916,12 +941,96 @@ def build(app) -> APIRouter:
         if st is not None and hit:
             st.initiative = t.to_dict()
 
+    # --- timers on the in-game clock (T6.41) --------------------------------------------------------------
+    # Stored per campaign as [{"id", "label", "ends" (the clock's minute count), "token"?, "condition"?, "tell"}]
+    def clock_timers(s, cid: int) -> list[dict]:
+        kv = s.get(KeyValue, f"timers:{cid}")
+        try:
+            got = json.loads(kv.value) if kv else []
+        except ValueError:
+            got = []
+        return got if isinstance(got, list) else []
+
+    def put_clock_timers(s, cid: int, ts: list[dict]) -> None:
+        key = f"timers:{cid}"
+        kv = s.get(KeyValue, key)
+        value = json.dumps(sorted(ts, key=lambda x: (x["ends"], x["id"])))
+        if kv is None:
+            s.add(KeyValue(key=key, value=value))
+        else:
+            kv.value = value
+
+    # Which timer put a condition on a token (review G3): {"<token>:<condition>": application id}. A condition
+    # timer stores the id of the application it belongs to, or none if the condition was already on when it was
+    # made; it takes the condition off only if its application is still the current one and no other live
+    # timer shares it. Any change that takes the condition off or puts it on afresh ends the application.
+    def applications(s, cid: int) -> dict:
+        kv = s.get(KeyValue, f"timer-apps:{cid}")
+        try:
+            got = json.loads(kv.value) if kv else {}
+        except ValueError:
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def put_applications(s, cid: int, apps: dict) -> None:
+        key = f"timer-apps:{cid}"
+        kv = s.get(KeyValue, key)
+        if kv is None:
+            if apps:
+                s.add(KeyValue(key=key, value=json.dumps(apps)))
+        else:
+            kv.value = json.dumps(apps)
+
+    def forget_applications(s, cid: int, tid: int, conds: set[str]) -> None:
+        apps = applications(s, cid)
+        keys = [f"{tid}:{c}" for c in conds if f"{tid}:{c}" in apps]
+        if keys:
+            put_applications(s, cid, {k: v for k, v in apps.items() if k not in keys})
+
+    def drop_clock_timers(s, cid: int, which) -> None:
+        ts = clock_timers(s, cid)
+        keep = [x for x in ts if not which(x)]
+        if len(keep) != len(ts):
+            put_clock_timers(s, cid, keep)
+
+    def clock_now(s, cid: int) -> int:
+        """The in-game clock as a count of minutes, read inside the session."""
+        from dmsuite.codex.calendar import now_of
+        cal = app.state.calendar_of(cid)
+        date, minute = now_of(s, cid, cal)
+        return cal.ordinal(date) * 24 * 60 + minute
+
+    def clock_tick(s, cid: int, actor: int) -> list:
+        """After the clock moves: end the timers it has passed, taking their conditions off (T6.41)."""
+        now = clock_now(s, cid)
+        ts = clock_timers(s, cid)
+        done = [x for x in ts if x["ends"] <= now]
+        if not done:
+            return []
+        live = [x for x in ts if x["ends"] > now]
+        put_clock_timers(s, cid, live)
+        looks, evs = Looks(cid), []
+        for x in sorted(done, key=lambda x: (x["ends"], x["id"])):
+            if x.get("condition"):
+                tok = campaign_token(s, cid, x.get("token"))
+                mine = x.get("app") and applications(s, cid).get(f"{x.get('token')}:{x['condition']}") == x["app"]
+                shared = any(y.get("app") == x.get("app") for y in live)       # a later timer extends it
+                if tok is not None and mine and not shared and x["condition"] in conditions_of(s, tok):
+                    evs += lift(s, cid, actor, tok, x["condition"], looks, "{name} is no longer {condition}")
+                continue
+            evs.append(as_dict(append(s, cid, actor, "timer.ended", {"id": x["id"], "label": x["label"]},
+                                      "all" if x.get("tell") else "gm")))
+        return evs
+
+    app.state.clock_tick = clock_tick
+
     def set_conditions(s, cid: int, actor: int, tok: Token, conds: set[str], name: str,
                        tr: Tracker | None = None, was: set[str] | None = None) -> list:
         """Store a token's conditions; an incapacitating one ends its concentration, and one taken off drops its
         timers. Returns log events."""
         was = set(conditions_of(s, tok)) if was is None else was
         forget_timers(s, cid, tok.id, was - conds, tr)
+        forget_applications(s, cid, tok.id, conds - was)       # put on afresh: no old timer owns it (review G3)
         got = pc_sheet(s, tok)
         if got:
             put_sheet(*got, conditions=sorted(conds))
@@ -1247,13 +1356,75 @@ def build(app) -> APIRouter:
         await emit(cid, [ev])
         return out
 
+    def sniff(head: bytes) -> str | None:
+        """What an uploaded map is, from its first bytes: "image" or "uvtt" (T6.37)."""
+        if head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff") or (head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+            return "image"
+        if head.lstrip()[:1] == b"{":
+            return "uvtt"
+        return None
+
+    @r.post("/scenes/upload")
+    async def upload_scene(cid: int, request: Request, name: str | None = Query(None, max_length=80),
+                           grid: int | None = Query(None), user: User = Depends(current_user)):
+        """A map sent from the browser (T6.37): a PNG, JPEG or WebP picture with its grid in pixels, or a
+        .dd2vtt or .uvtt file with its own. It becomes a scene, as an import from maps/ does."""
+        require_role(app, user, cid, GM)
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > MAX_UVTT_BYTES:                  # refused before a byte is read (review G13)
+            raise HTTPException(413, f"map files are limited to {MAX_UVTT_BYTES // (1024 * 1024)} MB, "
+                                     f"and pictures to {MAX_IMAGE_BYTES // (1024 * 1024)} MB")
+        body, kind = bytearray(), None
+        async for chunk in request.stream():
+            body += chunk
+            if kind is None and len(body) >= 12:
+                kind = sniff(bytes(body[:64]))
+                if kind is None:
+                    raise HTTPException(422, "upload a PNG, JPEG, WebP, .dd2vtt or .uvtt file")
+            limit = MAX_IMAGE_BYTES if kind == "image" else MAX_UVTT_BYTES
+            if len(body) > limit:
+                raise HTTPException(413, f"{'images' if kind == 'image' else 'map files'} are limited to "
+                                         f"{limit // (1024 * 1024)} MB")
+        kind = kind or sniff(bytes(body[:64]))
+        if kind is None:
+            raise HTTPException(422, "upload a PNG, JPEG, WebP, .dd2vtt or .uvtt file")
+        if kind == "image" and grid is None:
+            raise HTTPException(422, "a picture needs its grid size in pixels")
+        try:
+            async with DECODE:
+                sf = await asyncio.to_thread(read_dd2vtt, bytes(body)) if kind == "uvtt" else \
+                    await asyncio.to_thread(read_image_scene, bytes(body), grid)
+        except SceneFileError as e:
+            raise HTTPException(422, str(e))
+        h = await asyncio.to_thread(store.put, sf.image)
+        title = (name or "").strip() or "Uploaded map"
+
+        def save(s):
+            remember_asset(s, cid, h, sf.image)
+            sc = Scene(campaign_id=cid, name=title, asset=h, width=sf.width, height=sf.height, grid=sf.grid,
+                       cols=sf.cols, rows=sf.rows, source="upload", walls=W.normalize(sf.walls), drawings=[], fog={})
+            s.add(sc)
+            s.flush()
+            ev = as_dict(append(s, cid, user.id, "scene.imported", {"scene": sc.id, "name": title}, "gm"))
+            return scene_for_gm(sc), ev
+        out, ev = await db.write(save)
+        await emit(cid, [ev])
+        return out
+
     @r.get("/scenes/{sid}/export.dd2vtt")
     async def export_scene(cid: int, sid: int, user: User = Depends(current_user)):
         """The scene as Universal VTT, GM only (T5.3, DECISIONS P5-D2)."""
         require_role(app, user, cid, GM)
         with db.session() as s:
             sc = scene_of(s, cid, sid)
-            asset, grid, walls, name = sc.asset, sc.grid, sc.walls, sc.name
+            asset, name = sc.asset, sc.name
+            # the file's squares start at the picture's corner and are whole pixels (T6.38)
+            grid = max(GR.MIN_GRID, round(sc.grid))
+            walls = GR.walls(W.normalize(sc.walls), GR.Frame(sc.grid, sc.offset_x or 0, sc.offset_y or 0),
+                             GR.Frame(grid))
         p = store.path(asset)
         if p is None:
             raise HTTPException(404, "the scene's image is missing")
@@ -1272,24 +1443,65 @@ def build(app) -> APIRouter:
         if "name" in fields and not fields["name"].strip():
             raise HTTPException(422, "a scene needs a name")
         looks = Looks(cid)
+        framing = {"grid", "offset_x", "offset_y"} & set(fields)
 
         def save(s):
             sc = scene_of(s, cid, sid)
             snap = snapshot(s, cid, sid, looks)
             if "name" in fields:
                 sc.name = fields["name"].strip()
-            for k in ("light", "vision"):
+            for k in ("light", "vision", "show_grid"):
                 if k in fields:
                     setattr(sc, k, fields[k])
+            moved = []
+            if framing:
+                moved = regrid(s, sc, GR.Frame(fields.get("grid", sc.grid), fields.get("offset_x", sc.offset_x or 0),
+                                               fields.get("offset_y", sc.offset_y or 0)))
+            names = [full_token(s, t, looks)["name"] for t in moved]
             evs = []
-            if set(fields) & {"light", "vision"}:
+            if names:                                                   # the GMs only: a hidden token stays hidden
+                evs.append(as_dict(append(s, cid, user.id, "note", {"text": (
+                    f"The new grid left {len(names)} token{'s' if len(names) > 1 else ''} off the map, moved onto "
+                    f"the map's nearest squares: {', '.join(names)}")}, "gm")))
+            if set(fields) & {"light", "vision", "show_grid"} or framing:
                 evs = [as_dict(append(s, cid, user.id, "scene.settings", {"scene": sid, "light": sc.light,
                                                                           "vision": sc.vision}, "gm"))]
+                if set(fields) & {"show_grid"} or framing:
+                    evs.append(table_notice(s, cid, user.id))          # every player draws the new grid
                 evs += scene_notices(s, cid, user.id, sid, snap, looks)
-            return scene_for_gm(sc), evs
+            return {**scene_for_gm(sc), "moved": names}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
+
+    def regrid(s, sc: Scene, new: "GR.Frame") -> list[Token]:
+        """Move the scene to a new grid frame (T6.38): what's drawn on the picture stays over the same pixels.
+        Tokens keep their squares, but one the new frame leaves off the map moves onto its nearest square
+        inside (review G4). Returns the tokens moved."""
+        why = GR.check(*new)
+        if why:
+            raise HTTPException(422, why)
+        old = GR.Frame(sc.grid, sc.offset_x or 0, sc.offset_y or 0)
+        if old == new:
+            return []
+        sc.walls = W.bump(GR.walls(W.normalize(sc.walls), old, new))
+        sc.drawings = GR.drawings(list(sc.drawings or []), old, new)
+        fog = dict(sc.fog or {})
+        if fog.get("revealed"):
+            sc.fog = {**fog, "revealed": GR.geometry(fog["revealed"], old, new), "rev": secrets.token_hex(16)}
+        for row in s.scalars(select(Explored).where(Explored.scene_id == sc.id)):
+            row.area = GR.geometry(row.area, old, new)
+        sc.grid, sc.offset_x, sc.offset_y = new
+        sc.cols, sc.rows = GR.size_in_squares(sc.width, sc.height, new)
+        moved = []
+        for tok in s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id)):
+            x = min(max(tok.x, 0.0), max(0.0, sc.cols - tok.size))
+            y = min(max(tok.y, 0.0), max(0.0, sc.rows - tok.size))
+            x, y = (float(math.floor(v)) if v != t else v for v, t in ((x, tok.x), (y, tok.y)))
+            if (x, y) != (tok.x, tok.y):
+                tok.x, tok.y = x, y
+                moved.append(tok)
+        return moved
 
     @r.delete("/scenes/{sid}/explored")
     async def forget_explored(cid: int, sid: int, user: int | None = None, me: User = Depends(current_user)):
@@ -1669,7 +1881,11 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "change a PC's numbers on their character sheet")
             sc = s.get(Scene, tok.scene_id)
             size = fields.get("size", tok.size)
-            check_place(sc, fields.get("x", tok.x), fields.get("y", tok.y), size)
+            # only what the request moves is checked, so a token left off the map can still be healed or hurt
+            # (review G4); a new size checks both
+            axes = {"x", "y"} if "size" in fields else {"x", "y"} & set(fields)
+            if axes:
+                check_place(sc, fields.get("x", tok.x), fields.get("y", tok.y), size, axes)
             if not gm and ("x" in fields or "y" in fields):            # walls stop players (P3-D4)
                 w = W.normalize(sc.walls)
                 if not can_move(W.blocking(w, "move"), (tok.x, tok.y), (fields.get("x", tok.x), fields.get("y", tok.y)),
@@ -1875,6 +2091,9 @@ def build(app) -> APIRouter:
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
             s.delete(tok)
             s.flush()
+            drop_clock_timers(s, cid, lambda x: x.get("token") == tid)                # review G11
+            forget_applications(s, cid, tid, {k.split(":", 1)[1] for k in applications(s, cid)
+                                               if k.split(":", 1)[0] == str(tid)})
             evs = token_events(s, cid, user.id, tid, sid, before, None, snap, looks=looks)
             if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
@@ -2111,6 +2330,75 @@ def build(app) -> APIRouter:
             return changing(s, cid, user.id, tok, looks,
                             lambda name: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, name, tr))
         return await change_initiative(cid, user, True, fn)
+
+    def timer_view(x: dict, now: int) -> dict:
+        return {"id": x["id"], "label": x["label"], "left": x["ends"] - now, "token": x.get("token"),
+                "condition": x.get("condition"), "tell": bool(x.get("tell")),
+                "lifts": bool(x.get("app")) if x.get("condition") else None}
+
+    @r.get("/timers")
+    def list_timers(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        with db.session() as s:
+            now = clock_now(s, cid)
+            return [timer_view(x, now) for x in clock_timers(s, cid)]
+
+    @r.post("/timers")
+    async def add_timer(cid: int, body: TimerAdd, user: User = Depends(current_user)):
+        """A timer on the in-game clock (T6.41). With a token and a condition, the condition goes on now and
+        comes off when the timer ends."""
+        require_role(app, user, cid, GM)
+        label = " ".join((body.label or "").split())
+        if (body.token is None) != (body.condition is None):
+            raise HTTPException(422, "a condition timer needs both the token and the condition")
+        if not label and body.condition is None:
+            raise HTTPException(422, "a timer needs a name, or a condition on a token")
+        looks = Looks(cid)
+
+        def save(s):
+            ts = clock_timers(s, cid)
+            if len(ts) >= MAX_TIMERS:
+                raise HTTPException(422, f"at most {MAX_TIMERS} timers at once")
+            now = clock_now(s, cid)
+            x = {"id": secrets.token_hex(5), "label": label, "ends": now + body.minutes, "tell": body.tell}
+            evs = []
+            if body.condition is not None:
+                tok = token_of(s, cid, body.token)
+                cond, = check_conditions([body.condition])
+                if immune(s, tok, cond, looks):
+                    raise HTTPException(422, f"{tok.name} is immune to {cond}")
+                name = full_token(s, tok, looks)["name"]
+                x.update(token=tok.id, condition=cond, label=label or f"{name}: {cond}", app=None)
+                key = f"{tok.id}:{cond}"
+                if cond not in conditions_of(s, tok):
+                    evs = changing(s, cid, user.id, tok, looks,
+                                   lambda n: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, n))
+                    x["app"] = secrets.token_hex(5)
+                    put_applications(s, cid, {**applications(s, cid), key: x["app"]})
+                else:
+                    # already on: a live timer that put it on is extended by this one; a condition put on by
+                    # hand, or by a timer that is gone, is never taken off by a clock timer (review G3)
+                    current = applications(s, cid).get(key)
+                    if current and any(y.get("app") == current for y in clock_timers(s, cid)):
+                        x["app"] = current
+            put_clock_timers(s, cid, clock_timers(s, cid) + [x])
+            return timer_view(x, now), evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    @r.delete("/timers/{xid}")
+    async def drop_timer(cid: int, xid: str, user: User = Depends(current_user)):
+        """Drop a clock timer; a condition it put on stays."""
+        require_role(app, user, cid, GM)
+
+        def save(s):
+            ts = clock_timers(s, cid)
+            if not any(x["id"] == xid for x in ts):
+                raise HTTPException(404, "no such timer")
+            put_clock_timers(s, cid, [x for x in ts if x["id"] != xid])
+        await db.write(save)
+        return {"ok": True}
 
     @r.delete("/initiative/effects/{fid}")
     async def drop_effect(cid: int, fid: str, user: User = Depends(current_user)):

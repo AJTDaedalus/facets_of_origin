@@ -5,6 +5,7 @@
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
   import Stabilise from "./Stabilise.svelte";
+  import Macros from "./Macros.svelte";
 
   let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, me = 0, onChanged }:
     { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
@@ -382,6 +383,10 @@
                     onclick={() => { const slug = weaponPick; weaponPick = ""; save((sh) => sh.weapons.push({ slug, proficient: true, magic: 0 })); }}>Add</button>
           </div>
         </details>
+        <!-- saved rolls (T6.43): Sneak Attack, a guidance-boosted check, anything typed more than once -->
+        <h5 class="sub" id="h-macros">Saved rolls</h5>
+        <Macros macros={s.macros ?? []} {roll} prefix={s.name} tid="sheet-macro"
+                save={(next) => save((sh) => (sh.macros = next))} />
       </section>
 
       <section aria-labelledby="h-res" data-testid="sheet-resources">
@@ -873,6 +878,7 @@
   .feature { margin-left: var(--s3); }
   .gains { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s2) var(--s3); }
   .gains h5 { margin: var(--s2) 0 0.2rem; }
+  h5.sub { margin: var(--s3) 0 var(--s1); font-size: var(--fs-sm); color: var(--muted); font-weight: 600; letter-spacing: 0.02em; }
   .gains p { margin: 0 0 0.3rem; }
   .plain { list-style: none; margin: 0; padding: 0; }
   .lvl-pick { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; border: 1px solid var(--hairline);
