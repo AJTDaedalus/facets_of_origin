@@ -287,3 +287,105 @@ def test_p3_noded_cache_keeps_the_busy_scene():
         V._noded(segs, (20, 14), "busy")                # in use all along
         V._noded([[[i % 19 + 0.5, 1], [2, 5]]], (20, 14), f"other{i}")
     assert V._noded(segs, (20, 14), "busy") is first
+
+
+# --- T5.9: views side by side, plain JSON, collector settings -------------------------------------------
+def random_party(rng: random.Random, players: int = 6) -> list:
+    toks = []
+    for u in range(players):
+        toks.append(tok(u + 1, rng.uniform(1, 19), rng.uniform(1, 13), controllers=[100 + u],
+                        light=rng.choice([None, "torch", {"bright": 5, "dim": 10}]),
+                        senses={"darkvision": rng.choice([0, 60]), "blindsight": rng.choice([0, 0, 10])},
+                        conditions=rng.choice([[], [], ["blinded"]])))
+    toks += [tok(50 + i, rng.uniform(1, 19), rng.uniform(1, 13), controllers=[]) for i in range(5)]
+    return toks
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_views_side_by_side_equal_views_one_at_a_time(seed):
+    """Differential: `cached_views` on threads against `player_view` for each player alone, on random walls,
+    lights, senses and blindness, in the dark and in bright light."""
+    rng = random.Random(seed)
+    segs = [{"id": i + 1, "a": a, "b": b, "kind": "wall"} for i, (a, b) in enumerate(random_walls(rng, 30))]
+    walls = {"segments": segs, "rev": f"t59-{seed}", "lights": []}
+    toks = random_party(rng)
+    uids = [100 + u for u in range(6)]
+    for light in ("dark", "bright"):
+        sc = scene(walls, light=light, id=900 + seed)
+        got = PV.cached_views(sc, toks, uids)
+        for u in uids:
+            plain, own = PV.player_view(sc, toks, u)
+            view, own2, key = got[u]
+            assert view.sig == plain.sig and same_shape(own, own2), (light, u)
+            assert key == PV.cached_view(sc, toks, u)[2]
+
+
+def test_views_side_by_side_for_one_player_or_none():
+    sc = scene(walls_with_door(True), light="bright", id=950)
+    assert PV.cached_views(sc, [tok(1, 3, 6)], []) == {}
+    one = PV.cached_views(sc, [tok(1, 3, 6)], [7, 7])
+    assert list(one) == [7] and one[7][0].sig == PV.player_view(sc, [tok(1, 3, 6)], 7)[0].sig
+
+
+def test_keyed_visibility_from_many_threads_at_once():
+    """The sweep cache is shared by the view threads now; hammering it from several threads at once with a
+    small cache (so entries are evicted while others read) gives the plain answers and no errors."""
+    from concurrent.futures import ThreadPoolExecutor
+    rng = random.Random(5)
+    segs = [tuple(map(tuple, s)) for s in random_walls(rng, 40)]
+    points = [(rng.uniform(0.5, 19.5), rng.uniform(0.5, 13.5)) for _ in range(60)]
+    plain = {p: V.visibility(p, segs, (20, 14)) for p in points}
+    old = V.CACHE_SIZE
+    V.CACHE_SIZE = 8
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda p: (p, V.visibility(p, segs, (20, 14), key="t59-hammer")), points * 4))
+    finally:
+        V.CACHE_SIZE = old
+    assert all(same_shape(g, plain[p]) for p, g in got)
+
+
+def test_wire_of_is_to_wire_remembered():
+    g = box(0, 0, 3, 2).union(box(2, 1, 5, 4))
+    assert PV.wire_of(g) == PV.to_wire(g)
+    assert PV.wire_of(g) is PV.wire_of(shape(PV.to_json(g)))          # the same shape, found again
+    assert PV.wire_of(None) is None and PV.wire_of(Polygon()) is None
+
+
+def test_serving_freezes_startup_objects_and_collects_less_often(monkeypatch, tmp_path):
+    """T5.9: full collections walked everything loaded at startup and paused moves for 40-80 ms. `serve`
+    tunes the collector; making an app doesn't, since frozen objects are never freed (review T2)."""
+    import gc
+    from dmsuite import __main__ as M
+    from dmsuite.server import main as SM
+    calls = []
+    monkeypatch.setenv("DMSUITE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DMSUITE_CAMPAIGN_ROOTS", json.dumps([str(tmp_path)]))
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: calls.append(("run", gc.get_threshold()[0])))
+    before = (gc.get_freeze_count(), gc.get_threshold())
+    try:
+        assert M.main(["serve", "--port", "1"]) == 0
+        assert calls == [("run", 20_000)] and gc.get_freeze_count() >= before[0]
+    finally:
+        gc.unfreeze()
+        gc.set_threshold(*before[1])
+
+
+def test_making_an_app_leaves_the_collector_alone(app):
+    import gc
+    assert gc.get_threshold()[0] < 20_000
+
+
+def test_t1_shared_shapes_are_prepared_before_other_threads_see_them():
+    """Two threads preparing one cached shape at once crashed the process (review T1). Every shape the view
+    and fog caches hand out is prepared already, so a `View` made from it on any thread only reads."""
+    import shapely
+    from dmsuite.table import fog as F
+    rng = random.Random(11)
+    segs = [{"id": i + 1, "a": a, "b": b, "kind": "wall"} for i, (a, b) in enumerate(random_walls(rng, 20))]
+    sc = scene({"segments": segs, "rev": "t59-t1", "lights": []}, light="bright", id=990)
+    toks = random_party(rng)
+    for u, (view, own, key) in PV.cached_views(sc, toks, [100 + u for u in range(6)]).items():
+        assert view.geom is None or view.geom.is_empty or shapely.is_prepared(view.geom)
+    g, _ = F._parsed({"revealed": PV.to_json(box(0, 0, 2, 2)), "rev": "t59-fog"})
+    assert shapely.is_prepared(g)

@@ -623,3 +623,61 @@ loads, the CLI's port race and unhandled browser errors, and a print tab without
 flow `test_phase5_print_a_handout` prints a handout and the GM version from the codex. T5.10's wording
 and P5-D7 were amended: reveals are campaign-wide, so the handout is the players' view, not one
 player's.
+
+## Phase 5: performance pass (T5.9), 2026-12-18
+
+`python -m dmsuite perf --rounds 9` on this WSL machine (12 cores), in ms. "Settled" is the action plus
+every refetch it caused, one after another, which is the number P5-D5 holds to 250. "Parallel" is the
+action plus the slowest refetch, closer to real browsers, which refetch at the same time.
+
+| player move | action (median) | refetch (median) | settled median | settled p95 | parallel p95 |
+|---|---|---|---|---|---|
+| before (feat/lean-facets after #69) | 212 | 40 | 338 | 439 | 340 |
+| after review fixes, seeds 1–5 | 153–183 | 30–31 | 243–271 | 306–333 | 227–262 |
+
+The spread is five runs with seeds 1 to 5 on a quiet machine; one run to the next moves the median by
+about 20 ms. Before the review fixes, two runs measured 224–227 median, which I took at the time for the
+result, so the range is what to go by. A DM moving a goblin went from 251/323 to about 196–211/255
+(median/p95), and a door from 347/497 to about 264–295/330–400. The median is at the target, not
+reliably under it, and the p95 is over, after three rounds. So it goes to the owner with the options
+below.
+
+What changed, in order of what it bought:
+- **Players' views side by side.** After a torch moves, every player's view changes, and six of them one
+  after another were most of a move. `view.cached_views` works out the lit area once, then the views on
+  a small thread pool, since shapely lets go of the GIL. The line-of-sight sweeps run first, one after
+  another, because they're mostly Python and on threads they made a door slower (280 → 600 ms) before
+  that split. The sweep cache now takes a lock.
+- **One set of views per side of a move.** The move handler built views four times (the visibility
+  check, the snapshot before, the snapshot after, the reply), and the after-snapshot used a fresh rules
+  lookup that derived every PC's sheet again. Now there's one before the change and one after.
+- **The garbage collector.** Full collections walked everything loaded at startup and paused a move for
+  40–80 ms, about once a move. `python -m dmsuite serve` (and the perf check) now freeze what's loaded
+  at startup and collect gen 0 every 20,000 allocations instead of 700. GC time over a run went from
+  1066 to 215 ms. Making an app doesn't do this, because frozen objects are never freed and the tests
+  make hundreds of apps (review T2).
+- **Smaller wins.** The GM's table answers as plain JSON (FastAPI's encoder walked every wall point on
+  each refetch) and works out the players' views for `fogged` together. `watchers` is looked up once a
+  request, not once a token. A view's door list and its wire shape are remembered by the view's key, and
+  the wire shape is made on the view's thread.
+
+Tests: `test_perf.py` gains a differential test of views on threads against views one at a time (random
+walls, lights, senses and blindness, dark and bright), the sweep cache under eight threads with a tiny
+cache, `wire_of` against `to_wire`, and the collector settings.
+
+**For the owner (P5-D5).** The p95 left over is moves that notify four players instead of three, plus
+the occasional slow action. Options:
+1. Accept it: the median is under 250, and the parallel p95, which is what a table feels, is about 210.
+2. Let the GM's browser apply `token.changed` in place instead of refetching the whole table, which
+   takes one refetch (the largest) out of every move.
+3. Keep going on the server: work out a player's sight only inside the lit area and their darkvision,
+   or move the sweep to a process pool. Both are bigger changes with more to test.
+
+**Review (T1–T7).** `docs/REVIEW_dmsuite_p5_perf.md`. No leak and no cache key shared where it shouldn't
+be. The memory growth from freezing in every app (T2) is fixed by freezing only when serving. T1, a crash
+from two threads preparing one cached shape, turned out not to be reachable: the view and fog caches only
+ever held shapes already prepared on the thread that made them. A test now pins that, and the view
+threads prepare explicitly before publishing. The rest are fixed: a wire-shape failure no longer fails a
+write, the wire cache is smaller, the snapshot uses the request's watcher list, and the fog cache takes a
+lock. T7 (a `Looks` reused if a write were retried) can't happen today, since writes aren't retried, and
+is noted.
