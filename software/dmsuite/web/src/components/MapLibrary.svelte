@@ -52,6 +52,23 @@
   const others = $derived(library.filter((m) => !fromRecipe.has(m.path)));
   const imported = (path: string) => library.find((m) => m.path === path)?.imported ?? false;
 
+  // file names, with the path on hover (T6.15): a 240 px rail can't hold "maps/mapgen/ruined_cottages.dd2vtt"
+  const base = (path: string) => path.split("/").pop() ?? path;
+  // how long a render has been going, counted from when this page first saw it running
+  const since = new Map<number, number>();
+  let now = $state(Date.now());
+  const anyActive = $derived(jobs.some((j) => j.state === "queued" || j.state === "running"));
+  $effect(() => {
+    if (!anyActive) return;
+    const h = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(h);
+  });
+  function elapsed(j: Job): string {
+    if (!since.has(j.id)) since.set(j.id, Date.now());
+    const s = Math.max(0, Math.round((now - since.get(j.id)!) / 1000));
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  }
+
   async function render(path: string, draft: boolean) {
     error = ""; busy = true;
     try { await api("POST", `/api/campaigns/${campaign}/map-recipes/render`, { path, draft }); await load(); }
@@ -71,8 +88,9 @@
         <img src={thumbs[r.outputs.dd2vtt]} alt="" class="thumb" />
       {:else}<div class="thumb none">no map yet</div>{/if}
       <div class="stack grow">
-        <span class="small-text name">{r.path}</span>
-        {#if active}<span class="tag" data-testid="render-state">{j!.state}{j!.draft ? " (draft)" : ""}…</span>
+        <span class="small-text name" title={r.path}>{base(r.path)}</span>
+        {#if active}<span class="chip busy" role="status" data-testid="render-state"><span class="spin" aria-hidden="true"></span>
+          {j!.state === "queued" ? "Waiting" : j!.draft ? "Drawing a draft" : "Rendering"}{j!.state === "running" ? ` · ${elapsed(j!)}` : ""}</span>
         {:else if j?.state === "failed"}<span class="error small-text" data-testid="render-error">{j.error}</span>
         {:else if r.stale}<span class="muted small-text">the recipe changed since this render</span>{/if}
         <div class="row">
@@ -82,7 +100,7 @@
         </div>
         {#if r.outputs}
           <div class="row" data-testid="library-row">
-            <span class="muted small-text name grow">{r.outputs.dd2vtt}</span>
+            <span class="muted small-text name grow" title={r.outputs.dd2vtt}>{base(r.outputs.dd2vtt)}</span>
             <button class="small" class:quiet={imported(r.outputs.dd2vtt)} onclick={() => onimport(r.outputs!.dd2vtt)}
                     data-testid="library-import">{imported(r.outputs.dd2vtt) ? "Import again" : "Import"}</button>
           </div>
@@ -95,7 +113,7 @@
     <div class="item" data-testid="library-row">
       {#if thumbs[m.path]}<img src={thumbs[m.path]} alt="" class="thumb" />
       {:else}<div class="thumb none"></div>{/if}
-      <span class="name small-text grow">{m.path}</span>
+      <span class="name small-text grow" title={m.path}>{base(m.path)}</span>
       <button class="small" class:quiet={m.imported} onclick={() => onimport(m.path)} data-testid="library-import">
         {m.imported ? "Import again" : "Import"}</button>
     </div>
@@ -109,5 +127,9 @@
   .thumb.none { display: grid; place-items: center; font-size: 0.65rem; color: var(--muted); }
   .grow { flex: 1; min-width: 0; }
   .name { overflow-wrap: anywhere; }
+  .busy { display: inline-flex; align-items: center; gap: var(--s1); align-self: flex-start; color: var(--brass); border-color: var(--brass); }
+  .spin { width: 0.7rem; height: 0.7rem; border-radius: 50%; border: 2px solid var(--brass); border-right-color: transparent;
+          animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   h5 { margin: 0.4rem 0 0; }
 </style>

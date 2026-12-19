@@ -7,6 +7,7 @@
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
   // choose what everyone, or one player, is shown. Positions from the server are in squares.
   import { api, ApiError, token } from "../lib/api";
+  import { ask } from "../lib/confirm.svelte";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
   import type { Roller } from "../lib/fmt";
@@ -20,10 +21,11 @@
                  walls?: { segments: Seg[]; lights: Light[]; rev: string } };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
   let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]), mapChanges = 0,
-        myTurn = $bindable(null), rail }:
+        myTurn = $bindable(null), rail, guide }:
     { campaign: number; isGm: boolean; members: Member[]; changes: number; me: number;
       send: (m: Record<string, unknown>) => Promise<void>; point: Point | null; roll: Roller;
-      ownPcs?: number[]; mapChanges?: number; myTurn?: { entry: string | number; name: string } | null; rail?: Snippet } = $props();
+      ownPcs?: number[]; mapChanges?: number; myTurn?: { entry: string | number; name: string } | null; rail?: Snippet;
+      guide?: { invite: () => void; characters: () => void } } = $props();
 
   let scene = $state<Scene | null>(null);
   let tokens = $state<any[]>([]);
@@ -95,7 +97,8 @@
     catch (e) { error = (e as Error).message; }
   }
   async function forgetExplored() {
-    if (!confirm("Forget what every player has explored on this scene?")) return;
+    if (!await ask({ title: "Forget what's been explored?", body: "Every player's explored areas on this scene go dark again.",
+                     ok: "Forget explored", danger: true })) return;
     try { await api("DELETE", `/api/campaigns/${campaign}/scenes/${scene!.id}/explored`); } catch (e) { error = (e as Error).message; }
   }
   // GeoJSON polygons in squares, as one SVG path in map pixels; even-odd filling keeps holes open
@@ -118,6 +121,16 @@
     return !!t && t.kind === "pc" && (t.controllers ?? []).includes(me);
   };
   const sel = $derived(tokens.find((t) => t.id === selected) ?? null);
+  // a player's map that is all fog, or all out of sight, says so rather than showing a black box
+  const unrevealed = $derived(!asPlayer || !scene ? ""
+    : fog?.enabled && !fogPath(fog.revealed, 1) ? "The DM hasn't revealed any of this map yet."
+    : vision && !fogPath(vision.visible, 1) && !fogPath(vision.explored, 1) ? "Your character can't see anything here yet." : "");
+  // the server's health word for players, worked out the same way from HP for the GM (table/tokens.py)
+  const healthOf = (t: any): string | null => {
+    if (t.health) return t.health;
+    if (t.hp === undefined || t.hp === null || !t.hp_max) return null;
+    return t.hp <= 0 ? "down" : t.hp * 2 <= t.hp_max ? "bloodied" : t.hp < t.hp_max ? "hurt" : "unhurt";
+  };
   // the page's turn banner (T6.11): whose turn it is, when the token is one of this user's PCs
   $effect(() => {
     const cur = initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current) : null;
@@ -135,7 +148,9 @@
   let error = $state("");
   let gridPx = $state(70);
   let forUser = $state("");
-  let railFolded = $state(false);      // the DM's rail folds away to give the map the room (T6.10)
+  // the DM's rail folds away to give the map the room (T6.10); below 1100 px it's a drawer, shut at first (T6.14)
+  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 1100px)").matches;
+  let railFolded = $state(narrow());
 
   // the view box, in map pixels
   let vx = $state(0), vy = $state(0), vw = $state(1), vh = $state(1);
@@ -252,7 +267,9 @@
   }
 
   async function remove(id: number) {
-    if (!confirm("Delete this scene? Its tokens and drawings go with it.")) return;
+    const name = scenes.find((s) => s.id === id)?.name ?? "this scene";
+    if (!await ask({ title: `Delete ${name}?`, body: "Its tokens, drawings, fog and walls go with it. The map file stays in the library.",
+                     ok: "Delete scene", danger: true })) return;
     await api("DELETE", `/api/campaigns/${campaign}/scenes/${id}`);
     if (preview === id) preview = null;
     await load();
@@ -430,7 +447,8 @@
     if (last) await api("DELETE", `/api/campaigns/${campaign}/scenes/${scene!.id}/drawings/${last.id}`);
   }
   async function clearAll() {
-    if (confirm("Clear every drawing on this scene?")) await api("DELETE", `/api/campaigns/${campaign}/scenes/${scene!.id}/drawings`);
+    if (await ask({ title: "Clear every drawing?", body: "Everyone's drawings on this scene are removed, the GM layer's too.",
+                    ok: "Clear all", danger: true })) await api("DELETE", `/api/campaigns/${campaign}/scenes/${scene!.id}/drawings`);
   }
 
   // --- adding tokens (GMs) ----------------------------------------------------------------------------
@@ -479,8 +497,11 @@
     <aside class="leftrail" aria-label="The DM's tools">
       <button class="quiet small fold" onclick={() => (railFolded = !railFolded)} aria-expanded={!railFolded}
               aria-controls={`dm-rail-${campaign}`} title={railFolded ? "Show the DM's tools" : "Fold the DM's tools away"}
-              data-testid="rail-fold">{railFolded ? "»" : "« Fold"}</button>
+              data-testid="rail-fold"><span class="wide">{railFolded ? "»" : "« Fold"}</span><span class="narrow">DM tools</span></button>
+    {#if !railFolded}<div class="scrim" aria-hidden="true" onclick={() => (railFolded = true)}></div>{/if}
     <div class="panel gm stack" id={`dm-rail-${campaign}`} class:hidden={railFolded} data-testid="scene-panel">
+        <div class="row drawer-head"><b class="serif">DM tools</b><span class="grow"></span>
+          <button class="quiet small" onclick={() => (railFolded = true)} data-testid="rail-close">Close</button></div>
         <p class="muted small-text">Everyone sees: <b data-testid="active-scene">{sceneName(active)}</b>
           {#if preview !== null}· you're previewing <b>{sceneName(preview)}</b>{/if}</p>
         {#each Object.entries(overrides) as [uid, sid]}
@@ -611,9 +632,16 @@
           </div>
         {/if}
       {/if}
+      <div class="mapwrap" style:--ar={`${scene.width} / ${scene.height}`}>
       <svg bind:this={svg} viewBox={`${vx} ${vy} ${vw} ${vh}`} data-testid="map" role="application"
            onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={(e) => { dragEnd = null; tplDraft = null; up(e); }}>
         <defs>
+          <!-- a bloodied HP bar is hatched, not only red (T6.13) -->
+          <pattern id={`hatch-${campaign}`} width={scene.grid * 0.12} height={scene.grid * 0.12} patternUnits="userSpaceOnUse"
+                   patternTransform="rotate(45)">
+            <rect width={scene.grid * 0.12} height={scene.grid * 0.12} fill="#d33" />
+            <rect width={scene.grid * 0.05} height={scene.grid * 0.12} fill="#6a0d0d" />
+          </pattern>
           <pattern id="grid-{campaign}" width={scene.grid} height={scene.grid} patternUnits="userSpaceOnUse">
             <path d={`M ${scene.grid} 0 L 0 0 0 ${scene.grid}`} fill="none" stroke="rgba(0,0,0,0.25)" stroke-width="1" />
           </pattern>
@@ -659,8 +687,9 @@
           {@const g = scene.grid}
           {@const pos = dragTok && dragTok.id === t.id ? { x: dragTok.cx - t.size / 2, y: dragTok.cy - t.size / 2 } : t}
           {@const r = (t.size * g) / 2}
+          {@const hw = healthOf(t)}
           <g transform={`translate(${pos.x * g + r} ${pos.y * g + r})`} class="tok" class:hidden-tok={t.hidden}
-             class:gm-tok={t.layer === "gm"} data-testid="token" data-name={t.name} data-id={t.id}>
+             class:gm-tok={t.layer === "gm"} data-testid="token" data-name={t.name} data-id={t.id} data-health={hw ?? undefined}>
             {#if t.art && art[t.art]}
               <clipPath id={`clip-${t.id}`}><circle r={r * 0.92} /></clipPath>
               <image href={art[t.art]} x={-r} y={-r} width={2 * r} height={2 * r} clip-path={`url(#clip-${t.id})`} />
@@ -673,16 +702,43 @@
             <circle r={r * 0.92} fill="none" stroke={t.id === selected ? "#ffd84a" : "#111"} stroke-width={t.id === selected ? g * 0.08 : g * 0.04} />
             {#if caughtBy.has(t.id)}<circle r={r * 1.05} fill="none" stroke="#e0583a" stroke-width={g * 0.06}
                                             stroke-dasharray={`${g / 8}`} data-testid="caught" />{/if}
+            <!-- health has a shape as well as a colour (T6.13): a hatched bar and a drop when bloodied, a
+                 broken ring when hurt, a cross when down -->
             {#if t.hp !== undefined && t.hp !== null && t.hp_max}
               <rect x={-r * 0.8} y={r * 0.78} width={r * 1.6} height={g * 0.12} fill="#300" />
               <rect x={-r * 0.8} y={r * 0.78} width={r * 1.6 * Math.max(0, Math.min(1, t.hp / t.hp_max))} height={g * 0.12}
-                    fill={t.hp * 2 <= t.hp_max ? "#d33" : "#3b3"} data-testid="hp-bar" />
+                    fill={t.hp * 2 <= t.hp_max ? `url(#hatch-${campaign})` : "#3b3"} data-testid="hp-bar" />
             {:else if t.health}
               <circle r={r * 0.98} fill="none" stroke-width={g * 0.05}
-                      stroke={t.health === "unhurt" ? "#3b3" : t.health === "hurt" ? "#cc3" : t.health === "bloodied" ? "#d33" : "#555"} />
+                      stroke={t.health === "unhurt" ? "#3b3" : t.health === "hurt" ? "#cc3" : t.health === "bloodied" ? "#d33" : "#555"}
+                      stroke-dasharray={t.health === "hurt" ? `${g / 4} ${g / 12}` : t.health === "bloodied" ? `${g / 10} ${g / 14}`
+                                        : t.health === "unhurt" ? undefined : `${g / 30} ${g / 12}`} />
             {/if}
-            {#if (t.conditions ?? []).length}<circle cx={r * 0.7} cy={-r * 0.7} r={g * 0.13} fill="#7a3fb0" />{/if}
-            <title>{t.name}{t.health ? ` (${t.health})` : ""}</title>
+            {#if hw === "bloodied"}
+              <path d={`M0 ${-g * 0.16} C ${g * 0.1} ${-g * 0.02} ${g * 0.1} ${g * 0.1} 0 ${g * 0.1} C ${-g * 0.1} ${g * 0.1} ${-g * 0.1} ${-g * 0.02} 0 ${-g * 0.16} Z`}
+                    transform={`translate(${-r * 0.72} ${-r * 0.66})`} fill="#d33" stroke="#fff" stroke-width={g * 0.025}
+                    data-testid="health-mark"><title>bloodied</title></path>
+            {:else if hw === "down"}
+              <g stroke="#f4f4f4" stroke-width={g * 0.07} stroke-linecap="round" data-testid="health-mark">
+                <line x1={-r * 0.5} y1={-r * 0.5} x2={r * 0.5} y2={r * 0.5} /><line x1={r * 0.5} y1={-r * 0.5} x2={-r * 0.5} y2={r * 0.5} />
+                <title>down</title></g>
+            {/if}
+            {#if t.hidden}
+              <!-- hidden from players: a dashed edge and a struck-through eye, not only the fade -->
+              <circle r={r * 1.0} fill="none" stroke="#f4f4f4" stroke-width={g * 0.03} stroke-dasharray={`${g / 12} ${g / 12}`} />
+              <g transform={`translate(${-r * 0.7} ${r * 0.62})`} data-testid="hidden-mark">
+                <circle r={g * 0.15} fill="#111" stroke="#f4f4f4" stroke-width={g * 0.02} />
+                <path d={`M${-g * 0.09} 0 Q 0 ${-g * 0.08} ${g * 0.09} 0 Q 0 ${g * 0.08} ${-g * 0.09} 0 Z`} fill="none" stroke="#f4f4f4" stroke-width={g * 0.02} />
+                <line x1={-g * 0.09} y1={g * 0.08} x2={g * 0.09} y2={-g * 0.08} stroke="#f4f4f4" stroke-width={g * 0.025} />
+                <title>hidden from players</title></g>
+            {/if}
+            {#if (t.conditions ?? []).length}
+              <g transform={`translate(${r * 0.7} ${-r * 0.7})`} data-testid="cond-mark">
+                <circle r={g * 0.15} fill="#7a3fb0" stroke="#fff" stroke-width={g * 0.02} />
+                <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.2} fill="#fff">{t.conditions.length}</text>
+                <title>{t.conditions.join(", ")}</title></g>
+            {/if}
+            <title>{t.name}{hw ? ` (${hw})` : ""}{t.hidden ? ", hidden" : ""}</title>
           </g>
         {/each}
         {#if isGm && !viewAs && (showWalls || tool === "walls")}
@@ -740,6 +796,11 @@
                   stroke="#ffd84a" stroke-width={scene.grid * 0.08} data-testid="ping" />
         {/each}
       </svg>
+      {#if unrevealed}
+        <!-- a player looking at a map that's all fog gets told why it's dark (T6.15) -->
+        <p class="fognote" data-testid="fog-note">{unrevealed}</p>
+      {/if}
+      </div>
       <div class="under">
         {#if isGm && !viewAs || saves.length}
           <SavePanel {campaign} isGm={isGm && !viewAs} {saves} {templates} scene={scene?.id ?? null} changed={load}
@@ -763,7 +824,26 @@
         {:else}<p class="muted small-text pick-hint">Select a token to see it here.</p>{/if}
       </div>
     {:else}
-      <p class="muted empty" data-testid="no-scene">{isGm ? "No scene is shown. Import a map and show it to the table." : "The DM hasn't put a map on the table."}</p>
+      {#if isGm}
+        <!-- first-run guidance for a DM (T6.15): the three things a table needs -->
+        <div class="panel firstrun stack" data-testid="no-scene">
+          <h3 class="serif">{scenes.length ? "No scene is shown to the table" : "Set the table"}</h3>
+          <ol class="steps">
+            <li class:done={scenes.length > 0} data-testid="firstrun-map">
+              <b>{scenes.length ? "Show a scene." : "Import a map."}</b>
+              <span class="muted">{scenes.length ? "Pick one under Scenes and press Show to all." : "Choose one from the map library in the DM's tools, then show it to all."}</span>
+              {#if railFolded}<button class="small" onclick={() => (railFolded = false)}>Open the DM's tools</button>{/if}</li>
+            <li class:done={players.length > 0} data-testid="firstrun-invite">
+              <b>Invite your players.</b><span class="muted">{players.length ? `${players.length} at the table so far.` : "Make an invite link in the Screen and send it to each player."}</span>
+              {#if guide}<button class="small" onclick={guide.invite} data-testid="firstrun-invite-open">Make an invite</button>{/if}</li>
+            <li class:done={chars.length > 0} data-testid="firstrun-chars">
+              <b>Make characters.</b><span class="muted">{chars.length ? `${chars.length} made.` : "Players build their own on the Characters tab; you can make NPC sheets there too."}</span>
+              {#if guide}<button class="small" onclick={guide.characters}>Go to Characters</button>{/if}</li>
+          </ol>
+        </div>
+      {:else}
+        <p class="muted empty" data-testid="no-scene">The DM hasn't put a map on the table yet. When they do, it shows up here.</p>
+      {/if}
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
   </section>
@@ -784,9 +864,14 @@
   .gm { flex: none; }
   .gm h4 { color: var(--brass); font-family: var(--serif); font-weight: 600; border-bottom: 1px solid var(--hairline); padding-bottom: 2px; }
   .board { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: var(--s2); }
-  svg { flex: 1 1 0; width: 100%; min-height: 240px; background: var(--void); border-radius: var(--r-panel); touch-action: none;
+  .mapwrap { position: relative; flex: 1 1 0; min-height: 240px; display: flex; flex-direction: column; }
+  svg { flex: 1 1 0; width: 100%; min-height: 0; background: var(--void); border-radius: var(--r-panel); touch-action: none;
         cursor: grab; display: block; border: 1px solid var(--hairline);
-        box-shadow: 0 0 0 1px #000, inset 0 0 40px rgba(0, 0, 0, 0.6); }
+        box-shadow: 0 0 0 1px var(--void), inset 0 0 40px rgba(0, 0, 0, 0.6); }
+  .fognote { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 80%;
+             text-align: center; padding: var(--s3) var(--s4); border-radius: var(--r-panel); pointer-events: none;
+             background: var(--surface); border: 1px solid var(--control); color: var(--text); font-family: var(--serif);
+             font-size: var(--fs-md); box-shadow: var(--shadow-float); }
   .rightrail { display: flex; flex-direction: column; gap: var(--s2); min-height: 0; overflow-y: auto; }
   .rightrail > :global(*) { flex: none; }
   .rightrail > :global(.talkbox) { flex: 1 1 auto; min-height: 16rem; }
@@ -802,11 +887,29 @@
   .pick { flex: none; width: 100%; text-align: left; overflow-wrap: anywhere; }
   .scene .name { flex: 1 1 100%; overflow-wrap: anywhere; white-space: normal; }
   .empty { padding: 3rem 1rem; text-align: center; border: 1px dashed var(--control); border-radius: var(--r-panel); }
+  .firstrun { max-width: 36rem; margin: var(--s5) auto; padding: var(--s5); }
+  .firstrun h3 { margin: 0; color: var(--brass); font-size: var(--fs-lg); }
+  .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: var(--s4); }
+  .steps li { counter-increment: step; display: grid; grid-template-columns: 2rem 1fr; column-gap: var(--s3); row-gap: var(--s1);
+              align-items: start; }
+  .steps li::before { content: counter(step); grid-row: span 3; display: grid; place-items: center; width: 2rem; height: 2rem;
+                      border-radius: 50%; border: 1px solid var(--brass); color: var(--brass); font-family: var(--serif); font-weight: 700; }
+  .steps li.done::before { content: "✓"; background: var(--brass); color: var(--on-brass); }
+  .steps li.done b { color: var(--muted); }
+  .steps li > :global(*) { grid-column: 2; justify-self: start; }
+  .drawer-head { display: none; }
+  .narrow, .scrim { display: none; }
   input[type="number"] { width: 4.5rem; }
   .feet { font-weight: 600; color: var(--brass); font-variant-numeric: tabular-nums; }
-  /* a fixed share of the board, so selecting a token never resizes (and so rescales) the map mid-drag */
-  .under { display: flex; gap: var(--s3); align-items: flex-start; flex-wrap: wrap; flex: none; height: 24%; min-height: 140px;
-           overflow-y: auto; }
+  /* a fixed share of the board, so selecting a token never resizes (and so rescales) the map mid-drag. When
+     what's in it runs past the bottom, a brass shadow at the edge says there's more (review L9) */
+  .under { display: flex; gap: var(--s3); align-items: flex-start; flex-wrap: wrap; flex: none; height: 26%; min-height: 150px;
+           overflow-y: auto; scrollbar-color: var(--control) transparent; scrollbar-width: thin;
+           background:
+             linear-gradient(var(--ink) 40%, transparent) top / 100% 28px no-repeat local,
+             linear-gradient(transparent, var(--ink) 60%) bottom / 100% 28px no-repeat local,
+             radial-gradient(farthest-side at 50% 0, rgba(212, 168, 79, 0.45), transparent) top / 100% 12px no-repeat scroll,
+             radial-gradient(farthest-side at 50% 100%, rgba(212, 168, 79, 0.45), transparent) bottom / 100% 12px no-repeat scroll; }
   .pick-hint { margin: var(--s2) 0; }
   .under > :global(*) { flex: 1; min-width: 200px; }
   .under > :global(.tp) { flex: 3; order: -1; min-width: 300px; }
@@ -818,14 +921,35 @@
   .ping { animation: ping 2s ease-out forwards; transform-box: fill-box; transform-origin: center; }
   @keyframes ping { from { opacity: 1; transform: scale(0.3); } to { opacity: 0; transform: scale(1.6); } }
   h4 { margin: 0.4rem 0 0.1rem; }
+  /* tablets (T6.14, review L10): the DM's tools become a drawer over the page, so the map keeps the height */
   @media (max-width: 1100px) {
     .tablegrid, .tablegrid.gm-grid, .tablegrid.gm-grid.folded { grid-template-columns: minmax(0, 1fr) 300px; }
-    .leftrail { grid-column: 1 / -1; max-height: none; }
+    .tablegrid.gm-grid { grid-template-rows: auto minmax(0, 1fr); }
+    .leftrail { grid-column: 1 / -1; flex-direction: row; overflow: visible; }
+    .wide { display: none; }
+    .narrow { display: inline; }
+    .fold { align-self: auto; }
+    .gm { position: fixed; top: 0; bottom: 0; left: 0; z-index: 35; width: min(22rem, 88vw); overflow-y: auto;
+          border-radius: 0 var(--r-panel) var(--r-panel) 0; box-shadow: var(--shadow-float); }
+    .drawer-head { display: flex; position: sticky; top: calc(-1 * var(--s4)); z-index: 1; background: var(--surface);
+                   margin: calc(-1 * var(--s4)) calc(-1 * var(--s4)) 0; padding: var(--s2) var(--s4); border-bottom: 1px solid var(--hairline); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 34; background: rgba(0, 0, 0, 0.5); }
+    .under { height: 30%; }
   }
   @media (max-width: 760px) {
     .tablegrid, .tablegrid.gm-grid, .tablegrid.gm-grid.folded { display: flex; flex-direction: column; height: auto; }
-    svg { flex: none; height: 62vh; }
-    .under { height: auto; min-height: 0; }
+    /* the map takes its own shape, the full width, with no bands above and below (T6.14) */
+    .mapwrap { flex: none; min-height: 0; }
+    svg { flex: none; height: auto; aspect-ratio: var(--ar); max-height: 78vh; min-height: 200px; }
+    .under { height: auto; min-height: 0; background: none; }
     .rightrail { overflow: visible; }
+    .leftrail { order: 2; }
+    .rightrail { order: 3; }
+  }
+  @media (max-width: 600px) {
+    .tools { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+    .tools > :global(*) { flex: none; }
+    .scene-title { display: none; }
+    .firstrun { margin: var(--s2) 0; padding: var(--s4); }
   }
 </style>

@@ -34,7 +34,8 @@ DARK = ("ink", "surface", "raised")
 TEXT = ([("text", bg) for bg in DARK] + [("muted", bg) for bg in DARK]
         + [("brass", bg) for bg in DARK] + [("blood", bg) for bg in DARK] + [("verdigris", bg) for bg in DARK]
         + [("arcane", bg) for bg in DARK]
-        + [("on-brass", "brass"), ("parch-ink", "parchment"), ("rubric", "parchment"), ("parch-muted", "parchment")])
+        + [("on-brass", "brass"), ("parch-ink", "parchment"), ("rubric", "parchment"), ("parch-muted", "parchment")]
+        + [("on-brass", "blood")])                                           # a confirm's filled danger button
 # a control's edge and the focus ring against what's around them: 3:1
 EDGE = [("control", bg) for bg in DARK] + [("focus", bg) for bg in DARK] + [("brass", bg) for bg in DARK]
 

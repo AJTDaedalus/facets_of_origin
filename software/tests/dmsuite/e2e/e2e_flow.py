@@ -543,8 +543,8 @@ def test_phase2_exit_two_rounds_of_combat(server):
         token(p2, "Goblin 2").click()
         expect(p2.get_by_test_id("tp-health")).to_have_text("Looks down")
         expect(p2.get_by_test_id("tp-hp")).to_have_count(0)
-        dm.once("dialog", lambda d: d.accept())
         dm.get_by_test_id("init-end").click()
+        dm.get_by_test_id("confirm-ok").click()                       # the in-app confirm (T6.12)
         for pg in (p1, p2):
             expect(pg.get_by_test_id("init-entry")).to_have_count(0)
         if os.environ.get("DMSUITE_SHOTS"):
@@ -1138,6 +1138,7 @@ def test_phase4_rests_loot_and_levels(server):
 
         # a milestone level: the player sees it on the sheet and takes it
         dm.get_by_test_id("milestone-grant").click()
+        dm.get_by_test_id("confirm-ok").click()
         expect(p1.get_by_test_id("log-level")).to_contain_text("Aria")
         p1.get_by_test_id("tab-characters").click()
         p1.get_by_test_id("char-row").filter(has_text="Aria").click()
@@ -1151,6 +1152,7 @@ def test_phase4_rests_loot_and_levels(server):
         # a long rest: eight hours pass for everyone
         start = dm.get_by_test_id("clock").inner_text()
         dm.get_by_test_id("rest-long").click()
+        dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("party-notice")).to_contain_text("Long rest taken")
         for pg in (dm, p1, p2):
             expect(pg.get_by_test_id("clock")).not_to_have_text(start)
@@ -1199,6 +1201,9 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("tp-damage").click()
         expect(dm.get_by_test_id("tp-hp")).to_contain_text("HP 7 ")
         dm.get_by_test_id("init-end").click()
+        # Playwright dismissed the old browser confirm() here, so combat went on; the in-app confirm is
+        # cancelled to keep that, and the tracker stays running (T6.12)
+        dm.get_by_test_id("confirm-cancel").click()
         expect(dm.get_by_test_id("init-start")).to_have_count(0)
 
         # a secret name roll, then a roll shown to the table; Bram whispers to the DM
@@ -1226,6 +1231,7 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("loot-award").click()
         expect(dm.get_by_test_id("party-notice")).to_have_text("Loot awarded.")
         dm.get_by_test_id("milestone-grant").click()
+        dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("party-notice")).to_contain_text("Level granted")
         dm.get_by_test_id("rest-short").click()
         expect(p1.get_by_test_id("rest-hp")).to_have_text("7/12 HP")
@@ -2056,4 +2062,283 @@ def test_phase6_look_review(server):
         expect(line).to_be_visible()
         expect(line.locator(".tag", has_text="secret")).to_have_count(0)
         assert "private" not in (line.get_attribute("class") or "")
+        browser.close()
+
+
+def same_login(browser, pg, url, **ctx):
+    """A second browser for the user logged in on `pg` (a phone or a tablet), opened at `url`."""
+    page = browser.new_context(**ctx).new_page()
+    page.goto(url)
+    page.evaluate("t => localStorage.setItem('dmsuite.token', t)", pg.evaluate("() => localStorage.getItem('dmsuite.token')"))
+    page.goto(url)
+    page.reload()
+    expect(page.get_by_test_id("status")).to_have_text("open")
+    return page
+
+
+def before_content(pg, loc):
+    return loc.evaluate("e => getComputedStyle(e, '::before').content")
+
+
+def test_phase6_polish(server):
+    """T6.12-T6.15 and review L3, L9-L11: in-app confirms and the handout as a dialog; health, hidden tokens
+    and hit or miss shown by more than colour; the phone's bottom bar, map shape and the DM's drawer, and a
+    tablet's map height; the header, campaign cards, first-run guidance, the fog note, codex names in place of
+    slugs, "No matches", the map library's file names and the level-up button."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        for pg in (dm, p1):
+            pg.set_viewport_size({"width": 1440, "height": 900})
+
+        # T6.15: the brand, a breadcrumb naming the campaign, and an account menu holding Log out
+        expect(dm.get_by_test_id("brand")).to_be_visible()
+        expect(dm.get_by_test_id("crumb-campaign")).to_have_text("Lantern Road (demo)")
+        expect(dm.get_by_test_id("logout")).to_have_count(0)
+        dm.get_by_test_id("account").click()
+        expect(dm.get_by_test_id("account-menu")).to_be_visible()
+        expect(dm.get_by_test_id("logout")).to_be_visible()
+        dm.keyboard.press("Escape")
+        expect(dm.get_by_test_id("account-menu")).to_have_count(0)
+
+        # the first-run card: no map yet, two players joined, no characters
+        guide = dm.get_by_test_id("no-scene")
+        expect(guide).to_contain_text("Import a map")
+        expect(guide.get_by_test_id("firstrun-invite")).to_have_class(re.compile(r"\bdone\b"))
+        expect(guide.get_by_test_id("firstrun-map")).not_to_have_class(re.compile(r"\bdone\b"))
+        guide.get_by_test_id("firstrun-invite-open").click()
+        expect(dm.get_by_test_id("screen-drawer")).to_be_visible()
+        expect(dm.get_by_test_id("invite-make")).to_be_focused()
+        close_screen(dm)
+        expect(p1.get_by_test_id("no-scene")).to_contain_text("hasn't put a map on the table")
+
+        # L11: arrow keys move along the tabs, and only the selected tab is in the Tab order
+        dm.get_by_test_id("tab-table").focus()
+        dm.keyboard.press("ArrowRight")
+        expect(dm.get_by_test_id("tab-sessions")).to_have_attribute("aria-selected", "true")
+        expect(dm.get_by_test_id("tab-sessions")).to_be_focused()
+        expect(dm.get_by_test_id("tab-table")).to_have_attribute("tabindex", "-1")
+        expect(dm.get_by_role("tabpanel")).to_have_attribute("aria-labelledby", "ctab-sessions")
+        dm.keyboard.press("End")
+        expect(dm.get_by_test_id("tab-compendium")).to_have_attribute("aria-selected", "true")
+        dm.get_by_test_id("comp-search").fill("zzzzqqq")                       # T6.15: an empty search says so
+        expect(dm.get_by_test_id("comp-no-matches")).to_contain_text("No matches")
+        dm.get_by_test_id("tab-compendium").focus()
+        dm.keyboard.press("Home")
+        expect(dm.get_by_test_id("tab-table")).to_have_attribute("aria-selected", "true")
+
+        # L3: a character made while Aria sits at the table names its player's lines
+        make_fighter(p1, "Aria")
+        make_fighter(p2, "Corvin")
+        p2.get_by_test_id("chat-input").fill("Corvin, at your service.")
+        p2.get_by_test_id("chat-send").click()
+        expect(p1.get_by_test_id("log-line").filter(has_text="at your service").get_by_test_id("log-who")).to_contain_text("Corvin")
+
+        # the map library shows file names, with the path on hover
+        row = dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt")
+        expect(row).not_to_contain_text("maps/")
+        expect(row.locator("[title*='maps/']")).to_have_count(1)
+        row.get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        for name in ("Aria", "Corvin"):
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        gob = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        gob.click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        dm.get_by_test_id("add-hidden").check()
+        gob.click()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        dm.get_by_test_id("add-hidden").uncheck()
+
+        # T6.15: a player under total fog is told why the map is dark
+        dm.get_by_test_id("tool-fog").click()
+        dm.get_by_test_id("fog-on").check()
+        expect(p1.get_by_test_id("fog-note")).to_contain_text("hasn't revealed")
+        expect(dm.get_by_test_id("fog-note")).to_have_count(0)
+        dm.get_by_test_id("fog-on").uncheck()
+        expect(p1.get_by_test_id("fog-note")).to_have_count(0)
+        dm.get_by_test_id("tool-move").click()
+
+        # T6.13: a hidden token has a mark, not only a fade; bloodied and down have shapes, for both sides
+        expect(token(dm, "Goblin 2").get_by_test_id("hidden-mark")).to_have_count(1)
+        expect(token(dm, "Goblin").get_by_test_id("hidden-mark")).to_have_count(0)
+        token(dm, "Goblin").click()
+        dm.get_by_test_id("tp-amount").fill("4")
+        dm.get_by_test_id("tp-damage").click()
+        for pg in (dm, p1):
+            expect(token(pg, "Goblin")).to_have_attribute("data-health", "bloodied")
+            expect(token(pg, "Goblin").get_by_test_id("health-mark")).to_have_count(1)
+        expect(token(dm, "Aria").get_by_test_id("health-mark")).to_have_count(0)
+
+        # hit and miss carry a mark as well as a colour
+        token(p1, "Aria").click()
+        p1.get_by_test_id("qa-target").select_option("Goblin")
+        p1.get_by_test_id("qa-atk-longsword").click()
+        verdict = p1.get_by_test_id("roll-card").last.get_by_test_id("card-verdict")
+        expect(verdict).to_have_text(re.compile(r"^(hit|miss)$"))
+        assert before_content(p1, verdict) in ('"✓ "', '"✗ "'), before_content(p1, verdict)
+
+        # T6.12: removing a token asks in the page; Escape says no and gives the focus back
+        token(dm, "Goblin 2").click()
+        dm.get_by_test_id("tp-delete").click()
+        dialog = dm.get_by_test_id("confirm-dialog")
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("Remove Goblin 2?")
+        dm.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(dm.get_by_test_id("tp-delete")).to_be_focused()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        dm.get_by_test_id("tp-delete").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        dm.get_by_test_id("tool-draw").click()                                   # Clear all asks too
+        dm.get_by_role("button", name="Clear all").click()
+        expect(dialog).to_be_visible()
+        dm.get_by_test_id("confirm-cancel").click()
+        expect(dialog).to_be_hidden()
+        dm.get_by_test_id("tool-move").click()
+
+        # T6.12: the handout is a dialog with its text; Escape and the backdrop close it, focus comes back
+        p1.get_by_test_id("chat-input").focus()
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="A Posted Notice").click()
+        dm.get_by_test_id("codex-toggle").click()
+        dm.get_by_test_id("codex-show").click()
+        modal = p1.get_by_test_id("handout-modal")
+        expect(modal).to_be_visible()
+        assert modal.evaluate("e => e.tagName === 'DIALOG' && e.open")
+        expect(modal.get_by_test_id("handout-text")).to_have_text("Nailed to the inn door.")
+        expect(p1.get_by_test_id("handout-close")).to_be_focused()
+        p1.keyboard.press("Escape")
+        expect(modal).to_have_count(0)
+        expect(p1.get_by_test_id("chat-input")).to_be_focused()
+        dm.get_by_test_id("codex-show").click()
+        expect(p1.get_by_test_id("handout-modal")).to_be_visible()
+        p1.mouse.click(8, 450)                                                    # the backdrop
+        expect(p1.get_by_test_id("handout-modal")).to_have_count(0)
+        expect(p2.get_by_test_id("handout-modal")).to_be_visible()
+        p2.get_by_test_id("handout-close").click()
+        expect(p2.get_by_test_id("handout-modal")).to_have_count(0)
+
+        # T6.15: the codex names secrets by their first words, and links and backlinks by title
+        dm.get_by_test_id("codex-row").filter(has_text="Mira Holloway").click()
+        entry = dm.get_by_test_id("codex-entry")
+        secret = dm.locator("[data-testid^='codex-secret-']").first
+        expect(secret).to_contain_text("Reveal secret 1")
+        expect(secret).to_contain_text("She knows the wagon driver")
+        expect(secret).not_to_contain_text(re.compile(r"\bs[0-9a-f]{8}\b"))
+        expect(entry).not_to_contain_text(re.compile(r"\bs[0-9a-f]{8}\b"))
+        expect(entry.locator(".md a").first).to_have_text("The Crossroads Inn")
+        expect(dm.get_by_test_id("codex-backlinks")).to_have_text("Linked from: The Crossroads Inn")
+        expect(entry).not_to_contain_text("crossroads_inn")
+
+        # a session plan's [[links]] show their titles
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("Smoke over the Cottages")
+        dm.get_by_test_id("session-create").click()
+        dm.get_by_test_id("plan-edit").click()
+        text = dm.get_by_test_id("plan-text").input_value()
+        dm.get_by_test_id("plan-text").fill(text + "\nAsk [[mira_holloway]] about it.\n")
+        assert "monospace" in dm.get_by_test_id("plan-text").evaluate("e => getComputedStyle(e).fontFamily")   # the raw file
+        dm.get_by_test_id("plan-save").click()
+        expect(dm.get_by_test_id("plan-notes")).to_contain_text("Ask Mira Holloway about it.")
+        # prose textareas are dark and not monospace (T6.15)
+        dm.get_by_test_id("view-recap").click()
+        recap = dm.get_by_test_id("recap-text")
+        style = recap.evaluate("e => [getComputedStyle(e).backgroundColor, getComputedStyle(e).fontFamily]")
+        assert style[0] != "rgb(255, 255, 255)" and "monospace" not in style[1], style
+
+        # the level-up button says it's the GM's call when the level isn't due
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        p1.get_by_test_id("lvl-start").click()
+        expect(p1.get_by_test_id("lvl-not-due")).to_be_visible()
+        expect(p1.get_by_test_id("lvl-apply")).to_contain_text("anyway")
+        p1.get_by_test_id("tab-table").click()
+
+        # the campaign cards: the role and the players; the folder for the DM only
+        p2.get_by_test_id("brand").click()
+        card = p2.get_by_test_id("campaign-link")
+        expect(card).to_contain_text("Lantern Road (demo)")
+        expect(card).to_contain_text("You play")
+        expect(card.get_by_test_id("campaign-players")).to_contain_text("aria, bram")
+        expect(card.locator(".folder")).to_have_count(0)
+        dm.get_by_test_id("account").click()
+        dm.get_by_test_id("account-menu").get_by_role("link", name="Your campaigns").click()
+        expect(dm.get_by_test_id("campaign-link")).to_contain_text("You run it")
+        expect(dm.get_by_test_id("campaign-link").locator(".folder")).to_contain_text("lantern_road")
+        dm.get_by_test_id("campaign-link").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        p2.get_by_test_id("campaign-link").click()
+        expect(p2.get_by_test_id("status")).to_have_text("open")
+
+        # T6.14, L10: a tablet keeps the map tall, with the DM's tools in a drawer
+        tab = same_login(browser, dm, dm.url, viewport={"width": 900, "height": 1100})
+        expect(tab.get_by_test_id("map-image")).to_be_attached()
+        expect(tab.get_by_test_id("scene-panel")).to_be_hidden()
+        no_page_scroll(tab, "the tablet")
+        mb = tab.get_by_test_id("map").bounding_box()
+        assert mb["height"] >= 450, f"the tablet's map is only {mb['height']} px tall"
+        tab.get_by_test_id("rail-fold").click()
+        expect(tab.get_by_test_id("scene-panel")).to_be_visible()
+        assert tab.get_by_test_id("scene-panel").evaluate("e => getComputedStyle(e).position") == "fixed"
+        tab.get_by_test_id("rail-close").click()
+        expect(tab.get_by_test_id("scene-panel")).to_be_hidden()
+
+        # T6.14: on a phone the DM's tools are a drawer too
+        pdm = same_login(browser, dm, dm.url, **PHONE)
+        expect(pdm.get_by_test_id("scene-panel")).to_be_hidden()
+        fits_a_phone(pdm, "the DM's phone")
+        pdm.get_by_test_id("rail-fold").click()
+        expect(pdm.get_by_test_id("scene-panel")).to_be_visible()
+        fits_a_phone(pdm, "the DM's phone with the drawer open")
+        pdm.get_by_test_id("rail-close").click()
+        expect(pdm.get_by_test_id("scene-panel")).to_be_hidden()
+
+        # Corvin's player on a phone: a one-line header, tabs along the bottom, the map first and in its shape
+        ph = same_login(browser, p2, p2.url, **PHONE)
+        expect(ph.get_by_test_id("map-image")).to_be_attached()
+        fits_a_phone(ph, "the phone's table")
+        head = ph.locator("header").bounding_box()
+        assert head["height"] <= 56, f"the phone's header is {head['height']} px tall"
+        bar = ph.get_by_test_id("campaign-tabs").bounding_box()
+        assert abs(bar["y"] + bar["height"] - 740) <= 1, f"the tabs aren't along the bottom: {bar}"
+        m = ph.get_by_test_id("map").bounding_box()
+        init = ph.get_by_test_id("initiative")
+        log = ph.get_by_test_id("log").bounding_box()
+        assert m["y"] < log["y"], "the map isn't first"
+        assert m["width"] >= 340, f"the phone's map is {m['width']} px wide"
+        img = ph.get_by_test_id("map-image")
+        shape = float(img.get_attribute("width")) / float(img.get_attribute("height"))
+        assert abs(m["width"] / m["height"] - shape) < 0.03, f"the map box {m} isn't the map's shape {shape:.3f}"
+        on_screen(ph, ph.get_by_test_id("map"), "the phone's map")
+        ph.get_by_test_id("tab-codex").click()                                    # the bar switches tabs
+        expect(ph.get_by_test_id("tab-codex")).to_have_attribute("aria-selected", "true")
+        ph.get_by_test_id("tab-table").click()
+
+        # in combat, Corvin's turn: the banner, the map and a roll toast are all on the phone's screen
+        dm.get_by_test_id("init-add-all").click()
+        for name, n in (("Corvin", 20), ("Aria", 15), ("Goblin", 10)):
+            type_initiative(dm, name, n)
+        dm.get_by_test_id("init-start").click()
+        expect(init).to_be_visible()
+        banner = ph.get_by_test_id("turn-banner")
+        expect(banner).to_contain_text("Corvin")
+        ph.evaluate("() => window.scrollTo(0, 0)")
+        ph.get_by_test_id("dice-roll").scroll_into_view_if_needed()
+        ph.get_by_test_id("dice-roll").click()
+        ph.evaluate("() => window.scrollTo(0, 0)")
+        toast = ph.get_by_test_id("roll-toast")
+        expect(toast).to_be_visible()
+        on_screen(ph, toast, "the phone's roll toast")
+        on_screen(ph, banner, "the phone's turn banner")
+        on_screen(ph, ph.get_by_test_id("map"), "the phone's map in combat")
+        tb = toast.bounding_box()
+        assert tb["y"] + tb["height"] <= bar["y"] + 0.5, "the toast is under the tab bar"
+        fits_a_phone(ph, "the phone in combat")
+        dm.get_by_test_id("init-end").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(0)
         browser.close()

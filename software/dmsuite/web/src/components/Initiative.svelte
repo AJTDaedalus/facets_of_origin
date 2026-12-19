@@ -1,6 +1,7 @@
 <script lang="ts">
   // The initiative tracker beside the map (TASKS T2.10).
   import { api } from "../lib/api";
+  import { ask } from "../lib/confirm.svelte";
 
   let { campaign, state: tr, isGm, mine, tokens, changed }:
     { campaign: number; state: any; isGm: boolean; mine: (tokenId: number | null) => boolean;
@@ -146,7 +147,7 @@
       <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }} aria-label="Add the entry">+</button></div>
     <div class="row">
       {#if !tr?.active}<button class="small primary" disabled={!(tr?.entries ?? []).length} onclick={() => post("start")} data-testid="init-start">Start combat</button>
-      {:else}<button class="small danger" onclick={() => confirm("End combat and clear the tracker?") && post("end")} data-testid="init-end">End combat</button>{/if}
+      {:else}<button class="small danger" onclick={async () => { if (await ask({ title: "End combat?", body: "The tracker is cleared for everyone.", ok: "End combat", danger: true })) post("end"); }} data-testid="init-end">End combat</button>{/if}
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}

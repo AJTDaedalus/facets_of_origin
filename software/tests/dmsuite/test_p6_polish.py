@@ -75,3 +75,16 @@ def test_plan_body_links_resolve_to_titles(client, plan_world):
         {"target": "Mira Holloway", "label": "Mira Holloway", "resolved": None, "title": "Mira Holloway"},
         {"target": "mira", "label": "the inn", "resolved": None, "title": "Mira Holloway"},
         {"target": "Nobody Here", "label": "Nobody Here", "resolved": None}]
+
+
+def test_a_new_member_is_announced_to_the_gms(client, world):
+    """The DM's page learns of a player who joins through an invite, so its member list and the first-run
+    card stay current (T6.15). Only GMs get the line."""
+    t, cid = world["tokens"], world["cid"]
+    gm = client.get(f"/api/campaigns/{cid}/events", headers=auth(t["dm"])).json()
+    joins = [e for e in gm if e["type"] == "member.joined"]
+    assert [(e["payload"]["username"], e["payload"]["role"]) for e in joins] == \
+        [("codm_user", "codm"), ("player_user", "player"), ("spectator_user", "spectator")]
+    assert all(e["actor"] == e["payload"]["user_id"] for e in joins)
+    mine = client.get(f"/api/campaigns/{cid}/events", headers=auth(t["player"])).json()
+    assert not [e for e in mine if e["type"] == "member.joined"]

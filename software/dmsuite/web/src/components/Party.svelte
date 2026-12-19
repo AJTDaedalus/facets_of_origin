@@ -1,6 +1,7 @@
 <script lang="ts">
   // The party (T4.8–T4.10, GMs only): call rests, build and award loot, award XP or grant milestone levels.
   import { api } from "../lib/api";
+  import { ask } from "../lib/confirm.svelte";
 
   let { campaign, changes = 0 }: { campaign: number; changes?: number } = $props();
 
@@ -61,6 +62,16 @@
     if (busy) return;
     busy = true; error = ""; notice = "";
     try { await fn(); await load(); } catch (err) { error = (err as Error).message; } finally { busy = false; }
+  }
+  // the names of the ticked characters, for a confirm
+  const who = () => pcs.filter((p) => chosen.includes(p.id)).map((p) => p.name).join(", ");
+  // a long rest moves the clock eight hours and resets what it resets, so it asks first (T6.12)
+  async function longRest() {
+    if (await ask({ title: "Take a long rest?", body: `Eight hours pass on the calendar, and ${who()} get back hit points, hit dice and spell slots.`,
+                    ok: "Long rest" })) callRest("long");
+  }
+  async function grantLevel() {
+    if (await ask({ title: "Grant a level?", body: `${who()} can each take a new level from their sheet.`, ok: "Grant a level" })) grant();
   }
   const callRest = (kind: "short" | "long") => act(async () => {
     const r = await api("POST", `/api/campaigns/${campaign}/rest`, { kind, chars: chosen });
@@ -141,7 +152,7 @@
     <h3>Rest</h3>
     <div class="row">
       <button disabled={!chosen.length} onclick={() => callRest("short")} data-testid="rest-short">Short rest (1 hour)</button>
-      <button disabled={!chosen.length} onclick={() => callRest("long")} data-testid="rest-long">Long rest (8 hours)</button>
+      <button disabled={!chosen.length} onclick={longRest} data-testid="rest-long">Long rest (8 hours)</button>
       {#if rest}<span class="muted" data-testid="rest-open">short rest open: players spend hit dice</span>
         <button class="ghost small" onclick={finishRest} data-testid="rest-finish">End short rest</button>{/if}
     </div>
@@ -197,7 +208,7 @@
       </div>
       <p class="muted small-text">Split evenly among the ticked characters.</p>
     {:else}
-      <button disabled={!chosen.length} onclick={grant} data-testid="milestone-grant">Grant a level</button>
+      <button disabled={!chosen.length} onclick={grantLevel} data-testid="milestone-grant">Grant a level</button>
     {/if}
   </div>
   {#if notice}<p data-testid="party-notice">{notice}</p>{/if}

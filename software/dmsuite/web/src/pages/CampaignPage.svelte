@@ -13,6 +13,9 @@
   import AudioPlayer from "../components/AudioPlayer.svelte";
   import AudioPanel from "../components/AudioPanel.svelte";
   import MapView from "../components/MapView.svelte";
+  import { renderCodex, type CodexLink } from "../lib/markdown";
+  import { crumb } from "../lib/crumb.svelte";
+  import { tabKeys } from "../lib/tabs";
 
   let { id }: { id: number } = $props();
   type Member = { user_id: number; username: string; role: string };
@@ -85,7 +88,9 @@
     title = c.title;
     role = c.role;
     members = c.members;
+    crumb.campaign = c.title; crumb.id = cid;            // the header's breadcrumb (T6.15)
   }
+  $effect(() => () => { crumb.campaign = ""; crumb.id = null; });
 
   // One socket per campaign id: switching campaigns closes the old one and opens a fresh one.
   let table: Table | null = null;
@@ -102,6 +107,7 @@
                           events = events.length && e.seq < events[events.length - 1].seq
                             ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
+                          if (live && e.actor && LOGGED.has(e.type) && !charName.has(e.actor)) refreshChars();   // review L3
                           if (e.type.startsWith("codex.")) codexChanges += 1;
                           if (e.type === "time.advanced" || e.type === "weather.changed") loadDate();
                           if (e.type.startsWith("session.") || e.type.startsWith("recap.") || e.type === "plan.ticked") sessionChanges += 1;
@@ -173,21 +179,43 @@
   }
 
   // a handout the DM shows to the table opens for everyone (T2.13)
-  let handout = $state<{ title: string; url: string } | null>(null);
+  // a native <dialog> (T6.12): Escape and the backdrop close it, focus goes in and comes back, and the
+  // handout's own text is under its picture
+  let handout = $state<{ title: string; url: string; html: string } | null>(null);
   let handoutSeq = 0;
+  let handoutEl: HTMLDialogElement | undefined = $state();
+  let handoutBack: HTMLElement | null = null;
   async function showHandout(path: string, title: string) {
     const mine = ++handoutSeq;                  // only the newest handout opens (review F9)
+    const enc = path.split("/").map(encodeURIComponent).join("/");
     try {
-      const res = await fetch(`/api/campaigns/${id}/codex-image/${path.split("/").map(encodeURIComponent).join("/")}`,
-                              { headers: { Authorization: `Bearer ${token() ?? ""}` } });
+      const [res, entry] = await Promise.all([
+        fetch(`/api/campaigns/${id}/codex-image/${enc}`, { headers: { Authorization: `Bearer ${token() ?? ""}` } }),
+        api("GET", `/api/campaigns/${id}/codex/${enc}`).catch(() => null)]);
       if (!res.ok || mine !== handoutSeq) return;
       const blob = await res.blob();
       if (mine !== handoutSeq) return;
       if (handout) URL.revokeObjectURL(handout.url);
-      handout = { title, url: URL.createObjectURL(blob) };
+      // the text without its title heading, which the dialog already shows; links don't navigate from here
+      const body = entry ? String(entry.text).replace(/^\s*#\s+.*\n?/, "") : "";
+      const links = (entry?.links ?? []).map((l: CodexLink) => ({ ...l, resolved: null }));
+      if (!handout) handoutBack = document.activeElement as HTMLElement | null;
+      handout = { title, url: URL.createObjectURL(blob), html: body.trim() ? renderCodex(body, links) : "" };
     } catch { /* a handout that fails to load just doesn't open */ }
   }
-  function closeHandout() { if (handout) URL.revokeObjectURL(handout.url); handout = null; }
+  function closeHandout() {
+    if (handoutEl?.open) handoutEl.close();           // the page is inert under an open dialog, so close first
+    if (handout) URL.revokeObjectURL(handout.url);
+    handout = null;
+    handoutBack?.focus?.();
+    handoutBack = null;
+  }
+  $effect(() => {
+    if (handout && handoutEl && !handoutEl.open) {
+      handoutEl.showModal();
+      handoutEl.querySelector<HTMLButtonElement>("[data-testid=handout-close]")?.focus();
+    }
+  });
 
   async function makeInvite() {
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
@@ -215,6 +243,14 @@
   // the log names a player's character when they have exactly one (T6.10); the account name goes beside it
   let chars = $state<{ id: number; name: string; owner: number }[]>([]);
   async function loadChars() { try { chars = await api("GET", `/api/campaigns/${id}/characters`); } catch { /* keep the old list */ } }
+  // a line from someone whose one character isn't known yet (made since the list loaded): look again, at most
+  // every few seconds (review L3)
+  let charsAt = -Infinity;
+  function refreshChars() {
+    if (performance.now() - charsAt < 3000) return;
+    charsAt = performance.now();
+    loadChars();
+  }
   $effect(() => { id; if (tab === "table") loadChars(); });
   const charName = $derived.by(() => {
     const gms = new Set(members.filter((m) => m.role === "dm" || m.role === "codm").map((m) => m.user_id));
@@ -228,6 +264,8 @@
     return e.actor && charName.has(e.actor) && u.toLowerCase() !== charName.get(e.actor)!.toLowerCase() ? u : "";
   };
 
+  // the bottom bar on a phone has room for short names (T6.14)
+  const SHORT: Record<string, string> = { characters: "Sheets", encounters: "Fights", compendium: "Lookup" };
   // the rules, tables, names, weather, audio and invites sit in a drawer opened from the header (T6.10)
   let screenOpen = $state(false);
 
@@ -278,12 +316,17 @@
 <svelte:window onkeydown={(k) => { if (k.key === "Escape" && screenOpen) screenOpen = false; }} />
 
 {#if handout}
-  <div class="modal" role="dialog" aria-label={handout.title} data-testid="handout-modal">
-    <div class="panel stack">
-      <div class="row"><h3>{handout.title}</h3><button class="ghost" onclick={closeHandout} data-testid="handout-close">Close</button></div>
+  <dialog class="handout" bind:this={handoutEl} aria-labelledby="handout-title" data-testid="handout-modal"
+          oncancel={(e) => { e.preventDefault(); closeHandout(); }}
+          onclick={(e) => { if (e.target === handoutEl) closeHandout(); }}>
+    <div class="sheet parchment stack">
+      <div class="row hhead"><h3 id="handout-title" class="serif">{handout.title}</h3><span class="spacer"></span>
+        <button onclick={closeHandout} data-testid="handout-close">Close</button></div>
       <img src={handout.url} alt={handout.title} />
+      <!-- markdown-it with html off: book text is escaped, never run -->
+      {#if handout.html}<div class="htext serif" data-testid="handout-text">{@html handout.html}</div>{/if}
     </div>
-  </div>
+  </dialog>
 {/if}
 
 {#snippet rail()}
@@ -335,8 +378,8 @@
             <span class="kind">{c.kind}</span>
             {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}:
             <strong>{e.payload.total}</strong>
-            {#if c.crit}<span class="tag hit">natural 20</span>{:else if c.fumble}<span class="tag bad">natural 1</span>{/if}
-            {#if c.hit !== undefined}<span class="tag" class:hit={c.hit} class:bad={c.hit === false} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
+            {#if c.crit}<span class="tag hit nat">natural 20</span>{:else if c.fumble}<span class="tag bad nat">natural 1</span>{/if}
+            {#if c.hit !== undefined}<span class="tag verdict" class:hit={c.hit} class:bad={c.hit === false} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
             {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
             {#if c.kind === "attack" && c.damage && c.hit !== false && (isGm || e.actor === myId)}
               {#if damaged.has(c.id)}<span class="tag" data-testid="card-damage-rolled">damage rolled</span>
@@ -398,7 +441,7 @@
   {/if}
   <div class="head">
     <div class="row top">
-      <h2 class="serif">{title}</h2><span class="chip">{role}</span>
+      <h2 class="serif ctitle">{title}</h2><span class="chip role">{role}</span>
       {#if today}<span class="date"><span data-testid="today">{today.weekday}, {today.label}</span>
         <span class="tabular" data-testid="clock">{today.time}</span></span>{/if}
       {#if weather}<span class="date" data-testid="weather">{weather}</span>{/if}
@@ -407,8 +450,8 @@
       {#if role !== "spectator"}
         <span class="seg modes" role="group" aria-label="Next d20 roll">
           {#each [["", "Normal"], ["adv", "Advantage"], ["dis", "Disadvantage"]] as [m, l]}
-            <button class="small toggle" aria-pressed={rollMode === m} onclick={() => (rollMode = m as any)}
-                    data-testid={`roll-mode-${m || "normal"}`}>{l}</button>
+            <button class="small toggle" aria-pressed={rollMode === m} onclick={() => (rollMode = m as any)} aria-label={l}
+                    data-testid={`roll-mode-${m || "normal"}`}><span class="long">{l}</span><span class="short" aria-hidden="true">{l.slice(0, m ? 3 : 6)}</span></button>
           {/each}
         </span>
       {/if}
@@ -416,16 +459,18 @@
               onclick={() => (screenOpen = !screenOpen)} data-testid="screen-open">Screen</button>
       <span class="status" class:ok={status === "open"} data-testid="status">{status}</span>
     </div>
-    <div role="tablist" aria-label="Campaign" class="tabs">
+    <!-- on phones this is a bar along the bottom of the screen (T6.14) -->
+    <div role="tablist" aria-label="Campaign" class="tabs" tabindex="-1" onkeydown={tabKeys} data-testid="campaign-tabs">
       {#each [["table", "Table"], ["sessions", "Sessions"], ["characters", "Characters"], ...(isGm ? [["party", "Party"]] : []),
                ["codex", "Codex"], ...(isGm ? [["encounters", "Encounters"]] : []), ["compendium", "Compendium"]] as [k, l] (k)}
-        <button role="tab" aria-selected={tab === k} onclick={() => (tab = k as any)} data-testid={`tab-${k}`}>{l}{#if k === "table" && unread}<span class="chip unread" aria-label={`${unread} new`} data-testid="unread">{unread}</span>{/if}</button>
+        <button role="tab" id={`ctab-${k}`} aria-selected={tab === k} aria-controls="campaign-panel" tabindex={tab === k ? 0 : -1}
+                onclick={() => (tab = k as any)} data-testid={`tab-${k}`}><span class="lbl-long">{l}</span><span class="lbl-short" aria-hidden="true">{SHORT[k] ?? l}</span>{#if k === "table" && unread}<span class="chip unread" aria-label={`${unread} new`} data-testid="unread">{unread}</span>{/if}</button>
       {/each}
     </div>
   </div>
 
   <div class="body">
-    <div class="content">
+    <div class="content" id="campaign-panel" role="tabpanel" aria-labelledby={`ctab-${tab}`}>
       {#if tab === "compendium"}
         <Compendium campaign={id} roll={rollFrom} />
       {:else if tab === "encounters"}
@@ -441,7 +486,9 @@
       {/if}
       <div class="tableview" class:hidden={tab !== "table"}>
         <MapView campaign={id} {isGm} {members} changes={tableChanges} {mapChanges} me={myId} send={sendTable} point={lastPoint} roll={rollFrom}
-                 bind:ownPcs bind:myTurn {rail} />
+                 bind:ownPcs bind:myTurn {rail}
+                 guide={{ invite: () => { screenOpen = true; queueMicrotask(() => document.querySelector<HTMLElement>("[data-testid=invite-make]")?.focus()); },
+                          characters: () => (tab = "characters") }} />
       </div>
     </div>
 
@@ -452,6 +499,7 @@
       <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} />
       <div class="panel stack">
         <h3>At the table</h3>
+        {#if today}<p class="muted small-text when">{today.weekday}, {today.label}{today.time ? `, ${today.time}` : ""}{weather ? ` · ${weather}` : ""}</p>{/if}
         {#each members as m (m.user_id)}<div class="row"><span>{m.username}</span>{#if charName.get(m.user_id)}<span class="muted">{charName.get(m.user_id)}</span>{/if}<span class="chip">{m.role}</span></div>{/each}
       </div>
       {#if isGm}
@@ -536,12 +584,32 @@
   .card { border-left: 3px solid var(--brass); padding-left: 0.4rem; }
   .card.crit { border-color: var(--verdigris); }
   .card.fumble { border-color: var(--blood); }
+  /* hit and miss, crits and fumbles carry a mark as well as a colour (T6.13) */
+  .verdict.hit::before { content: "✓ "; }
+  .verdict.bad::before { content: "✗ "; }
+  .nat.hit::before { content: "★ "; }
+  .nat.bad::before { content: "☠ "; }
+  .short, .lbl-short { display: none; }
+  @media (max-width: 1100px) {
+    .long { display: none; }
+    .short { display: inline; }
+  }
   .kind { font-size: var(--fs-cap); text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-right: 0.3rem; }
   .turn { color: var(--brass); font-weight: 600; }
 
-  .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: grid; place-items: center; z-index: 10; }
-  .modal .panel { max-width: 90vw; max-height: 90vh; overflow: auto; }
-  .modal img { max-width: 85vw; max-height: 75vh; }
+  /* the handout: parchment in a native dialog; the dialog itself has no padding, so a click on it is a click
+     on the backdrop */
+  .handout { padding: 0; border: 0; background: transparent; color: var(--parch-ink);
+             width: min(44rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: visible; }
+  .handout::backdrop { background: rgba(0, 0, 0, 0.72); }
+  .handout .sheet { padding: var(--s4) var(--s5) var(--s5); border-radius: var(--r-panel); box-shadow: var(--shadow-float);
+                    max-height: calc(100vh - 2rem); overflow: auto; gap: var(--s3); }
+  .hhead h3 { margin: 0; color: var(--rubric); font-size: var(--fs-xl); }
+  .handout img { max-width: 100%; max-height: 60vh; object-fit: contain; align-self: center; border-radius: 4px;
+                 border: 1px solid var(--parch-muted); }
+  .htext { font-size: var(--fs-md); line-height: 1.55; }
+  .htext :global(p) { margin: 0 0 var(--s2); }
+  .when { margin: 0; }
 
   /* the roll toast: parchment, the total large in the serif, gone after a few seconds */
   .toasts { position: fixed; top: 6.5rem; right: var(--s5); z-index: 20; display: flex; flex-direction: column;
@@ -567,5 +635,24 @@
     .on-table { height: auto; }
     .toasts, .toasts.beside-rail { top: auto; bottom: var(--s3); left: var(--s2); right: var(--s2); width: auto; }
     .t-total { font-size: var(--fs-xl); }
+  }
+  /* phones (T6.14): the tabs are a bar along the bottom, the header row holds only the controls (the
+     breadcrumb names the campaign), and toasts sit above the bar */
+  @media (max-width: 600px) {
+    .ctitle, .role, .date, .head .top > button[data-testid="day-plus"] {
+      position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .lbl-long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .lbl-short { display: inline; }
+    .head { border-bottom: 0; }
+    .top { flex-wrap: nowrap; gap: var(--s2); }
+    .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; gap: 0; flex-wrap: nowrap;
+            overflow-x: auto; background: var(--surface); border-top: 1px solid var(--control);
+            padding-bottom: env(safe-area-inset-bottom); box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.45); }
+    .tabs > button[role="tab"] { position: relative; flex: 1 0 auto; min-width: 3.4rem; min-height: 3.25rem; font-size: var(--fs-sm);
+                                 box-shadow: inset 0 3px 0 transparent; padding: 0 var(--s2); }
+    .tabs > button[role="tab"][aria-selected="true"] { box-shadow: inset 0 3px 0 var(--brass); color: var(--brass); }
+    :global(body:has(.campaign)) { padding-bottom: calc(3.5rem + env(safe-area-inset-bottom)); }
+    .toasts, .toasts.beside-rail { bottom: calc(3.25rem + var(--s3)); }
+    .turn-banner { font-size: var(--fs-base); padding: var(--s1) var(--s3); }
   }
 </style>

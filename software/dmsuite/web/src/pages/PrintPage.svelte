@@ -41,7 +41,8 @@
   }
   onDestroy(() => { seq++; for (const u of Object.values(images)) URL.revokeObjectURL(u); });
   $effect(() => { query; load(); });
-  // links in print are plain text: a reader of paper can't follow them
+  // links in print are plain text: a reader of paper can't follow them. They print as the entry's title when
+  // the version printed may name it, and as words otherwise, never as a slug (T6.15)
   const html = (e: any) => renderCodex(e.text, e.links.map((l: any) => ({ ...l, resolved: null })));
 </script>
 
