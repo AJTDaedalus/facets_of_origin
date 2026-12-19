@@ -1938,6 +1938,10 @@ def test_phase6_look(server):
         p1.get_by_test_id("dice-label").fill("luck")
         seen = None
         for i in range(150):
+            if i and i % 28 == 0:
+                # the server takes at most 30 commands per user per 10 s (ws.RATE); an unlucky run of 30 plain
+                # rolls hit it and the 31st was refused with "slow down", so let the window pass
+                p1.wait_for_timeout(10_500)
             p1.get_by_test_id("dice-roll").click()
             t = p1.get_by_test_id("roll-toast").last
             expect(t).to_have_attribute("data-n", str(i + 2))             # the sheet's roll was toast 1
