@@ -1,0 +1,267 @@
+"""The schema for pack mechanics (TASKS T6.21, DECISIONS P6-D8, P6-D2), checked when a pack loads.
+
+A pack's class, subclass, feat, race, subrace and background entries may carry the keys below, and the
+engine reads them through `rules5e.classes` exactly as it reads the bundled SRD data. Every key is optional,
+so an entry copied in the SRD's own shape still loads. `problems(kind, data)` returns readable problems, one
+per bad key, for the pack status page; an entry with any problem isn't loaded. docs/DESIGN_dm_suite.md
+("Pack mechanics") has an invented example of each kind.
+"""
+from dmsuite.rules5e.core import ABILITIES, SKILLS
+
+CASTER_TYPES = ("full", "half", "half_round_up", "third", "pact")
+REFILLS = ("short", "long", "long_part_short")
+SIZES = ("Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan")
+HIT_DICE = (4, 6, 8, 10, 12)
+PASSIVES = ("perception", "investigation", "insight")
+ABILITY_LIST = ", ".join(ABILITIES)
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _level(v) -> bool:
+    return _int(v) and 1 <= v <= 20
+
+
+def _level_key(k) -> bool:
+    return _level(k) or (isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 20)
+
+
+def _ref(v) -> str | None:
+    """'wis', or an SRD reference {"index": "wis"}; None for anything else."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict) and isinstance(v.get("index"), str):
+        return v["index"]
+    return None
+
+
+def by_level_table(v, ok) -> bool:
+    """A mapping of levels (1-20) to values that pass `ok`."""
+    return isinstance(v, dict) and bool(v) and all(_level_key(k) and ok(x) for k, x in v.items())
+
+
+def _count(v) -> bool:
+    return (_int(v) and 0 <= v <= 99) or by_level_table(v, lambda x: _int(x) and 0 <= x <= 99)
+
+
+def ability_map(v, low=-10, high=10) -> bool:
+    """{"str": 2} or the SRD's [{"ability_score": {"index": "str"}, "bonus": 2}]."""
+    if isinstance(v, dict):
+        return all(k in ABILITIES and _int(x) and low <= x <= high for k, x in v.items())
+    if isinstance(v, list):
+        return all(isinstance(x, dict) and _ref(x.get("ability_score")) in ABILITIES and _int(x.get("bonus"))
+                   for x in v)
+    return False
+
+
+def _prereqs(v) -> bool:
+    """{"str": 13} or the SRD's [{"ability_score": {"index": "str"}, "minimum_score": 13}]."""
+    if isinstance(v, dict):
+        return all(k in ABILITIES and _int(x) and 1 <= x <= 30 for k, x in v.items())
+    if isinstance(v, list):
+        return all(isinstance(x, dict) and (_ref(x.get("ability_score")) is None and "ability_score" not in x
+                                            or _ref(x.get("ability_score")) in ABILITIES and _int(x.get("minimum_score")))
+                   for x in v)
+    return False
+
+
+def _names(v) -> bool:
+    """A list of names or SRD references."""
+    return isinstance(v, list) and all(_ref(x) or (isinstance(x, dict) and isinstance(x.get("name"), str)) for x in v)
+
+
+def _text(v) -> bool:
+    return isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+
+
+def _resource(i: int, r) -> list[str]:
+    at = f"resources[{i}]"
+    if not isinstance(r, dict):
+        return [f"{at} must be a mapping with id, name, max and refill"]
+    out = []
+    rid = r.get("id")
+    if not (isinstance(rid, str) and rid and len(rid) <= 40 and all(c.isalnum() or c == "-" for c in rid)
+            and rid == rid.lower()):
+        out.append(f"{at}.id must be lowercase letters, digits and dashes (up to 40)")
+    if not isinstance(r.get("name"), str) or not r["name"].strip():
+        out.append(f"{at} needs a name")
+    mx = r.get("max")
+    by_ability = isinstance(mx, dict) and "ability" in mx
+    if by_ability:
+        if mx.get("ability") not in ABILITIES or not all(_int(mx.get(k, 0)) for k in ("min", "plus")) \
+                or set(mx) - {"ability", "min", "plus"}:
+            out.append(f"{at}.max with an ability takes ability ({ABILITY_LIST}), and whole numbers min and plus")
+    elif not _count(mx):
+        out.append(f"{at}.max must be a number, a table by level ({{1: 2, 5: 3}}) or {{ability: cha, min: 1}}")
+    if r.get("refill") not in REFILLS:
+        out.append(f"{at}.refill must be short, long or long_part_short")
+    if "level" in r and not _level(r["level"]):
+        out.append(f"{at}.level must be a level from 1 to 20")
+    if "die" in r and not (isinstance(r["die"], str) or by_level_table(r["die"], lambda x: isinstance(x, str))):
+        out.append(f"{at}.die must be a die such as d8, or a table of dice by level")
+    if "short_regain" in r and not (_int(r["short_regain"]) and r["short_regain"] >= 0):
+        out.append(f"{at}.short_regain must be a whole number")
+    for k in ("unit", "detail"):
+        if k in r and not isinstance(r[k], str):
+            out.append(f"{at}.{k} must be text")
+    return out
+
+
+def _option(o) -> bool:
+    return isinstance(o, str) or (isinstance(o, dict) and isinstance(o.get("name"), str))
+
+
+def _feature(i: int, f) -> list[str]:
+    at = f"features[{i}]"
+    if not isinstance(f, dict):
+        return [f"{at} must be a mapping with level and name"]
+    out = []
+    if not _level(f.get("level")):
+        out.append(f"{at}.level must be a level from 1 to 20")
+    if not isinstance(f.get("name"), str) or not f["name"].strip():
+        out.append(f"{at} needs a name")
+    if "slug" in f and not (isinstance(f["slug"], str) and f["slug"]):
+        out.append(f"{at}.slug must be text")
+    if "desc" in f and not _text(f["desc"]):
+        out.append(f"{at}.desc must be text or a list of paragraphs")
+    if "choose" in f:
+        ch = f["choose"]
+        if not isinstance(ch, dict):
+            out.append(f"{at}.choose must be a mapping with count and options")
+        else:
+            if not _count(ch.get("count", 1)):
+                out.append(f"{at}.choose.count must be a number or a table by level")
+            if not (isinstance(ch.get("options"), list) and ch["options"] and all(_option(o) for o in ch["options"])):
+                out.append(f"{at}.choose.options must list the options (names, or slug and name)")
+    return out
+
+
+def _caster(data: dict, out: list[str]) -> None:
+    if "spellcasting_type" in data and data["spellcasting_type"] not in CASTER_TYPES:
+        out.append("spellcasting_type must be one of " + ", ".join(CASTER_TYPES))
+    if "spellcasting_ability" in data and _ref(data["spellcasting_ability"]) not in ABILITIES:
+        out.append(f"spellcasting_ability must be one of {ABILITY_LIST}")
+
+
+def _features_and_resources(data: dict, out: list[str]) -> None:
+    if "features" in data:
+        if not isinstance(data["features"], list):
+            out.append("features must be a list")
+        else:
+            for i, f in enumerate(data["features"], 1):
+                out.extend(_feature(i, f))
+    if "resources" in data:
+        if not isinstance(data["resources"], list):
+            out.append("resources must be a list")
+        else:
+            for i, r in enumerate(data["resources"], 1):
+                out.extend(_resource(i, r))
+
+
+def _class(data: dict) -> list[str]:
+    out: list[str] = []
+    if "hit_die" in data and data["hit_die"] not in HIT_DICE:
+        out.append("hit_die must be 4, 6, 8, 10 or 12")
+    if "saves" in data and not (isinstance(data["saves"], list) and all(s in ABILITIES for s in data["saves"])):
+        out.append(f"saves must be a list of abilities ({ABILITY_LIST})")
+    if "subclass_level" in data and not _level(data["subclass_level"]):
+        out.append("subclass_level must be a level from 1 to 20")
+    if "asi_levels" in data and not (isinstance(data["asi_levels"], list) and all(_level(x) for x in data["asi_levels"])):
+        out.append("asi_levels must be a list of levels from 1 to 20")
+    if "multiclass" in data:
+        m = data["multiclass"]
+        any_of = m.get("any") if isinstance(m, dict) else None
+        if not isinstance(m, dict) or not (_prereqs({k: v for k, v in m.items() if k != "any"})
+                                           and (any_of is None or _prereqs(any_of))):
+            out.append("multiclass must map abilities to minimum scores ({wis: 13}), with `any:` for either-or")
+    for k in ("cantrips_known", "spells_known"):
+        if k in data and not by_level_table(data[k], lambda x: _int(x) and 0 <= x <= 99):
+            out.append(f"{k} must be a table of numbers by level")
+    if "prepares" in data:
+        p = data["prepares"]
+        if not isinstance(p, dict) or p.get("ability") not in ABILITIES or p.get("divisor", 1) not in (1, 2, 3):
+            out.append(f"prepares takes ability ({ABILITY_LIST}) and divisor (1, 2 or 3)")
+    _caster(data, out)
+    _features_and_resources(data, out)
+    return out
+
+
+def _subclass(data: dict) -> list[str]:
+    out: list[str] = []
+    if not _ref(data.get("class")):
+        out.append("class must name the class this subclass belongs to")
+    _caster(data, out)
+    _features_and_resources(data, out)
+    return out
+
+
+def _feat(data: dict) -> list[str]:
+    out = []
+    for k, lo, hi in (("hp_per_level", 0, 10), ("initiative", -10, 20), ("speed", -30, 60)):
+        if k in data and not (_int(data[k]) and lo <= data[k] <= hi):
+            out.append(f"{k} must be a whole number from {lo} to {hi}")
+    if "passive" in data and not (isinstance(data["passive"], dict) and all(
+            k in PASSIVES and _int(v) and -10 <= v <= 20 for k, v in data["passive"].items())):
+        out.append("passive must map perception, investigation or insight to a bonus")
+    if "ability_increase" in data:
+        a = data["ability_increase"]
+        chooser = isinstance(a, dict) and "from" in a
+        ok = (chooser and isinstance(a["from"], list) and a["from"] and all(x in ABILITIES for x in a["from"])
+              and _int(a.get("amount", 1)) and 1 <= a.get("amount", 1) <= 2 and set(a) <= {"from", "amount"}) \
+            or (not chooser and ability_map(a, 1, 2) and isinstance(a, dict))
+        if not ok:
+            out.append(f"ability_increase must be {{str: 1}} or {{from: [str, dex], amount: 1}} ({ABILITY_LIST})")
+    if "prerequisites" in data and not _prereqs(data["prerequisites"]):
+        out.append("prerequisites must map abilities to minimum scores ({str: 13})")
+    return out
+
+
+def _race(data: dict) -> list[str]:
+    out = []
+    if "ability_bonuses" in data and not ability_map(data["ability_bonuses"], -4, 4):
+        out.append(f"ability_bonuses must map abilities to bonuses ({{dex: 2}}) ({ABILITY_LIST})")
+    if "ability_bonus_options" in data:
+        o = data["ability_bonus_options"]
+        simple = isinstance(o, dict) and isinstance(o.get("from"), list)
+        ok = isinstance(o, dict) and _int(o.get("choose")) and (
+            (simple and all(x in ABILITIES for x in o["from"]) and _int(o.get("amount", 1)))
+            or (isinstance(o.get("from"), dict) and isinstance(o["from"].get("options"), list)))
+        if not ok:
+            out.append("ability_bonus_options must be {choose: 2, from: [str, dex], amount: 1}")
+    if "hp_per_level" in data and not (_int(data["hp_per_level"]) and 0 <= data["hp_per_level"] <= 5):
+        out.append("hp_per_level must be a whole number from 0 to 5")
+    if "size" in data and data["size"] not in SIZES:
+        out.append("size must be one of " + ", ".join(SIZES))
+    for k in ("speed", "darkvision"):
+        if k in data and not ((_int(data[k]) and 0 <= data[k] <= 300) or isinstance(data[k], str)):
+            out.append(f"{k} must be a number of feet")
+    for k in ("languages", "traits", "racial_traits", "tools", "starting_proficiencies"):
+        if k in data and not _names(data[k]):
+            out.append(f"{k} must be a list of names")
+    out.extend(_skills(data))
+    return out
+
+
+def _skills(data: dict) -> list[str]:
+    if "skills" in data and not (isinstance(data["skills"], list) and all(s in SKILLS for s in data["skills"])):
+        return ["skills must be a list of skill slugs (such as perception or animal-handling)"]
+    return []
+
+
+def _background(data: dict) -> list[str]:
+    out = _skills(data)
+    for k in ("languages", "tools", "starting_proficiencies"):
+        if k in data and not _names(data[k]):
+            out.append(f"{k} must be a list of names")
+    return out
+
+
+CHECKS = {"class": _class, "subclass": _subclass, "feat": _feat, "race": _race, "subrace": _race,
+          "background": _background}
+
+
+def problems(kind: str, data: dict) -> list[str]:
+    check = CHECKS.get(kind)
+    return check(data) if check else []

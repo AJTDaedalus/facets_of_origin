@@ -121,20 +121,25 @@ def _trim(slots: list[int]) -> list[int]:
 
 
 def spell_slots(classes: dict[str, int], third_casters=frozenset(), full_casters=frozenset(),
-                half_casters=frozenset()) -> list[int]:
+                half_casters=frozenset(), round_up_casters=frozenset()) -> list[int]:
     """Slots per spell level. One spellcasting class uses its own table; several use the multiclass rule
     (full levels, half of paladin and ranger levels, a third of third-caster levels). Pack classes join
-    through `full_casters`, `half_casters` and `third_casters`. Warlocks use pact magic."""
+    through `full_casters`, `half_casters` and `third_casters`, and `round_up_casters` for a half caster
+    that rounds up and has slots from level 1 (T6.22): the full table at half its level, rounded up, alone
+    or in a multiclass. Warlocks use pact magic."""
     full = FULL_CASTERS | set(full_casters)
     half = HALF_CASTERS | set(half_casters)
     third = set(third_casters)
-    casters = {c: l for c, l in classes.items() if c in full | half | third}
+    up = set(round_up_casters)
+    casters = {c: l for c, l in classes.items() if c in full | half | third | up}
     if not casters:
         return []
     if len(casters) == 1:
         (cls, level), = casters.items()
         if cls in third:                 # the third-caster table is the full table at ceil(level / 3)
             return _trim(_slot_table("wizard").get(-(-level // 3), [0])) if level >= 3 else []
+        if cls in up:
+            return _trim(_slot_table("wizard").get(-(-level // 2), [0]))
         own = _slot_table(cls)
         if own:
             return _trim(own.get(level, [0]))
@@ -142,7 +147,8 @@ def spell_slots(classes: dict[str, int], third_casters=frozenset(), full_casters
         return _trim(table.get(level, [0]))
     caster_level = sum(l for c, l in casters.items() if c in full) \
         + sum(l // 2 for c, l in casters.items() if c in half) \
-        + sum(l // 3 for c, l in casters.items() if c in third)
+        + sum(l // 3 for c, l in casters.items() if c in third) \
+        + sum(-(-l // 2) for c, l in casters.items() if c in up)
     return _trim(_slot_table("wizard").get(caster_level, [0])) if caster_level else []
 
 

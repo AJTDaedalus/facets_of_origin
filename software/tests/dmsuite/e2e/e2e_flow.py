@@ -2553,3 +2553,128 @@ def test_phase6_sheet_review(server):
         on_screen(ph, alert, "the refusal on a phone")
         fits_a_phone(ph, "the sheet with a refusal")
         browser.close()
+
+
+# an invented pack for the browser (P6-D2: no book content); the same shapes as tests/dmsuite/test_p6_packs.py
+FIXTURE_PACK = {"pack": "fixture", "audience": "all", "entries": [
+    {"kind": "class", "slug": "test-warden", "name": "Test Warden", "data": {
+        "hit_die": 10, "saves": ["con", "wis"], "subclass_level": 2, "asi_levels": [3],
+        "features": [{"level": 1, "name": "Watchful Start", "desc": "A first-level fixture feature."},
+                     {"level": 2, "name": "Warden Style", "slug": "warden-style", "desc": "Pick one fixture style.",
+                      "choose": {"count": 1, "options": [{"slug": "style-a", "name": "Style A"},
+                                                         {"slug": "style-b", "name": "Style B"}]}}],
+        "resources": [{"id": "vigil", "name": "Vigil", "max": {1: 2, 3: 3}, "refill": "short"}]}},
+    {"kind": "subclass", "slug": "test-warden-path", "name": "Test Warden Path", "data": {
+        "class": "test-warden", "features": [{"level": 2, "name": "Path Gift", "desc": "A subclass fixture feature."}],
+        "resources": [{"id": "path-dice", "name": "Path dice", "max": {2: 4}, "die": "d8", "refill": "short"}]}},
+    {"kind": "feat", "slug": "fixture-sturdy", "name": "Fixture Sturdy", "data": {
+        "desc": ["Fixture feat: +2 HP per level."], "hp_per_level": 2}},
+]}
+
+
+def shot(page, name):
+    """A screenshot for the reviewer when DMSUITE_SHOTS names a folder; nothing otherwise."""
+    folder = os.environ.get("DMSUITE_SHOTS")
+    if folder:
+        page.screenshot(path=str(Path(folder) / f"{name}.png"), full_page=True)
+
+
+def test_phase6_packs(server):
+    """T6.21-T6.25: a hill dwarf acolyte fighter made in the builder gets the race's increases, languages and
+    traits and the background's skills; levelled 1 to 4 she picks a fighting style, an archetype and an
+    increase, each shown on the sheet. A class from a private pack levels up with its subclass, its named
+    choice and its resources."""
+    import yaml
+    packs = server.campaigns / "lantern_road" / "packs"
+    packs.mkdir(exist_ok=True)
+    (packs / "fixture.yaml").write_text(yaml.safe_dump(FIXTURE_PACK, sort_keys=False))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+
+        # T6.24: the builder takes base scores and shows what the race adds
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-new").click()
+        p1.get_by_test_id("nc-name").fill("Aria")
+        p1.get_by_test_id("nc-race").select_option("hill-dwarf")
+        expect(p1.get_by_test_id("nc-bonus-con")).to_have_text("+2")
+        expect(p1.get_by_test_id("nc-bonus-wis")).to_have_text("+1")
+        p1.get_by_test_id("nc-background").select_option("acolyte")
+        p1.get_by_test_id("nc-class").select_option("fighter")
+        for a, v in (("str", "15"), ("dex", "14"), ("con", "14")):
+            p1.get_by_test_id(f"nc-{a}").fill(v)
+        p1.get_by_test_id("nc-armor").select_option("chain-mail")
+        p1.get_by_test_id("nc-weapons").select_option("longsword")
+        p1.get_by_test_id("nc-create").click()
+        expect(p1.get_by_test_id("score-con")).to_contain_text("16")
+        expect(p1.get_by_test_id("score-wis")).to_contain_text("11")
+        expect(p1.get_by_test_id("sheet-languages")).to_contain_text("Dwarvish")
+        expect(p1.get_by_test_id("sheet-traits")).to_contain_text("Dwarven Toughness")
+        expect(p1.get_by_test_id("skill-religion")).to_contain_text("+3")          # Int 12, proficient (acolyte)
+        p1.get_by_test_id("tool-new").fill("smith's tools")
+        p1.get_by_test_id("tool-add").click()
+        expect(p1.get_by_test_id("sheet-tools")).to_contain_text("smith's tools")
+        p1.get_by_test_id("lang-new").fill("Elvish")
+        p1.get_by_test_id("lang-add").click()
+        expect(p1.get_by_test_id("sheet-languages")).to_contain_text("Elvish")
+
+        # T6.25: fighter 1 to 2 asks for the fighting style the first level gave
+        p1.get_by_test_id("lvl-start").click()
+        expect(p1.get_by_test_id("lvl-choice-fighter-fighting-style")).to_contain_text("Fighting Style")
+        p1.get_by_test_id("lvl-choice-fighter-fighting-style-0").select_option("fighter-fighting-style-defense")
+        shot(p1, "levelup_fighting_style")
+        p1.get_by_test_id("lvl-apply").click()
+        expect(p1.get_by_test_id("sheet-choices")).to_contain_text("Fighting Style: Defense")
+        expect(p1.get_by_test_id("sheet")).to_contain_text("Fighter 2")
+        # 2 to 3: the archetype
+        p1.get_by_test_id("lvl-start").click()
+        p1.get_by_test_id("lvl-subclass").select_option("champion")
+        expect(p1.get_by_test_id("lvl-choice-fighter-fighting-style")).to_have_count(0)
+        p1.get_by_test_id("lvl-apply").click()
+        expect(p1.get_by_test_id("sheet")).to_contain_text("Fighter 3")
+        expect(p1.get_by_test_id("sheet-features")).to_contain_text("Improved Critical")
+        # 3 to 4: an increase, +2 Strength
+        p1.get_by_test_id("lvl-start").click()
+        expect(p1.get_by_test_id("lvl-asi")).to_be_visible()
+        p1.get_by_test_id("lvl-asi-kind").select_option("feat")
+        expect(p1.get_by_test_id("lvl-feat").locator("option[value='fixture-sturdy']")).to_have_count(1)
+        p1.get_by_test_id("lvl-asi-kind").select_option("plus2")
+        p1.get_by_test_id("lvl-asi-a").select_option("str")
+        shot(p1, "levelup_increase")
+        p1.get_by_test_id("lvl-apply").click()
+        expect(p1.get_by_test_id("sheet")).to_contain_text("Fighter 4")
+        expect(p1.get_by_test_id("score-str")).to_contain_text("17")
+        expect(p1.get_by_test_id("sheet-increases")).to_contain_text("STR +2")
+        shot(p1, "sheet_gains_desktop")
+
+        # the same sheet on a phone fits the screen
+        ph = same_login(browser, p1, p1.url, **PHONE)
+        ph.get_by_test_id("tab-characters").click()
+        ph.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(ph.get_by_test_id("sheet-choices")).to_contain_text("Fighting Style: Defense")
+        fits_a_phone(ph, "the sheet with feats, increases, tools and languages")
+        shot(ph, "sheet_gains_phone")
+        ph.get_by_test_id("lvl-start").click()
+        expect(ph.get_by_test_id("lvl-apply")).to_be_visible()
+        fits_a_phone(ph, "the level-up choices")
+        shot(ph, "levelup_phone")
+
+        # T6.21: a pack class levels up with its subclass, its named choice and its resources
+        p2.get_by_test_id("tab-characters").click()
+        p2.get_by_test_id("char-new").click()
+        p2.get_by_test_id("nc-name").fill("Bram")
+        expect(p2.get_by_test_id("nc-class").locator("option[value='test-warden']")).to_have_count(1)
+        p2.get_by_test_id("nc-class").select_option("test-warden")
+        p2.get_by_test_id("nc-create").click()
+        expect(p2.get_by_test_id("res-left-vigil")).to_have_text("2 of 2 left")
+        expect(p2.get_by_test_id("sheet-features")).to_contain_text("Watchful Start")
+        p2.get_by_test_id("lvl-start").click()
+        p2.get_by_test_id("lvl-subclass").select_option("test-warden-path")
+        p2.get_by_test_id("lvl-choice-warden-style-0").select_option("style-b")
+        shot(p2, "levelup_pack_class")
+        p2.get_by_test_id("lvl-apply").click()
+        expect(p2.get_by_test_id("sheet")).to_contain_text("Test Warden 2")
+        expect(p2.get_by_test_id("res-left-path-dice")).to_have_text("4 of 4 left")
+        expect(p2.get_by_test_id("sheet-choices")).to_contain_text("Warden Style: Style B")
+        expect(p2.get_by_test_id("sheet-features")).to_contain_text("Path Gift")
+        browser.close()

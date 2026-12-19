@@ -114,6 +114,10 @@ def build(app) -> APIRouter:
         sheet = parse(body.sheet, look, old)
         if role not in GM and [c.model_dump() for c in sheet.classes] != [c.model_dump() for c in old.classes]:
             raise HTTPException(403, "players change classes and levels through Level up; GMs can edit them directly")
+        if role not in GM and (sheet.advances, sheet.choices) != (old.advances, old.choices):
+            raise HTTPException(403, "players take increases, feats and choices through Level up; GMs can correct them")
+        if role not in GM:                        # racial bonuses can't be switched on twice (T6.24)
+            sheet = sheet.model_copy(update={"base_abilities": old.base_abilities})
         if ch.version != body.version:                # stale first, so the player is told to reload (review P6)
             raise HTTPException(409, "someone else changed this sheet; reload it and try again")
         if role not in GM and (sheet.xp, sheet.levels_granted) != (old.xp, old.levels_granted):
@@ -137,12 +141,25 @@ def build(app) -> APIRouter:
             await app.state.hub.broadcast(cid, ev)
         return full(ch, look)
 
+    class AdvanceIn(BaseModel):
+        abilities: dict[str, int] = {}
+        feat: str | None = Field(None, max_length=64)
+
+    class ChoiceIn(BaseModel):
+        feature: str = Field(min_length=1, max_length=80)
+        choice: str = Field(min_length=1, max_length=80)
+
     class LevelUp(BaseModel):
         cls: str
         version: int
         subclass: str | None = None
+        advance: AdvanceIn | None = None                    # T6.23: an increase or a feat at an ASI level
+        choices: list[ChoiceIn] = Field([], max_length=20)  # T6.25: the level's named choices
+        spells: list[str] = Field([], max_length=10)        # T6.25: new spells learned with the level
 
-    def plan_level(ch: Character, cls: str, look: Lookup, subclass: str | None = None) -> dict:
+    def plan_level(ch: Character, cls: str, look: Lookup, subclass: str | None = None,
+                   body: "LevelUp | None" = None) -> dict:
+        from dmsuite.rules5e import classes as C
         from dmsuite.rules5e import levelup as LU
         sheet = Sheet.model_validate(ch.sheet)
         if look.get("class", cls) is None:
@@ -152,7 +169,7 @@ def build(app) -> APIRouter:
             raise HTTPException(422, "already level 20")
         current = [c.cls for c in sheet.classes]
         if cls not in current:
-            problems = LU.multiclass_problems(sheet.abilities, current, cls)
+            problems = LU.multiclass_problems(before["abilities"], current, cls, look)
             if problems:
                 raise HTTPException(422, "can't multiclass: " + "; ".join(problems))
         classes = [c.model_copy() for c in sheet.classes]
@@ -162,24 +179,61 @@ def build(app) -> APIRouter:
             classes.append(entry)
         else:
             entry.level += 1
-        sub_at = LU.subclass_level(cls)
+        sub_at = LU.subclass_level(cls, look)
         needs_sub = sub_at is not None and entry.level == sub_at and not entry.subclass
         if needs_sub and subclass:
             if not subclass_belongs(look, cls, subclass):
                 raise HTTPException(422, f"{subclass!r} isn't a {cls} subclass")
             entry.subclass = subclass
-        try:                                  # re-validate the whole sheet: class count, total level
-            after_sheet = Sheet.model_validate({**sheet.model_dump(), "classes": [c.model_dump() for c in classes]})
+        asi = LU.asi_at(cls, entry.level, look)
+        update: dict = {"classes": [c.model_dump() for c in classes]}
+        if body is not None:
+            if body.advance is not None:
+                if not asi:
+                    raise HTTPException(422, f"{cls} level {entry.level} has no ability score improvement")
+                adv = {"cls": cls, "level": entry.level, "abilities": body.advance.abilities,
+                       **({"feat": body.advance.feat} if body.advance.feat else {})}
+                update["advances"] = [*[a.model_dump() for a in sheet.advances], adv]
+            if body.choices:
+                update["choices"] = [*[c.model_dump() for c in sheet.choices],
+                                     *[{"cls": cls, "level": entry.level, **c.model_dump()} for c in body.choices]]
+            if body.spells:
+                update["spells"] = [*[sp.model_dump() for sp in sheet.spells],
+                                    *[{"slug": slug, "cls": cls} for slug in body.spells]]
+        try:                                  # re-validate the whole sheet: class count, total level, choices
+            after_sheet = Sheet.model_validate({**sheet.model_dump(), **update})
+            if body is not None:
+                check_choices(after_sheet, look, sheet)
         except ValidationError as e:
             raise HTTPException(422, "; ".join(x["msg"] for x in e.errors()))
+        except SheetError as e:
+            raise HTTPException(422, str(e))
         after = derive(after_sheet, look)
         mode, _ = A.mode_of(app.state.campaign_meta(ch.campaign_id))
+        limits_before, limits_after = before["spell_limits"].get(cls), after["spell_limits"].get(cls)
+        spells = None
+        if limits_after:
+            was = limits_before or {"max": 0, "cantrips_max": 0}
+            new_known = (limits_after["max"] or 0) - (was.get("max") or 0) if limits_after["kind"] == "known" else \
+                (2 if cls == "wizard" else 0)                                  # a wizard copies two a level
+            spells = {"cls": cls, "kind": limits_after["kind"], "new_spells": max(0, new_known),
+                      "new_cantrips": max(0, limits_after["cantrips_max"] - (was.get("cantrips_max") or 0)),
+                      "max_level": limits_after["max_level"]}
+        feats = []
+        if asi:
+            for slug, d in look.all("feat"):
+                short = C.prereq_problems(d, before["abilities"])
+                inc = d.get("ability_increase")
+                feats.append({"slug": slug, "name": d.get("name", slug), "ok": not short,
+                              "why": f"needs {' and '.join(short)}" if short else "", "increase": inc or None,
+                              "desc": C._desc(d.get("desc"))[:3]})
         return {"sheet": after_sheet, "advancement": A.readiness(before["level"], sheet.xp, sheet.levels_granted, mode), "entry": entry, "new_level": after["level"], "class_level": entry.level,
                 "hp_gain": after["max_hp"] - before["max_hp"], "pb_change": after["pb"] - before["pb"],
                 "slots_before": before["slots"], "slots_after": after["slots"],
-                "asi": LU.asi_at(cls, entry.level),
-                "features": LU.features_at(cls, entry.level, entry.subclass or subclass),
-                "needs_subclass": needs_sub, "subclass_options": LU.subclass_options(cls) if needs_sub else []}
+                "asi": asi, "feats": feats, "abilities": before["abilities"],
+                "features": LU.features_at(cls, entry.level, entry.subclass or subclass, look),
+                "choices": C.open_choices(entry, entry.level, sheet.choices, look), "spells": spells,
+                "needs_subclass": needs_sub, "subclass_options": LU.subclass_options(cls, look) if needs_sub else []}
 
     @r.get("/{char_id}/level-up")
     def preview(cid: int, char_id: int, cls: str, subclass: str | None = None, user: User = Depends(current_user)):
@@ -189,10 +243,9 @@ def build(app) -> APIRouter:
 
     @r.post("/{char_id}/level-up")
     async def apply_level(cid: int, char_id: int, body: LevelUp, user: User = Depends(current_user)):
-        from dmsuite.rules5e import levelup as LU
         ch, _ = load(cid, char_id, user, write=True)
         look = lookup(cid)
-        plan = plan_level(ch, body.cls, look, body.subclass)
+        plan = plan_level(ch, body.cls, look, body.subclass, body)
         if plan["needs_subclass"] and not body.subclass:
             options = ", ".join(sorted(o["slug"] for o in plan["subclass_options"]))
             raise HTTPException(422, f"pick a subclass for {body.cls}: {options}")

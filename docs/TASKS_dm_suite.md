@@ -261,5 +261,5 @@ The owner ruled that the suite's sheet is the table's live sheet (P6-D1), so the
 | T6.25 | Level-up choices | Level-up records the choices the level asks for: subclass, ASI or feat, new spells known, and the class's named choices from data (fighting style, expertise, invocations, maneuvers, metamagic), as a list of `{feature, choice}`. The sheet shows them. Browser flow: a fighter levelled 1 to 4 picks a fighting style, an archetype and an increase |
 
 - T6.16–T6.20 merged as #76 after review S1–S15.
-- T6.21–T6.25 on `feat/dmsuite-p6-packs`.
+- T6.21–T6.25 done on `feat/dmsuite-p6-packs` (LOG "Phase 6.6"), awaiting review.
 
