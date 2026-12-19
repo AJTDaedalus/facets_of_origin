@@ -13,7 +13,7 @@ from functools import lru_cache
 from dmsuite.compendium.fetch_srd import DATA_DIR
 from dmsuite.importer.monsters import is_heading
 from dmsuite.importer.spells import heading_name
-from dmsuite.importer.text import Line, Result, clean, join, slug, squash, title
+from dmsuite.importer.text import Line, Result, clean, failed, join, slug, squash, title
 from dmsuite.rules5e.core import SKILLS
 
 ABILITIES = {"strength": "str", "dexterity": "dex", "constitution": "con", "intelligence": "int",
@@ -86,46 +86,49 @@ TYPE_LINE = re.compile(r"^(Armor|Weapon|Wondrous\s+item|Potion|Ring|Rod|Scroll|S
 def parse_items(lines: list[Line]) -> Result:
     res = Result()
     for head, page, body in _sections(lines):
-        filled = [b.strip() for b in body if b.strip()]
-        if not filled:
-            continue
-        # the type line can wrap ("Wondrous item, rare (requires" / "attunement)")
-        first = filled[0] if "(" not in filled[0] or ")" in filled[0].split("(")[-1] else \
-            filled[0] + " " + filled[1] if len(filled) > 1 else filled[0]
-        m = TYPE_LINE.match(first)
-        if not m:
-            continue
-        name = title(head)
-        kind = re.sub(r"\s+", " ", m.group(1).lower())
-        rarity = re.sub(r"\s+", " ", m.group(3).lower())
-        rest = m.group(4)
-        typeline = clean(first)
-        typeline = typeline[:1].upper() + typeline[1:]
-        n_type = 2 if first != filled[0] else 1
-        text_lines = body[[i for i, b in enumerate(body) if b.strip()][n_type - 1] + 1:]
-        desc = paragraphs(text_lines)
-        cat = ITEM_TYPES[kind]
-        data: dict = {
-            "name": name,
-            "equipment_category": {"index": cat, "name": title(cat.replace("-", " ")),
-                                   "url": f"/api/2014/equipment-categories/{cat}"},
-            "rarity": {"name": "Varies" if "varies" in rarity else title(rarity)},
-            "desc": [typeline] + desc, "_kind": "magic-item",
-        }
-        att = re.search(r"requires\s+attunement(\s+by\s+[^)]*)?", rest, re.I)
-        if att:
-            data["attunement"] = clean(att.group(1)) if att.group(1) else True
-        full = " ".join(desc)
-        ch = re.search(r"\bhas\s+(\d+)\s+charges?\b", full)
-        if ch:
-            data["charges"] = int(ch.group(1))
-            rg = re.search(r"regains\s+(.{1,30}?)\s+expended\s+charges?\s+(daily\s+at\s+\w+|each\s+\w+)", full)
-            if rg:
-                data["recharge"] = f"{clean(rg.group(1))} {rg.group(2)}"
-            else:
-                res.warnings.append((f"page {page} ({name})", "has charges but how they come back wasn't read"))
-        data["index"] = slug(name)
-        res.entries.append(data)
+        try:
+            filled = [b.strip() for b in body if b.strip()]
+            if not filled:
+                continue
+            # the type line can wrap ("Wondrous item, rare (requires" / "attunement)")
+            first = filled[0] if "(" not in filled[0] or ")" in filled[0].split("(")[-1] else \
+                filled[0] + " " + filled[1] if len(filled) > 1 else filled[0]
+            m = TYPE_LINE.match(first)
+            if not m:
+                continue
+            name = title(head)
+            kind = re.sub(r"\s+", " ", m.group(1).lower())
+            rarity = re.sub(r"\s+", " ", m.group(3).lower())
+            rest = m.group(4)
+            typeline = clean(first)
+            typeline = typeline[:1].upper() + typeline[1:]
+            n_type = 2 if first != filled[0] else 1
+            text_lines = body[[i for i, b in enumerate(body) if b.strip()][n_type - 1] + 1:]
+            desc = paragraphs(text_lines)
+            cat = ITEM_TYPES[kind]
+            data: dict = {
+                "name": name,
+                "equipment_category": {"index": cat, "name": title(cat.replace("-", " ")),
+                                       "url": f"/api/2014/equipment-categories/{cat}"},
+                "rarity": {"name": "Varies" if "varies" in rarity else title(rarity)},
+                "desc": [typeline] + desc, "_kind": "magic-item",
+            }
+            att = re.search(r"requires\s+attunement(\s+by\s+[^)]*)?", rest, re.I)
+            if att:
+                data["attunement"] = clean(att.group(1)) if att.group(1) else True
+            full = " ".join(desc)
+            ch = re.search(r"\bhas\s+(\d+)\s+charges?\b", full)
+            if ch:
+                data["charges"] = int(ch.group(1))
+                rg = re.search(r"regains\s+(.{1,30}?)\s+expended\s+charges?\s+(daily\s+at\s+\w+|each\s+\w+)", full)
+                if rg:
+                    data["recharge"] = f"{clean(rg.group(1))} {rg.group(2)}"
+                else:
+                    res.warnings.append((f"page {page} ({name})", "has charges but how they come back wasn't read"))
+            data["index"] = slug(name)
+            res.entries.append(data)
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
     return _dedupe(res)
 
 
@@ -188,40 +191,43 @@ def parse_feats(lines: list[Line]) -> Result:
         return bool(re.match(r"Prerequisites?\s*[:;]", filled, re.I) or re.search(r"following\s+benefits?", filled, re.I))
 
     for n, (head, page, body) in enumerate(secs):
-        filled = [b.strip() for b in body if b.strip()]
-        if not filled or (region and n not in region):
-            continue
-        pre = None
-        start = 0
-        m = re.match(r"Prerequisites?\s*[:;]\s*(.*)", filled[0], re.I)
-        if m:
-            pre = clean(m.group(1))
-            start = 1
-            # a class option's prerequisite (a level, a pact, a cantrip) isn't a feat's
-            if re.search(r"\b\d+\s*(?:st|nd|rd|th)[\s-]+level\b|\bpact\b|\bcantrip\b|\bfeature\b", pre, re.I):
+        try:
+            filled = [b.strip() for b in body if b.strip()]
+            if not filled or (region and n not in region):
                 continue
-        text = _norm(" ".join(filled[start:]))
-        if pre is None and not re.search(r"following\s+benefits?", text, re.I) and not (
-                region and marked(n - 1) and marked(n + 1)):
-            # in a feats chapter, an unmarked feat sits between marked ones; anywhere else it needs the mark
-            continue
-        if len(text) < 40 or (pre is None and LEVEL.search(text[:200])) or TYPE_LINE.match(filled[0]):
-            continue                     # a class feature offering benefits names its level; a feat doesn't
-        name = title(head)
-        desc_lines = body[[i for i, b in enumerate(body) if b.strip()][start]:] if start else body
-        data: dict = {"name": name, "desc": paragraphs(desc_lines), "_kind": "feat"}
-        if pre:
-            data["prerequisite"] = pre
-            sc = re.findall(ABILITY + r"(?:\s+or\s+" + ABILITY + r")?\s+(\d+)\s+or\s+higher", pre, re.I)
-            if len(sc) == 1 and not sc[0][1]:
-                data["prerequisites"] = {ABILITIES[sc[0][0].lower()]: int(sc[0][2])}
-        inc = _increase(text)
-        if inc:
-            data["ability_increase"] = inc
-        elif re.search(r"increase\s+your", text, re.I):
-            res.warnings.append((f"page {page} ({name})", "an ability increase wasn't read; kept as text"))
-        data["index"] = slug(name)
-        res.entries.append(data)
+            pre = None
+            start = 0
+            m = re.match(r"Prerequisites?\s*[:;]\s*(.*)", filled[0], re.I)
+            if m:
+                pre = clean(m.group(1))
+                start = 1
+                # a class option's prerequisite (a level, a pact, a cantrip) isn't a feat's
+                if re.search(r"\b\d+\s*(?:st|nd|rd|th)[\s-]+level\b|\bpact\b|\bcantrip\b|\bfeature\b", pre, re.I):
+                    continue
+            text = _norm(" ".join(filled[start:]))
+            if pre is None and not re.search(r"following\s+benefits?", text, re.I) and not (
+                    region and marked(n - 1) and marked(n + 1)):
+                # in a feats chapter, an unmarked feat sits between marked ones; anywhere else it needs the mark
+                continue
+            if len(text) < 40 or (pre is None and LEVEL.search(text[:200])) or TYPE_LINE.match(filled[0]):
+                continue                     # a class feature offering benefits names its level; a feat doesn't
+            name = title(head)
+            desc_lines = body[[i for i, b in enumerate(body) if b.strip()][start]:] if start else body
+            data: dict = {"name": name, "desc": paragraphs(desc_lines), "_kind": "feat"}
+            if pre:
+                data["prerequisite"] = pre
+                sc = re.findall(ABILITY + r"(?:\s+or\s+" + ABILITY + r")?\s+(\d+)\s+or\s+higher", pre, re.I)
+                if len(sc) == 1 and not sc[0][1]:
+                    data["prerequisites"] = {ABILITIES[sc[0][0].lower()]: int(sc[0][2])}
+            inc = _increase(text)
+            if inc:
+                data["ability_increase"] = inc
+            elif re.search(r"increase\s+your", text, re.I):
+                res.warnings.append((f"page {page} ({name})", "an ability increase wasn't read; kept as text"))
+            data["index"] = slug(name)
+            res.entries.append(data)
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
     return _dedupe(res)
 
 
@@ -263,8 +269,15 @@ def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
         counts[squash(head)] = counts.get(squash(head), 0) + 1
 
     entry_level: dict[str, int] = {}
+    sub_page = 0
 
     def close():
+        try:
+            _close()
+        except Exception as e:             # review I3: lose this subclass, keep the run
+            res.skipped.append((f"page {sub_page} ({sub['name']})", failed(e)))
+
+    def _close():
         if sub is None:
             return
         if not sub["features"]:
@@ -283,46 +296,50 @@ def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
         res.entries.append(sub)
 
     for head, page, body in secs:
-        if counts[squash(head)] >= 4 or re.match(r"PART\s*[\dIl1]\b", head.strip()):
-            continue                                       # a running head
-        head = re.sub(r"\s+FEATURES$", "", re.sub(r"\s{2,}", " ", head.strip()))
-        g = _group_class(head)
-        if g and not cls:
-            close()
-            sub, current_cls = None, g
-            continue
-        if _class_heading(head) and not cls:
-            close()
-            sub, current_cls = None, None
-            continue
-        if not current_cls:
-            continue
-        filled = [b.strip() for b in body if b.strip()]
-        text = " ".join(filled)
-        if re.search(r"\bSPELLS?\b", head) and sub is not None:
-            table = {}
-            for row in filled:
-                m = SPELL_ROW.match(row)
-                if m:
-                    names = [clean(x).lower() for x in re.split(r",|\band\b", m.group(2)) if clean(x)]
-                    table[int(m.group(1))] = names
-            if table:
-                sub["spells_by_level"] = table
+        try:
+            if counts[squash(head)] >= 4 or re.match(r"PART\s*[\dIl1]\b", head.strip()):
+                continue                                       # a running head
+            head = re.sub(r"\s+FEATURES$", "", re.sub(r"\s{2,}", " ", head.strip()))
+            g = _group_class(head)
+            if g and not cls:
+                close()
+                sub, current_cls = None, g
                 continue
-        lv = LEVEL.search(text[:300])
-        if lv and sub is not None:
-            sub["features"].append({"level": int(lv.group(1)), "name": heading_name(head), "desc": paragraphs(body)})
-            continue
-        if not lv and len(text) >= 40 and not re.search(r"\bSPELLS?\b|\d", head):
-            close()
-            sub = {"name": heading_name(head), "class": current_cls, "desc": paragraphs(body), "features": [],
-                   "_kind": "subclass"}
-            continue
-        if sub is not None and sub["features"]:
-            # a feature with no level of its own comes with the one before it
-            sub["features"].append({"level": sub["features"][-1]["level"], "name": heading_name(head),
-                                    "desc": paragraphs(body)})
-            res.warnings.append((f"page {page} ({title(head)})", "no level in the text; given the level before it"))
+            if _class_heading(head) and not cls:
+                close()
+                sub, current_cls = None, None
+                continue
+            if not current_cls:
+                continue
+            filled = [b.strip() for b in body if b.strip()]
+            text = " ".join(filled)
+            if re.search(r"\bSPELLS?\b", head) and sub is not None:
+                table = {}
+                for row in filled:
+                    m = SPELL_ROW.match(row)
+                    if m:
+                        names = [clean(x).lower() for x in re.split(r",|\band\b", m.group(2)) if clean(x)]
+                        table[int(m.group(1))] = names
+                if table:
+                    sub["spells_by_level"] = table
+                    continue
+            lv = LEVEL.search(text[:300])
+            if lv and sub is not None:
+                sub["features"].append({"level": int(lv.group(1)), "name": heading_name(head), "desc": paragraphs(body)})
+                continue
+            if not lv and len(text) >= 40 and not re.search(r"\bSPELLS?\b|\d", head):
+                close()
+                sub_page = page
+                sub = {"name": heading_name(head), "class": current_cls, "desc": paragraphs(body), "features": [],
+                       "_kind": "subclass"}
+                continue
+            if sub is not None and sub["features"]:
+                # a feature with no level of its own comes with the one before it
+                sub["features"].append({"level": sub["features"][-1]["level"], "name": heading_name(head),
+                                        "desc": paragraphs(body)})
+                res.warnings.append((f"page {page} ({title(head)})", "no level in the text; given the level before it"))
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
     close()
     return _dedupe(res)
 
@@ -394,23 +411,26 @@ def parse_races(lines: list[Line]) -> Result:
     res = Result()
     race = None
     for head, page, body in _sections(lines):
-        where = f"page {page} ({title(head)})"
-        m = re.match(r"(.+?)\s+TRAITS$", head.strip(), re.I)
-        traits = _traits(body)
-        if m:
-            race = title(m.group(1)).replace("- ", "-")
-            if not any(squash(_norm(n)) in PLAIN_TRAITS for n, _ in traits):
-                race = None
+        try:
+            where = f"page {page} ({title(head)})"
+            m = re.match(r"(.+?)\s+TRAITS$", head.strip(), re.I)
+            traits = _traits(body)
+            if m:
+                race = title(m.group(1)).replace("- ", "-")
+                if not any(squash(_norm(n)) in PLAIN_TRAITS for n, _ in traits):
+                    race = None
+                    continue
+                data = _race_data(traits, where, res)
+                data.update(name=race, index=slug(race), _kind="race")
+                res.entries.append(data)
                 continue
-            data = _race_data(traits, where, res)
-            data.update(name=race, index=slug(race), _kind="race")
-            res.entries.append(data)
-            continue
-        if race and any(squash(_norm(n)) == "abilityscoreincrease" for n, _ in traits):
-            name = title(head).replace("- ", "-")
-            data = _race_data(traits, where, res)
-            data.update(name=name, index=slug(name), race=slug(race), _kind="subrace")
-            res.entries.append(data)
+            if race and any(squash(_norm(n)) == "abilityscoreincrease" for n, _ in traits):
+                name = title(head).replace("- ", "-")
+                data = _race_data(traits, where, res)
+                data.update(name=name, index=slug(name), race=slug(race), _kind="subrace")
+                res.entries.append(data)
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
     return _dedupe(res)
 
 
@@ -448,50 +468,53 @@ def parse_backgrounds(lines: list[Line]) -> Result:
               if any(squash(b).startswith("skillprof") and ":" in b for b in body[:60])]
     for n, i in enumerate(starts):
         head, page, body = secs[i]
-        name = title(re.sub(r"\s{2,}", " ", head))
-        if re.match(r"(FEATURE|VARIANT|SUGGESTED|PART\b|CUSTOMIZ|EQUIPMENT|SPECIALTY)", head.strip(), re.I) or \
-                re.search(r"BACKGROUND|CHARACTERISTICS", head, re.I):
-            # the scan lost the background's own heading; the label sits under a sub-heading
-            name = f"Untitled Background Page {page}"
-            res.warnings.append((f"page {page}", f"the title is missing; named {name!r} for you to rename"))
-        where = f"page {page} ({name})"
-        stop = starts[n + 1] if n + 1 < len(starts) else min(len(secs), i + 6)
-        labels: dict[str, str] = {}
-        rest: list[str] = []
-        last = None
-        for b in body:
-            m = LABEL.match(_label(b.strip()))
-            if m:
-                last = squash(m.group(1))
-                labels[last] = m.group(2).strip()
-            elif last and b.strip() and not labels[last].endswith(".") and len(labels) < 4 and \
-                    not rest:
-                labels[last] += " " + b.strip()
-            else:
-                last = None
-                rest.append(b)
-        data: dict = {"name": name, "_kind": "background"}
-        skills = [_skill(s) for s in re.split(r",\s*|\s+and\s+", labels.get("skillproficiencies", "")) if s.strip()]
-        data["skills"] = [s for s in skills if s in SKILLS]
-        if len(data["skills"]) != len(skills):
-            res.warnings.append((where, "a skill wasn't recognised; it stays in the text"))
-        tools = labels.get("toolproficiencies", "")
-        if tools and not re.match(r"(none|one|two|any)\b", tools, re.I):
-            data["tools"] = [clean(t) for t in re.split(r",\s*|\s+and\s+", tools) if clean(t)]
-        langs = labels.get("languages", "")
-        lc = re.match(r"(one|two|three)\b.*choice", langs, re.I)
-        if lc:
-            data["language_choices"] = NUMBERS[lc.group(1).lower()]
-        elif langs and not re.match(r"none", langs, re.I):
-            data["languages"] = [clean(x) for x in re.split(r",\s*|\s+and\s+", langs) if clean(x)]
-        desc = paragraphs(rest)
-        for lab in ("skillproficiencies", "toolproficiencies", "languages", "equipment"):
-            if lab in labels:
-                desc.append(f"{dict(skillproficiencies='Skill Proficiencies', toolproficiencies='Tool Proficiencies', languages='Languages', equipment='Equipment')[lab]}: {clean(labels[lab])}")
-        for h2, _, b2 in secs[i + 1:stop]:
-            desc.append(title(re.sub(r"^FEATURE\s*:\s*", "Feature: ", h2.strip(), flags=re.I)))
-            desc += paragraphs(b2)
-        data["desc"] = desc
-        data["index"] = slug(name)
-        res.entries.append(data)
+        try:
+            name = title(re.sub(r"\s{2,}", " ", head))
+            if re.match(r"(FEATURE|VARIANT|SUGGESTED|PART\b|CUSTOMIZ|EQUIPMENT|SPECIALTY)", head.strip(), re.I) or \
+                    re.search(r"BACKGROUND|CHARACTERISTICS", head, re.I):
+                # the scan lost the background's own heading; the label sits under a sub-heading
+                name = f"Untitled Background Page {page}"
+                res.warnings.append((f"page {page}", f"the title is missing; named {name!r} for you to rename"))
+            where = f"page {page} ({name})"
+            stop = starts[n + 1] if n + 1 < len(starts) else min(len(secs), i + 6)
+            labels: dict[str, str] = {}
+            rest: list[str] = []
+            last = None
+            for b in body:
+                m = LABEL.match(_label(b.strip()))
+                if m:
+                    last = squash(m.group(1))
+                    labels[last] = m.group(2).strip()
+                elif last and b.strip() and not labels[last].endswith(".") and len(labels) < 4 and \
+                        not rest:
+                    labels[last] += " " + b.strip()
+                else:
+                    last = None
+                    rest.append(b)
+            data: dict = {"name": name, "_kind": "background"}
+            skills = [_skill(s) for s in re.split(r",\s*|\s+and\s+", labels.get("skillproficiencies", "")) if s.strip()]
+            data["skills"] = [s for s in skills if s in SKILLS]
+            if len(data["skills"]) != len(skills):
+                res.warnings.append((where, "a skill wasn't recognised; it stays in the text"))
+            tools = labels.get("toolproficiencies", "")
+            if tools and not re.match(r"(none|one|two|any)\b", tools, re.I):
+                data["tools"] = [clean(t) for t in re.split(r",\s*|\s+and\s+", tools) if clean(t)]
+            langs = labels.get("languages", "")
+            lc = re.match(r"(one|two|three)\b.*choice", langs, re.I)
+            if lc:
+                data["language_choices"] = NUMBERS[lc.group(1).lower()]
+            elif langs and not re.match(r"none", langs, re.I):
+                data["languages"] = [clean(x) for x in re.split(r",\s*|\s+and\s+", langs) if clean(x)]
+            desc = paragraphs(rest)
+            for lab in ("skillproficiencies", "toolproficiencies", "languages", "equipment"):
+                if lab in labels:
+                    desc.append(f"{dict(skillproficiencies='Skill Proficiencies', toolproficiencies='Tool Proficiencies', languages='Languages', equipment='Equipment')[lab]}: {clean(labels[lab])}")
+            for h2, _, b2 in secs[i + 1:stop]:
+                desc.append(title(re.sub(r"^FEATURE\s*:\s*", "Feature: ", h2.strip(), flags=re.I)))
+                desc += paragraphs(b2)
+            data["desc"] = desc
+            data["index"] = slug(name)
+            res.entries.append(data)
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
     return _dedupe(res)

@@ -26,6 +26,9 @@ class Line:
     row: int = 0          # the line's row on its page, so "above" can be asked across columns
 
 
+PDFTOTEXT_TIMEOUT = 600            # seconds; a whole book takes a few
+
+
 def read_source(path: Path) -> str:
     """The book's text: a .txt as it is, a PDF through `pdftotext -layout`."""
     path = Path(path)
@@ -35,7 +38,12 @@ def read_source(path: Path) -> str:
         exe = shutil.which("pdftotext")
         if not exe:
             raise SourceError("pdftotext isn't installed (poppler-utils); extract the text yourself and pass the .txt")
-        done = subprocess.run([exe, "-layout", str(path), "-"], capture_output=True)
+        try:     # an absolute path, so a file named like an option ("-upw.pdf") is read as a file (review N6)
+            done = subprocess.run([exe, "-layout", str(path.resolve()), "-"], capture_output=True,
+                                  timeout=PDFTOTEXT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise SourceError(f"pdftotext took over {PDFTOTEXT_TIMEOUT} s on {path.name}; extract the text "
+                              "yourself and pass the .txt") from None
         if done.returncode != 0:
             raise SourceError(f"pdftotext couldn't read {path.name}: {done.stderr.decode(errors='replace')[:200]}")
         return done.stdout.decode("utf-8", errors="replace")
@@ -206,6 +214,11 @@ def title(s: str) -> str:
         else:
             out.append("-".join(p[:1].upper() + p[1:].lower() for p in lw.split("-")) if lw else lw)
     return " ".join(out)
+
+
+def failed(e: Exception) -> str:
+    """A skip's reason for an entry whose parse raised (review I3)."""
+    return f"couldn't be read ({type(e).__name__}: {str(e)[:120]})"
 
 
 @dataclass

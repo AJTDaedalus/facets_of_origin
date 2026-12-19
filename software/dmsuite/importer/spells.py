@@ -14,7 +14,7 @@ from functools import lru_cache
 from dmsuite.compendium.fetch_srd import DATA_DIR
 from dmsuite.importer.mend import known, mend
 from dmsuite.importer.monsters import damage_type, is_heading
-from dmsuite.importer.text import Line, Result, clean, join, loose, slug, squash, title
+from dmsuite.importer.text import Line, Result, clean, failed, join, loose, slug, squash, title
 
 SCHOOLS = ("abjuration", "conjuration", "divination", "enchantment", "evocation", "illusion", "necromancy",
            "transmutation")
@@ -234,6 +234,9 @@ def _mechanics(level: int, desc: str) -> dict:
     return out
 
 
+LONG_LINE = 400                    # no narrow column of names runs this wide
+
+
 def _subcolumns(texts: list[str]) -> list[str]:
     """A column holding narrower columns of names (a spell list set four across a page), read one narrow
     column at a time. A narrow column starts where many lines have text start after a run of spaces."""
@@ -242,6 +245,8 @@ def _subcolumns(texts: list[str]) -> list[str]:
         return texts
     starts: dict[int, int] = {}
     for t in filled:
+        if len(t) > LONG_LINE:
+            continue
         for m in re.finditer(r"(?:^|\s{3,})(\S)", t):
             starts[m.start(1)] = starts.get(m.start(1), 0) + 1
     xs: list[int] = []
@@ -255,6 +260,9 @@ def _subcolumns(texts: list[str]) -> list[str]:
         return texts
     cols: list[list[str]] = [[] for _ in range(len(xs) + 1)]
     for t in texts:
+        if len(t) > LONG_LINE:            # a damaged page's run-on line stays whole (review N8)
+            cols[0].append(t.strip())
+            continue
         cuts = [0]
         for x in xs:
             # cut at the run of spaces nearest the narrow column's start
@@ -360,63 +368,66 @@ def parse(lines: list[Line]) -> Result:
     for n, i in enumerate(starts):
         name, _ = names[n]
         where = f"page {lines[i].page}" + (f" ({name})" if name else "")
-        if not name:
-            res.skipped.append((where, "no name above the spell"))
-            continue
-        level, school, ritual = level_line(lines[i].text)
-        stop = names[n + 1][1] if n + 1 < len(starts) else len(lines)
-        fields: dict[str, str] = {}
-        body: list[str] = []
-        last = None
-        for ln in lines[i + 1:stop]:
-            t = ln.text
-            f = _field(t) if len(fields) < 4 else None
-            if f and f[0] not in fields:
-                last = f[0]
-                fields[last] = f[1]
+        try:
+            if not name:
+                res.skipped.append((where, "no name above the spell"))
                 continue
-            if len(fields) < 4 and last and t.strip():
-                fields[last] = join([fields[last], t.strip()])
+            level, school, ritual = level_line(lines[i].text)
+            stop = names[n + 1][1] if n + 1 < len(starts) else len(lines)
+            fields: dict[str, str] = {}
+            body: list[str] = []
+            last = None
+            for ln in lines[i + 1:stop]:
+                t = ln.text
+                f = _field(t) if len(fields) < 4 else None
+                if f and f[0] not in fields:
+                    last = f[0]
+                    fields[last] = f[1]
+                    continue
+                if len(fields) < 4 and last and t.strip():
+                    fields[last] = join([fields[last], t.strip()])
+                    continue
+                if len(fields) == 4 and is_heading(t.strip()) and body:
+                    if re.fullmatch(r"[A-Za-z]+\s+Spells?", t.strip(), re.I) or \
+                            re.match(r"(CHAPTER|APPENDIX)\b", t.strip(), re.I):
+                        break
+                if sum(1 for b in body if b.strip()) >= 120:
+                    break                        # no spell runs this long; the rest is another part of the book
+                body.append(t)
+            missing = [label for key, label in FIELDS if key not in fields]
+            if missing:
+                res.skipped.append((where, f"no {missing[0]} line"))
                 continue
-            if len(fields) == 4 and is_heading(t.strip()) and body:
-                if re.fullmatch(r"[A-Za-z]+\s+Spells?", t.strip(), re.I) or \
-                        re.match(r"(CHAPTER|APPENDIX)\b", t.strip(), re.I):
-                    break
-            if sum(1 for b in body if b.strip()) >= 120:
-                break                        # no spell runs this long; the rest is another part of the book
-            body.append(t)
-        missing = [label for key, label in FIELDS if key not in fields]
-        if missing:
-            res.skipped.append((where, f"no {missing[0]} line"))
-            continue
-        text = "\n".join(body)
-        paras = _paragraphs(body)
-        higher = [p for p in paras if re.match(r"At\s+H\S{3,6}\s+Leve\S{0,2}\s*\.", p, re.I)]
-        desc = [p for p in paras if p not in higher]
-        comps, material = _components(fields["components"])
-        duration, conc = _duration(_value(fields["duration"]))
-        data: dict = {
-            "name": name, "level": level,
-            "school": {"index": school, "name": school.title(), "url": f"/api/2014/magic-schools/{school}"},
-            "casting_time": _value(fields["casting_time"]), "range": _value(fields["range"]),
-            "components": comps, "duration": duration, "concentration": conc, "ritual": ritual,
-            "desc": desc,
-        }
-        if material:
-            data["material"] = material
-        if higher:
-            data["higher_level"] = [re.sub(r"^At\s+H\S{3,6}\s+Leve\S{0,2}\s*\.\s*", "", h, flags=re.I) for h in higher]
-        data.update(_mechanics(level, " ".join(desc)))
-        key = squash(name)
-        data["_key"], data["_where"] = key, where
-        s = slug(name)
-        if s in seen:
-            res.skipped.append((where, "a second spell with this name"))
-            continue
-        seen.add(s)
-        data["index"] = s
-        del text
-        res.entries.append(data)
+            text = "\n".join(body)
+            paras = _paragraphs(body)
+            higher = [p for p in paras if re.match(r"At\s+H\S{3,6}\s+Leve\S{0,2}\s*\.", p, re.I)]
+            desc = [p for p in paras if p not in higher]
+            comps, material = _components(fields["components"])
+            duration, conc = _duration(_value(fields["duration"]))
+            data: dict = {
+                "name": name, "level": level,
+                "school": {"index": school, "name": school.title(), "url": f"/api/2014/magic-schools/{school}"},
+                "casting_time": _value(fields["casting_time"]), "range": _value(fields["range"]),
+                "components": comps, "duration": duration, "concentration": conc, "ritual": ritual,
+                "desc": desc,
+            }
+            if material:
+                data["material"] = material
+            if higher:
+                data["higher_level"] = [re.sub(r"^At\s+H\S{3,6}\s+Leve\S{0,2}\s*\.\s*", "", h, flags=re.I) for h in higher]
+            data.update(_mechanics(level, " ".join(desc)))
+            key = squash(name)
+            data["_key"], data["_where"] = key, where
+            s = slug(name)
+            if s in seen:
+                res.skipped.append((where, "a second spell with this name"))
+                continue
+            seen.add(s)
+            data["index"] = s
+            del text
+            res.entries.append(data)
+        except Exception as e:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((where, failed(e)))
     keys = {e["_key"] for e in res.entries}
     members = {c: _resolve(v, keys) for c, v in lists.items()}
     for e in res.entries:

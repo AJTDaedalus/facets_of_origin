@@ -1309,3 +1309,23 @@ only:
 
 Before the commit: `pytest tests/test_no_private_canon.py` passed, and the staged diff was searched for every
 name in the private packs that isn't in the bundled SRD. The few hits were ordinary words or SRD names.
+
+### 6.4 review fixes, 2026-12-19
+
+The review (`docs/REVIEW_dmsuite_p6_import.md`) found five important problems, and all five are fixed with
+regression tests in `tests/dmsuite/test_p6_import_review.py`. The git-repository refusal now follows links,
+and `write_pack` checks the pack folder, the pack file and the report itself. An imported pack carries an
+`imported` mark, and an import won't overwrite a pack without it (a hand-made pack, or one edited in the
+homebrew editor, which drops the mark) unless `--replace` is given. A re-run keeps the pack's audience unless
+told otherwise, and the report says when it's `all` or has changed. One unreadable block or entry is now
+skipped with its page named, where before a bad challenge rating could end the run. The monster
+parser warns, keeping the value it read, when hit points aren't the dice's average, XP doesn't fit the
+challenge rating, a modifier doesn't fit its score, or an AC or attack bonus is out of range. The report
+lists every entry that replaces a bundled SRD entry or shares a slug with another pack. Most nits are fixed
+too. The review's Outcomes section says which were left and why.
+
+The private run was repeated. With the first run's flags every pack was refused, as it should be, because
+the old packs had no mark. With `--replace`, and once more with no extra flags, every pack was rewritten
+and loads with no errors. The shares read, skipped and matched against the SRD are the same as before. The
+new checks flag about 3% of the monster blocks for their numbers, and they mark about half of the monster
+blocks and about four in five of the spells and magic items as replacing an SRD entry.

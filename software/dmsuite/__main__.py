@@ -5,6 +5,7 @@ python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, i
 python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)
 python -m dmsuite print CAMPAIGN (--path P ... | --kind K) [--version gm|players] --out FILE.pdf
 python -m dmsuite import BOOK --kind K --pack NAME --campaign FOLDER [--dry-run] [--pages A-B] [--class C]
+                 [--audience gm|all] [--replace]
                                                  a book into a private pack (see dmsuite/importer/run.py)"""
 import argparse
 import sys
@@ -40,10 +41,11 @@ def main(argv=None) -> int:
     im.add_argument("--kind", required=True)
     im.add_argument("--pack", required=True)
     im.add_argument("--campaign", required=True)
-    im.add_argument("--audience", default="gm")
+    im.add_argument("--audience")
     im.add_argument("--pages")
     im.add_argument("--class", dest="cls")
     im.add_argument("--dry-run", action="store_true")
+    im.add_argument("--replace", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "import":
         from dmsuite.importer.run import main as import_main

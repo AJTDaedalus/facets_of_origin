@@ -225,11 +225,27 @@ with `audience: gm`, so only the GM sees it until they change that. If the folde
 one is written, marked private. A report goes beside the pack as `<pack>.report.txt`, listing what was read,
 what was skipped and why, and what was guessed (an untitled block, a level taken from a class list).
 `--dry-run` prints the report and writes nothing. Running it again replaces the pack in one step.
-`--pages 12-40` reads part of a book, `--audience all` shares the pack with players, and `--class wizard`
-names the class for subclasses whose group heading isn't an SRD term.
+`--pages 12-40` reads part of a PDF (a text file needs form feeds between its pages for that), `--audience
+all` shares the pack with players and prints a notice saying so, and `--class wizard` names the class for
+subclasses whose group heading isn't an SRD term.
+
+An imported pack carries a top-level `imported: {book, kind}` key, which the loader reads past. A re-run
+replaces only a pack with that mark. A pack made or edited in the homebrew editor loses the mark (an edit
+drops it), and the import refuses to overwrite it unless `--replace` is given. Without `--audience`, a re-run
+keeps the existing pack's audience, and the report says what the audience is whenever it's `all` or has
+changed. Run imports while the server is idle: the importer doesn't take the server's write lock, so an
+import landing in the middle of a homebrew edit to the same pack would lose one of the two.
+
+The report also lists, as warnings, numbers a stat block contradicts (hit points that aren't the dice's
+average, XP that doesn't match the challenge rating, a modifier that doesn't fit its score, an AC or attack
+bonus outside the published range), with the value read kept for the GM to check. It lists every imported
+entry whose slug matches a bundled SRD entry, because the pack's entry replaces the SRD one for the
+campaign, and every slug another pack in the folder has too. A block or entry whose parse raises is
+skipped with its page in the report, and the rest of the book is still read.
 
 The command refuses to write anywhere inside a git repository, so a pack can't end up in this repo or any
-other by accident. The parsers are plain code in `dmsuite/importer/`, with no model in the loop and no book
+other by accident. It checks the campaign folder, the `packs` folder, the pack file and the report with any
+links followed, and `write_pack` repeats the check itself. The parsers are plain code in `dmsuite/importer/`, with no model in the loop and no book
 text. Their tests use invented entries and the bundled SRD data, set as text by a helper and parsed back.
 Each entry goes through the pack schema before it's written. An entry the schema refuses is skipped, with the reason in the report.
 

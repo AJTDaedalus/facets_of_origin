@@ -498,8 +498,10 @@ def _challenge(text: str) -> tuple[float, int]:
         raise ValueError("no challenge rating")
     raw = m.group(1)
     if "/" in raw:
-        a, b = raw.split("/")
-        cr: float = float(Fraction(num(a), num(b)))
+        a, b = (num(x) for x in raw.split("/"))
+        if a is None or not b:                 # "1/O" reads as 1/0: no rating, not a crash (review I3)
+            raise ValueError("no challenge rating")
+        cr: float = float(Fraction(a, b))
     else:
         cr = num(raw)
     if cr is None or not 0 <= cr <= 30:
@@ -512,8 +514,16 @@ def proficiency_for(cr: float) -> int:
 
 
 # a score and its modifier, "18 (+4)", read loosely: scans give "18 {+4)", "5, (~ 3)", "17 (.+3)", "s (- 3)"
-SCORE = re.compile(rf"({NUM}|(?<![A-Za-z])[sS](?![A-Za-z]))\s*[,.]?\s*[({{\[]\s*[^\w\s)}}\]]{{0,2}}[tL]?\s*"
-                   r"[+\-−–—~]?\s*[0-9lIO|]{1,2}\s*[)}\]i]")
+SCORE = re.compile(rf"({NUM}|(?<![A-Za-z])[sS](?![A-Za-z]))\s*[,.]?\s*[({{\[]\s*([^\w\s)}}\]]{{0,2}}[tL]?\s*"
+                   r"[+\-−–—~]?)\s*([0-9lIO|]{1,2})\s*[)}\]i]")
+
+# XP by challenge rating, the SRD's table; CR 0 is 0 or 10 XP
+XP_BY_CR = {0.125: 25, 0.25: 50, 0.5: 100, 1: 200, 2: 450, 3: 700, 4: 1100, 5: 1800, 6: 2300, 7: 2900, 8: 3900,
+            9: 5000, 10: 5900, 11: 7200, 12: 8400, 13: 10000, 14: 11500, 15: 13000, 16: 15000, 17: 18000,
+            18: 20000, 19: 22000, 20: 25000, 21: 33000, 22: 41000, 23: 50000, 24: 62000, 25: 75000, 26: 90000,
+            27: 105000, 28: 120000, 29: 135000, 30: 155000}
+AC_RANGE = (5, 25)                 # the published monsters' range
+ATTACK_RANGE = (0, 20)
 
 
 # --- reading blocks ---------------------------------------------------------------------------------------
@@ -705,6 +715,7 @@ def _header(rows: list[str]) -> tuple[dict, int]:
     """The header's fields by label, its six scores, and the row where traits start."""
     fields: dict[str, str] = {}
     scores: list[int] = []
+    mods: list[tuple] = []                # (score, the sign as read, the modifier's digits) for each score
     last = None
     i = 0
     for i, s in enumerate(rows):
@@ -715,21 +726,23 @@ def _header(rows: list[str]) -> tuple[dict, int]:
             last = lab[0]
             fields[last] = lab[1]
             if last == "challenge":
-                return fields | {"_scores": scores}, i + 1
+                return fields | {"_scores": scores, "_mods": mods}, i + 1
             continue
         sq = squash(s)
         if len(sq) <= 24 and sum(a in sq for a in ("str", "dex", "con", "int", "wis", "cha")) >= 4:
             last = "_scores_head"
             continue
         if len(scores) < 6 and (last == "_scores_head" or (SCORE.search(s) and last in ("speed", "_scores_head"))):
-            got = [5 if x in ("s", "S") else num(x) for x in SCORE.findall(s)]
+            found = [(5 if x in ("s", "S") else num(x), sign, num(m)) for x, sign, m in SCORE.findall(s)]
+            got = [g for g in found if g[0] is not None]
             if got:
-                scores += [g for g in got if g is not None]
+                scores += [g[0] for g in got]
+                mods += [g for g in got]
                 last = "_scores_head"
                 continue
         if last and last != "_scores_head":
             fields[last] += " " + s.strip()
-    return fields | {"_scores": scores}, len(rows)
+    return fields | {"_scores": scores, "_mods": mods}, len(rows)
 
 
 STRONG_BODY = re.compile(r"^(?:The|Each|If|When|While|Whenever|As\s+an?|It|Its|Any|Until)\s")
@@ -855,7 +868,46 @@ def parse_block(name: str, rows: list[str]) -> dict:
                 a["multiattack_type"] = "actions"
                 a["actions"] = acts
     data.setdefault("actions", [])
+    data["_checks"] = checks(data, fields.get("_mods", []))
     return data
+
+
+def checks(data: dict, mods: list[tuple]) -> list[str]:
+    """Numbers the block itself contradicts (review I4): the value read is kept, and the report says why it
+    looks wrong. Hit points against the dice's average, XP against the challenge rating, each modifier
+    against its score, and AC and attack bonuses against the published range."""
+    out = []
+    m = re.fullmatch(r"(\d+)d(\d+)(?:([+-])(\d+))?", data["hit_points_roll"])
+    if m:
+        n, d = int(m.group(1)), int(m.group(2))
+        bonus = int(m.group(4) or 0) * (-1 if m.group(3) == "-" else 1)
+        avg = max(1, n * (d + 1) // 2 + bonus)
+        if data["hit_points"] != avg:
+            out.append(f"hit points {data['hit_points']} aren't the average of {data['hit_points_roll']} "
+                       f"({avg}); check the scan")
+    cr, xp = data["challenge_rating"], data["xp"]
+    want = (0, 10) if cr == 0 else (XP_BY_CR.get(cr),)
+    if xp not in want:
+        out.append(f"{xp} XP doesn't match challenge {cr} ({want[-1]} XP); check the scan")
+    for key, (score, sign, digits) in zip(SCORE_KEYS, mods):
+        if digits is None:
+            continue
+        expect = (score - 10) // 2
+        neg = any(c in sign for c in "-−–—~")
+        pos = any(c in sign for c in "+tL")
+        read = -digits if neg else digits
+        if (read != expect) if (neg or pos) else (abs(expect) != digits):
+            out.append(f"{key} {score} has the modifier {'-' if neg else '+' if pos else ''}{digits}, not "
+                       f"{expect:+d}; check the scan")
+    for ac in data["armor_class"]:
+        if not AC_RANGE[0] <= ac.get("value", AC_RANGE[0]) <= AC_RANGE[1]:
+            out.append(f"Armor Class {ac['value']} is outside {AC_RANGE[0]} to {AC_RANGE[1]}; check the scan")
+    for a in data.get("actions", []) + data.get("legendary_actions", []) + data.get("reactions", []):
+        b = a.get("attack_bonus")
+        if b is not None and not ATTACK_RANGE[0] <= b <= ATTACK_RANGE[1]:
+            out.append(f"{a['name']}: attack bonus +{b} is outside +{ATTACK_RANGE[0]} to +{ATTACK_RANGE[1]}; "
+                       "check the scan")
+    return out
 
 
 def _ends_block(s: str) -> bool:
@@ -953,44 +1005,56 @@ def parse(lines: list[Line]) -> Result:
     seen: dict[str, int] = {}
     guessed = _guess_names(lines, starts, [nm for nm, _ in names])
     for n, i in enumerate(starts):
-        name, _ = names[n]
-        if not name and guessed[n]:
-            name = guessed[n]
-            res.warnings.append((f"page {lines[i].page} ({name})", "the title was missing; named from the "
-                                 "heading above it"))
-        stop = names[n + 1][1] if n + 1 < len(starts) else len(lines)
-        rows = [lines[i].text]
-        in_body = False
-        end = stop
-        for k in range(i + 1, stop):
-            ln = lines[k]
-            if in_body and _ends_block(ln.text):
-                end = k
-                break
-            if squash(ln.text).startswith("challenge"):
-                in_body = True
-            rows.append(ln.text)
-        if end < stop and _looks_cut(rows):
-            rows += _continuation(lines, end, stop)
-        if not name:
-            name = f"Untitled Block Page {lines[i].page}"
-            res.warnings.append((f"page {lines[i].page}", "the title is missing and no heading above names it; "
-                                 f"named {name!r} for you to rename"))
-        where = f"page {lines[i].page} ({name})"
         try:
-            data = parse_block(name, rows)
-        except ValueError as e:
-            res.skipped.append((where, str(e)))
-            continue
-        if not data["size"]:
-            res.warnings.append((where, "the size and type line isn't readable; size, type and alignment left "
-                                        "blank"))
-        s = slug(name)
-        if s in seen:
-            seen[s] += 1
-            s = f"{s}-{seen[s]}"[:64]
-        else:
-            seen[s] = 1
-        data["index"] = s
-        res.entries.append(data)
+            _one(lines, starts, names, guessed, seen, n, i, res)
+        except Exception as e:             # one unreadable block can't end the run (review I3)
+            res.skipped.append((f"page {lines[i].page}", f"the block couldn't be read ({type(e).__name__}: {e})"))
     return res
+
+
+def _one(lines, starts, names, guessed, seen, n, i, res) -> None:
+    """The block starting at line i into res (an entry, a skip or a warning)."""
+    name, _ = names[n]
+    if not name and guessed[n]:
+        name = guessed[n]
+        res.warnings.append((f"page {lines[i].page} ({name})", "the title was missing; named from the "
+                             "heading above it"))
+    stop = names[n + 1][1] if n + 1 < len(starts) else len(lines)
+    rows = [lines[i].text]
+    in_body = False
+    end = stop
+    for k in range(i + 1, stop):
+        ln = lines[k]
+        if in_body and _ends_block(ln.text):
+            end = k
+            break
+        if squash(ln.text).startswith("challenge"):
+            in_body = True
+        rows.append(ln.text)
+    if end < stop and _looks_cut(rows):
+        rows += _continuation(lines, end, stop)
+    if not name:
+        name = f"Untitled Block Page {lines[i].page}"
+        res.warnings.append((f"page {lines[i].page}", "the title is missing and no heading above names it; "
+                             f"named {name!r} for you to rename"))
+    where = f"page {lines[i].page} ({name})"
+    try:
+        data = parse_block(name, rows)
+    except ValueError as e:
+        res.skipped.append((where, str(e)))
+        return
+    except Exception as e:                 # review I3: skip the block, keep the run
+        res.skipped.append((where, f"the block couldn't be read ({type(e).__name__}: {e})"))
+        return
+    res.warnings += [(where, why) for why in data.pop("_checks", [])]
+    if not data["size"]:
+        res.warnings.append((where, "the size and type line isn't readable; size, type and alignment left "
+                                    "blank"))
+    s = slug(name)
+    if s in seen:
+        seen[s] += 1
+        s = f"{s}-{seen[s]}"[:64]
+    else:
+        seen[s] = 1
+    data["index"] = s
+    res.entries.append(data)
