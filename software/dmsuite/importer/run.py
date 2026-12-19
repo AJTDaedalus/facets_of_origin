@@ -7,8 +7,11 @@ The book is read with pdftotext (or given as a .txt), parsed by the kind's parse
 `audience: gm` unless told otherwise. A report (what was parsed, what was skipped and why, warnings) goes
 beside it as `packs/<pack>.report.txt`. Every entry is checked with the pack loader's own validation before
 it's written, so the pack loads clean. The command refuses any campaign folder inside a git repository, so
-book text can't land in a repo by mistake. `--dry-run` reads and parses and writes nothing.
+book text can't land in a repo by mistake. `--dry-run` reads and parses and writes nothing. For spells,
+`--class-lists FILE` adds an owner-written YAML of class names to spell names (T6.58), and a PDF's raw text
+is read for class lists the layout text lost (T6.59).
 """
+import difflib
 import json
 import re
 from dataclasses import dataclass, field
@@ -22,7 +25,7 @@ from dmsuite.compendium.fetch_srd import DATA_DIR
 from dmsuite.compendium.index import SRD_KINDS
 from dmsuite.importer import entries as E
 from dmsuite.importer import monsters, spells
-from dmsuite.importer.text import Result, SourceError, book_lines, read_source, slug
+from dmsuite.importer.text import Result, SourceError, book_lines, read_source, slug, squash, title
 
 KINDS = {
     "monster": monsters.parse,
@@ -138,11 +141,80 @@ def parse_book(source: Path, kind: str, pages=None, cls: str | None = None) -> R
     lines = book_lines(text, pages)
     if kind == "subclass":
         return E.parse_subclasses(lines, cls=cls)
+    if kind == "spell" and Path(source).suffix.lower() == ".pdf":
+        # the layout text can lose a class list the raw text keeps (T6.59); its pages are cut the same way
+        try:
+            raw = read_source(source, raw=True)
+        except SourceError as e:
+            res = KINDS[kind](lines)
+            res.warnings.append(("raw text", f"not read ({e}); class lists come from the layout text only"))
+            return res
+        if pages:
+            raw = "\f".join(raw.split("\f")[pages[0] - 1:pages[1]])
+        return spells.parse(lines, raw=raw)
     return KINDS[kind](lines)
 
 
+def read_class_lists(path) -> dict[str, list[str]]:
+    """An owner-written class list file (T6.58): YAML mapping a class's name to the names of its spells,
+    such as `wizard: [Fire Bolt, Shield]`. Class names are slugged; anything else is refused."""
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise ImportRefused(f"--class-lists: {p} isn't a file")
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError, OSError) as e:
+        raise ImportRefused(f"--class-lists: {p.name} can't be read as YAML ({type(e).__name__})") from None
+    if not isinstance(doc, dict) or not doc:
+        raise ImportRefused(f"--class-lists: {p.name} must be a mapping of class names to lists of spell names")
+    out: dict[str, list[str]] = {}
+    for k, v in doc.items():
+        if not isinstance(k, str):         # YAML reads `no:` or `on:` as a bool and `1:` as a number (review J6)
+            raise ImportRefused(f"--class-lists: {k!r} isn't a class name; put a class name such as wizard "
+                                "(in quotes if YAML would read it as yes/no or a number)")
+        c = slug(k)
+        if not c:
+            raise ImportRefused(f"--class-lists: {k!r} doesn't name a class")
+        if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+            raise ImportRefused(f"--class-lists: {k} must be a list of spell names")
+        out.setdefault(c, []).extend(x.strip() for x in v)
+    return out
+
+
+def merge_class_lists(entries: list[dict], lists: dict[str, list[str]], rep: "Report") -> None:
+    """Add the owner's class lists to the parsed spells' classes. A name matches a spell exactly (case,
+    spacing and punctuation aside) or through one close spelling, which the report names (review J5); a
+    name that matches no spell in the book is a warning. A class the SRD lacks gets no API url."""
+    by_key: dict[str, list[dict]] = {}
+    for e in entries:
+        by_key.setdefault(squash(e["name"]), []).append(e)
+    names = {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text())}
+    for cls, spell_names in lists.items():
+        for n in spell_names:
+            k = squash(n)
+            if k not in by_key:
+                near = difflib.get_close_matches(k, list(by_key), n=1, cutoff=0.9)
+                k = near[0] if near else None
+                if k is not None:
+                    rep.warnings.append((n, f"read as {by_key[k][0]['name']} (the closest spell name in this "
+                                            f"book), for {cls}'s list"))
+            if k is None:
+                rep.warnings.append((n, f"the class lists file puts it on {cls}'s list, but it names no spell in "
+                                        "this book"))
+                continue
+            if len(by_key[k]) > 1:
+                rep.warnings.append((n, f"names {len(by_key[k])} spells in this book ("
+                                        + ", ".join(e["name"] for e in by_key[k]) + f"); each is put on {cls}'s list"))
+            for e in by_key[k]:
+                if cls not in {c["index"] for c in e.get("classes") or []}:
+                    c = {"index": cls, "name": names.get(cls) or title(cls.replace("-", " "))}
+                    if cls in names:
+                        c["url"] = f"/api/2014/classes/{cls}"
+                    e["classes"] = sorted((e.get("classes") or []) + [c], key=lambda c: c["index"])
+
+
 def run(source, kind: str, pack: str, campaign, dry_run: bool = False, audience: str | None = None,
-        pages: str | None = None, cls: str | None = None, replace: bool = False) -> Report:
+        pages: str | None = None, cls: str | None = None, replace: bool = False, class_lists=None) -> Report:
     """Import one book as one kind into one pack. Raises ImportRefused before writing anything if it can't.
     `audience` defaults to the existing pack's, else gm. An existing pack the importer didn't write is
     replaced only with `replace`."""
@@ -158,6 +230,11 @@ def run(source, kind: str, pack: str, campaign, dry_run: bool = False, audience:
         cls = slug(cls)
         if not cls:
             raise ImportRefused("--class must name a class, such as wizard")
+    owner_lists = None
+    if class_lists is not None:
+        if kind != "spell":
+            raise ImportRefused("--class-lists is only for --kind spell")
+        owner_lists = read_class_lists(class_lists)
     folder = Path(campaign).expanduser().resolve()
     d, pack_path, report_path = P.pack_paths(folder, pack)
     why = P.repo_problem(folder, d, pack_path, report_path)
@@ -173,6 +250,12 @@ def run(source, kind: str, pack: str, campaign, dry_run: bool = False, audience:
     res = parse_book(Path(source), kind, span, cls)
     rep = Report(kind=kind, pack=pack, source=Path(source).name, skipped=list(res.skipped),
                  warnings=list(res.warnings), audience=final)
+    if owner_lists:
+        merge_class_lists(res.entries, owner_lists, rep)
+    if kind == "spell":
+        alone = [e["name"] for e in res.entries if not e.get("classes")]
+        if alone:              # for the owner to put in a --class-lists file (T6.58)
+            rep.notes.append(f"spells without a class ({len(alone)}): " + ", ".join(alone))
     if old is not None and not P.was_imported(old):
         rep.notes.append(f"replaced a pack the importer didn't write (--replace); its {len(old.get('entries') or [])} "
                          "entries are gone")
@@ -193,6 +276,7 @@ def run(source, kind: str, pack: str, campaign, dry_run: bool = False, audience:
             rep.skipped.append((e["name"], f"the pack loader refused it: {err}"))
             continue
         seen.add(key)
+        rep.warnings += [(e["name"], w) for w in P.unknown_in_entry(e)]          # keys nothing reads (T6.56)
         entries.append(e)
         rep.names.append(e["name"])
     rep.parsed = len(entries)
@@ -224,7 +308,8 @@ def main(args) -> int:
     import sys
     try:
         rep = run(args.book, args.kind, args.pack, args.campaign, dry_run=args.dry_run, audience=args.audience,
-                  pages=args.pages, cls=getattr(args, "cls", None), replace=getattr(args, "replace", False))
+                  pages=args.pages, cls=getattr(args, "cls", None), replace=getattr(args, "replace", False),
+                  class_lists=getattr(args, "class_lists", None))
     except (ImportRefused, P.PackFileError) as e:
         print(f"dmsuite: {e}", file=sys.stderr)
         return 1

@@ -239,11 +239,13 @@ def _groups() -> dict[str, str]:
     return {squash(s["subclass_flavor"]): s["class"]["index"] for s in _srd("Subclasses") if s.get("subclass_flavor")}
 
 
-def _group_class(head: str) -> str | None:
+def _group_class(head: str, singular: bool = False) -> str | None:
+    """The class whose subclass group this heading opens. The plural ("PRIMAL PATHS") heads the subclasses;
+    the singular ("PRIMAL PATH") is usually the class feature that offers them, so it counts only with
+    `singular`, for a book that sets the group heading in the singular and has no plural one (review J2)."""
     h = squash(head)
     for g, cls in _groups().items():
-        # the plural: "PRIMAL PATHS" heads the subclasses; "PRIMAL PATH" is the class feature that offers them
-        if h in (g + "s", g + "es"):
+        if h in (g + "s", g + "es") or (singular and h == g):
             return cls
     return None
 
@@ -255,65 +257,88 @@ def _class_heading(head: str) -> bool:
 SPELL_ROW = re.compile(r"^(\d{1,2})\s*(?:st|nd|rd|th)\s{2,}(.+)$")
 
 
+@lru_cache(maxsize=None)
+def _group_nouns() -> dict[str, str]:
+    """Each SRD class's subclass group noun ("Path" from "Primal Path"), lowercase: a heading that starts or
+    ends with it ("Path of the ...", "... Domain") has the group's style."""
+    return {s["class"]["index"]: s["subclass_flavor"].split()[-1].lower()
+            for s in _srd("Subclasses") if s.get("subclass_flavor")}
+
+
+@lru_cache(maxsize=None)
+def _subclass_levels() -> dict[str, frozenset]:
+    """The levels each SRD class gains subclass features at (its SRD subclass's feature levels)."""
+    out: dict[str, set] = {}
+    for f in _srd("Features"):
+        if f.get("subclass") and f.get("class"):
+            out.setdefault(f["class"]["index"], set()).add(f["level"])
+    return {c: frozenset(v) for c, v in out.items()}
+
+
+def _entry_levels() -> dict[str, int]:
+    """The level each SRD class gains its subclass at: its subclass features' lowest level."""
+    return {c: min(v) for c, v in _subclass_levels().items()}
+
+
+OWNER = re.compile(r"\b\d{1,2}\s*(?:st|nd|rd|th)[\s-]+level\s+([A-Za-z'’ \-]{2,40}?)\s+feature\b", re.I)
+
+
+def _owner(text: str) -> str | None:
+    """Whose feature a level line names: "7th-level Oath of the Fixture feature" gives "Oath of the Fixture"."""
+    m = OWNER.search(text[:200])
+    return clean(m.group(1)) if m else None
+
+
+def _key(name: str) -> str:
+    """A name for comparing: letters only, without a leading "the"."""
+    return squash(re.sub(r"^the\s+", "", name.strip(), flags=re.I))
+
+
+def _same(a: str, b: str) -> bool:
+    """Whether two level lines name the same subclass, through a scan slip."""
+    a, b = _key(a), _key(b)
+    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
 def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
     """Subclasses under a group heading the SRD names ("PRIMAL PATHS", "DIVINE DOMAINS"), or every one in
     the text for `cls` when the group heading isn't an SRD term. Within a group, a heading whose text names a
-    level is a feature at that level; a heading with longer text and no level starts the next subclass; a
-    heading ending in SPELLS is the subclass's spell table."""
+    level is a feature at that level; a heading with longer text and no level starts a block; a heading
+    ending in SPELLS is the subclass's spell table. The blocks are then sorted into subclasses (T6.57): a
+    sidebar or a short headed fragment folds into the subclass before it, or is dropped with a report line."""
     res = Result()
     current_cls = cls
-    sub: dict | None = None
+    group = 0
+    block: dict | None = None
+    blocks: list[dict] = []
     secs = _sections(lines)
     counts: dict[str, int] = {}
     for head, _, _ in secs:
         counts[squash(head)] = counts.get(squash(head), 0) + 1
-
-    entry_level: dict[str, int] = {}
-    sub_page = 0
-
-    def close():
-        try:
-            _close()
-        except Exception as e:             # review I3: lose this subclass, keep the run
-            res.skipped.append((f"page {sub_page} ({sub['name']})", failed(e)))
-
-    def _close():
-        if sub is None:
-            return
-        if not sub["features"]:
-            return                     # a heading with prose under it and no features: not a subclass
-        first = sub["features"][0]["level"]
-        prev = res.entries[-1] if res.entries and res.entries[-1]["class"] == sub["class"] else None
-        if prev is not None and first > entry_level.get(sub["class"], 1):
-            # a subclass's features start at the level its class offers them; a heading whose first feature
-            # comes later is a sidebar or a sub-heading inside the subclass before it
-            prev["features"].append({"level": prev["features"][-1]["level"], "name": sub["name"],
-                                     "desc": sub["desc"]})
-            prev["features"] += sub["features"]
-            return
-        entry_level.setdefault(sub["class"], first)
-        sub["index"] = slug(sub["name"])
-        res.entries.append(sub)
+    # a class whose group heading the book sets only in the singular: that heading opens the group
+    plural = {_group_class(h) for h, _, _ in secs} - {None}
+    singular = {c for h, _, _ in secs if (c := _group_class(h, singular=True)) and c not in plural}
 
     for head, page, body in secs:
         try:
-            if counts[squash(head)] >= 4 or re.match(r"PART\s*[\dIl1]\b", head.strip()):
-                continue                                       # a running head
+            filled = [b.strip() for b in body if b.strip()]
+            text = " ".join(filled)
+            lv = LEVEL.search(text[:300])
+            # a running head repeats on many pages; a feature heading that repeats ("CHANNEL DIVINITY") names a
+            # level in its text, so it stays
+            if (counts[squash(head)] >= 4 and not lv) or re.match(r"PART\s*[\dIl1]\b", head.strip()):
+                continue
             head = re.sub(r"\s+FEATURES$", "", re.sub(r"\s{2,}", " ", head.strip()))
-            g = _group_class(head)
+            g = _group_class(head) or ((c := _group_class(head, singular=True)) in singular and c) or None
             if g and not cls:
-                close()
-                sub, current_cls = None, g
+                block, current_cls, group = None, g, group + 1
                 continue
             if _class_heading(head) and not cls:
-                close()
-                sub, current_cls = None, None
+                block, current_cls = None, None
                 continue
             if not current_cls:
                 continue
-            filled = [b.strip() for b in body if b.strip()]
-            text = " ".join(filled)
-            if re.search(r"\bSPELLS?\b", head) and sub is not None:
+            if re.search(r"\bSPELLS?\b", head) and block is not None:
                 table = {}
                 for row in filled:
                     m = SPELL_ROW.match(row)
@@ -321,27 +346,220 @@ def parse_subclasses(lines: list[Line], cls: str | None = None) -> Result:
                         names = [clean(x).lower() for x in re.split(r",|\band\b", m.group(2)) if clean(x)]
                         table[int(m.group(1))] = names
                 if table:
-                    sub["spells_by_level"] = table
+                    block.setdefault("spells_by_level", table)
                     continue
-            lv = LEVEL.search(text[:300])
-            if lv and sub is not None:
-                sub["features"].append({"level": int(lv.group(1)), "name": heading_name(head), "desc": paragraphs(body)})
+            if lv and block is not None:
+                block["features"].append({"level": int(lv.group(1)), "name": heading_name(head),
+                                          "desc": paragraphs(body), "_owner": _owner(text), "_page": page})
                 continue
             if not lv and len(text) >= 40 and not re.search(r"\bSPELLS?\b|\d", head):
-                close()
-                sub_page = page
-                sub = {"name": heading_name(head), "class": current_cls, "desc": paragraphs(body), "features": [],
-                       "_kind": "subclass"}
+                block = {"name": heading_name(head), "class": current_cls, "desc": paragraphs(body), "features": [],
+                         "_kind": "subclass", "_page": page, "_group": group}
+                blocks.append(block)
                 continue
-            if sub is not None and sub["features"]:
+            if block is not None and block["features"]:
                 # a feature with no level of its own comes with the one before it
-                sub["features"].append({"level": sub["features"][-1]["level"], "name": heading_name(head),
-                                        "desc": paragraphs(body)})
+                block["features"].append({"level": block["features"][-1]["level"], "name": heading_name(head),
+                                          "desc": paragraphs(body), "_owner": None, "_page": page})
                 res.warnings.append((f"page {page} ({title(head)})", "no level in the text; given the level before it"))
         except Exception as e:             # one unreadable entry can't end the run (review I3)
             res.skipped.append((f"page {page} ({head.strip()})", failed(e)))
-    close()
+    run: list[dict] = []
+    for b in blocks + [None]:
+        if run and (b is None or (b["class"], b["_group"]) != (run[0]["class"], run[0]["_group"])):
+            try:
+                res.entries += _sort_blocks(run, res)
+            except Exception as e:         # review I3: lose this group, keep the run
+                res.skipped.append((f"page {run[0]['_page']} ({run[0]['name']})", failed(e)))
+            run = []
+        if b is not None:
+            run.append(b)
     return _dedupe(res)
+
+
+def _sort_blocks(blocks: list[dict], res: Result) -> list[dict]:
+    """One group's blocks as subclasses. A block is a heading with text and no level, and the features that
+    follow it. By structure only (the books' names aren't known here):
+
+    - features whose level line names a class ("2nd-level paladin feature") are the class's: dropped;
+    - a block whose features start below the class's subclass level is class features: dropped;
+    - two headings set in the same style ("Path of ..." and "Path of ...") are peers and never fold, so a
+      featureless one is dropped on its own (review J2), unless both blocks' level lines name one subclass;
+    - a block whose level lines name the subclass before it, a block after a heading that has no features
+      yet and shares a word of its name, and a block after a subclass cut short (features at only one level)
+      fold into that subclass, unless the block's heading has the group's style and the one before doesn't;
+    - a block whose features start above the subclass level folds into the subclass before it;
+    - a subclass's features run upward in level, so the rest are dropped where the levels run back;
+    - a heading with no features at the end is dropped.
+    """
+    cls = blocks[0]["class"]
+    classes = {c["index"] for c in _srd("Classes")} | {cls}
+    noun = _group_nouns().get(cls)
+    entry = _entry_levels().get(cls)
+    at_levels = _subclass_levels().get(cls)
+    styles: set[str] = set()
+
+    def where(b: dict) -> str:
+        return f"page {b['_page']} ({b['name']})"
+
+    def style(b: dict) -> str | None:
+        words = b["name"].lower().split()
+        return " ".join(words[:2]) if len(words) > 2 and words[1] == "of" else None
+
+    def fits(b: dict, other: dict | None = None) -> bool:
+        """The heading has the group's style: it starts or ends with the group's noun, or starts as another
+        subclass of the group does ("Way of ...")."""
+        words = b["name"].lower().split()
+        if noun and words and (words[0] == noun or words[-1] == noun):
+            return True
+        return style(b) is not None and (style(b) in styles or (other is not None and style(b) == style(other)))
+
+    def at_subclass_levels(b: dict) -> bool:
+        """At least half its features' levels are levels the class gains subclass features at (unknown for
+        a class the SRD lacks)."""
+        got = {f["level"] for f in b["features"]}
+        return not at_levels or not got or sum(lv in at_levels for lv in got) * 2 >= len(got)
+
+    def words(b: dict) -> set[str]:
+        stop = {"the", "and", "with", "from", "your", "spells", "spell", "features", "feature"} | {noun or ""}
+        return {w for w in re.findall(r"[a-z]+", b["name"].lower()) if len(w) >= 4 and w not in stop}
+
+    def shares(a: dict, b: dict) -> bool:
+        """The two headings share a word ("Tenets of Devotion" and "Oath of Devotion"), allowing a plural, or
+        their names begin with the same three letters. Only asked of headings that aren't peers."""
+        x0, y0 = _key(a["name"]), _key(b["name"])
+        return any(x == y or (min(len(x), len(y)) >= 5 and (x.startswith(y) or y.startswith(x)))
+                   for x in words(a) for y in words(b)) or (len(x0) >= 3 and x0[:3] == y0[:3])
+
+    def peers(a: dict, b: dict) -> bool:
+        """Both headings are set in the same subclass style ("Path of the ..." twice, or both ending in the
+        group's noun): two subclasses side by side, which never fold together (review J2). The same heading
+        twice (a title page, then the subclass), through a scan slip, isn't two peers."""
+        if _same(a["name"], b["name"]):
+            return False
+        if style(a) is not None and style(a) == style(b):
+            return True
+        x, y = a["name"].lower().split(), b["name"].lower().split()
+        return bool(noun and x and y and ((x[0] == noun == y[0]) or (x[-1] == noun == y[-1])))
+
+    def owner(b: dict) -> str | None:
+        tags = [f["_owner"] for f in b["features"] if f.get("_owner")]
+        return max(set(tags), key=tags.count) if tags else None
+
+    def short(b: dict) -> bool:
+        return len({f["level"] for f in b["features"]}) < 2
+
+    def fold(cur: dict, b: dict, why: str) -> None:
+        if b["desc"]:
+            cur["desc"] = cur["desc"] + [f"{b['name']}. {b['desc'][0]}"] + b["desc"][1:]
+        cur["features"] += b["features"]
+        if b.get("spells_by_level") and not cur.get("spells_by_level"):
+            cur["spells_by_level"] = b["spells_by_level"]
+        res.warnings.append((where(b), f"folded into {cur['name']} ({why})"))
+
+    out: list[dict] = []
+    cur: dict | None = None
+
+    def close() -> None:
+        if cur is None:
+            return
+        if not cur["features"]:
+            res.skipped.append((where(cur), "a heading with text and no features under it; not a subclass"))
+            return
+        got = sorted({f["level"] for f in cur["features"]})
+        if not at_subclass_levels(cur):
+            res.skipped.append((where(cur), "most of its features are at levels (" + ", ".join(map(str, got[:6]))
+                                + f") where a {cls} gains no subclass feature: not a subclass"))
+            return
+        out.append(cur)
+        if style(cur):
+            styles.add(style(cur))
+
+    for b in blocks:
+        mine = []
+        for f in b["features"]:
+            if f.get("_owner") and squash(f["_owner"]) in classes:
+                res.skipped.append((f"page {f['_page']} ({f['name']})",
+                                    f"its level line names the {f['_owner']} class: a class feature, not a subclass's"))
+            else:
+                mine.append(f)
+        if b["features"] and not mine:
+            named = ", ".join(sorted({f["_owner"].lower() for f in b["features"]}))
+            res.skipped.append((where(b), f"every feature under it names a class ({named}) in its level line: "
+                                          "class features, not a subclass"))
+            continue
+        b["features"] = mine
+        if mine and entry is not None and mine[0]["level"] < entry:
+            res.skipped.append((where(b), f"its features start at level {mine[0]['level']}, below the class's "
+                                          f"subclass level {entry}: class features, not a subclass"))
+            continue
+        if cur is None:
+            cur = b
+            continue
+        tag, cur_tag = owner(b), owner(cur)
+        if tag and cur_tag and _same(tag, cur_tag):
+            # both blocks' level lines name one subclass: the same subclass, whatever the headings say
+            together, why = True, "its level lines name the same subclass"
+        elif peers(b, cur):
+            together = False                # e.g. a featureless "Path of ..." before or after a real one
+        elif tag and cur_tag:
+            together, why = False, ""
+        elif not cur["features"]:
+            # a subclass's heading is often followed straight away by a sidebar ("Tenets of ..."), which shares
+            # a word of its name; a heading with no features followed by an unrelated one wasn't a subclass
+            together = shares(b, cur) or (fits(cur) and not fits(b, cur))
+            why = "a sidebar after the subclass's heading"
+            if not together:
+                close()                     # the heading before it isn't a subclass: reported as such
+                cur = b
+                continue
+        elif mine and entry is not None and mine[0]["level"] > entry and at_subclass_levels(b):
+            together, why = True, f"its features start above the subclass level {entry}"
+        else:
+            together, why = short(cur) and not fits(b, cur), "the subclass before it has features at one level only"
+        if together:
+            fold(cur, b, why)
+            continue
+        close()
+        cur = b
+        if entry is None and mine:
+            entry = mine[0]["level"]
+    close()
+    kept = []
+    for e in out:
+        tag = owner(e)
+        if tag and squash(tag) not in classes and _key(tag) != _key(e["name"]):
+            res.warnings.append((title(tag), f"named from its features' level lines; the heading read {e['name']}"))
+            e["name"] = title(tag)
+        back = next((i for i in range(1, len(e["features"]))
+                     if e["features"][i]["level"] < e["features"][i - 1]["level"]), None)
+        if back is not None and len({f["level"] for f in e["features"][:back]}) < 3:
+            # levels that run back before three are reached: a list of options with level prerequisites
+            res.skipped.append((where(e), "its features' levels run back and forth (" + ", ".join(
+                str(f["level"]) for f in e["features"][:6]) + "): a list of options, not a subclass"))
+            continue
+        for i in range(1, len(e["features"])):
+            if e["features"][i]["level"] < e["features"][i - 1]["level"]:
+                cut = e["features"][i:]
+                e["features"] = e["features"][:i]
+                for f in cut:
+                    res.skipped.append((f"page {f['_page']} ({f['name']})",
+                                        f"after {e['name']}'s features its levels run back from "
+                                        f"{e['features'][-1]['level']} to {cut[0]['level']}; a heading may be "
+                                        "missing, so these are left out"))
+                break
+        for f in e["features"]:
+            f.pop("_owner", None)
+            f.pop("_page", None)
+        try:
+            e["index"] = slug(e["name"])
+        except Exception as x:             # one unreadable entry can't end the run (review I3)
+            res.skipped.append((where(e), failed(x)))
+            continue
+        e.pop("_page", None)
+        e.pop("_group", None)
+        kept.append(e)
+    return kept
 
 
 # --- races -------------------------------------------------------------------------------------------------

@@ -41,8 +41,8 @@ def build_campaign(app) -> APIRouter:
     from fastapi import Path as PathParam
     from pydantic import BaseModel
 
-    from dmsuite.compendium.packs import (KINDS, PACK_NAME, SLUG, PackFileError, PackStore, search_merged,
-                                          validate, write_entry)
+    from dmsuite.compendium.packs import (KINDS, PACK_NAME, SLUG, PackFileError, PackStore, entry_warnings,
+                                          search_merged, validate, write_entry)
     from dmsuite.server.config import REPO_ROOT, is_inside
     from dmsuite.server.routes.campaigns import ANY, require_role
     from dmsuite.storage.models import Campaign
@@ -120,7 +120,7 @@ def build_campaign(app) -> APIRouter:
         except PackFileError as e:
             raise HTTPException(409, str(e))
         store.ensure(cid, folder)
-        return {"ok": True}
+        return {"ok": True, "warnings": entry_warnings(stored, "entry")}
 
     @r.delete("/packs/{pack}/entries/{kind}/{slug}")
     def delete_entry(cid: int, pack: str, kind: str, slug: str, user: User = Depends(current_user)):

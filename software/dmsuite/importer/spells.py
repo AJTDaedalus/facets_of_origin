@@ -359,7 +359,96 @@ def _resolve(entries: list[tuple[str, int | None]], keys: set[str]) -> dict[str,
     return out
 
 
-def parse(lines: list[Line]) -> Result:
+RAW_HEAD = re.compile(r"^(?:ADDITIONAL\s+)?([A-Z]+)\s+SPELLS?\b")
+RAW_LEVEL = re.compile(r"^(?:CANTRIPS?\b.*|\S{1,4}\s+L\S{3,4}(?:\s+\S{1,4}\s+L\S{3,4})*)$")
+
+
+@lru_cache(maxsize=None)
+def _srd_spell_keys() -> frozenset:
+    """The SRD's spell names, squashed: a name on a raw list that isn't in the book (another book's spell)
+    still counts as a whole name, so its parts can't match a shorter spell."""
+    return frozenset(squash(e["name"]) for e in json.loads((DATA_DIR / "5e-SRD-Spells.json").read_text()))
+
+
+def raw_class_lists(raw: str, keys: set[str]) -> dict[str, set[str]]:
+    """The class lists in `pdftotext -raw` text (T6.59), for the spells whose squashed names are `keys`.
+
+    Raw text keeps lists the layout text loses, but in stored order: a list's heading, a short preamble, then
+    level headings ("1ST LEVEL", or two side by side) and names, sometimes two to a line or one wrapped onto
+    the next. So a list runs from its class heading's first level heading to the next line in capitals or
+    the next long line. A spell is on it only when its whole name is read there, after case, spacing and a
+    hyphen at a line's end are set aside (review J3): a line that is the name, a name wrapped onto one or two
+    more lines, or a line holding two whole names (the second may wrap). A name inside a longer one ("True
+    ..."), or the end of one line and the start of the next, is never a match."""
+    classes = _classes()
+    vocab = set(keys) | _srd_spell_keys()
+    out: dict[str, set[str]] = {}
+    current, started = None, False
+    items: list[list[str]] = []
+    for ln in raw.split("\n"):
+        t = ln.replace("\f", "").strip()
+        m = RAW_HEAD.match(t)
+        if m and slug(m.group(1)) in classes:
+            current, started = slug(m.group(1)), False
+            items.append([current])
+            continue
+        if current is None or not t:
+            continue
+        if t.upper() == t and RAW_LEVEL.match(t):
+            started = True
+            items[-1].append("")                 # a level heading: no name runs across it
+            continue
+        if not started:
+            continue
+        letters = [c for c in t if c.isalpha()]
+        if len(t) > 45 or (len(letters) > 3 and all(c.isupper() for c in letters)):
+            current = None
+            continue
+        items[-1].append(re.sub(r"\s*\(.*$", "", t))
+    for run in items:
+        cls, lines = run[0], run[1:]
+        found: set[str] = set()
+        i = 0
+        while i < len(lines):
+            used = _whole_names(lines, i, vocab)
+            if used is None:
+                i += 1
+                continue
+            n, names = used
+            found |= {k for k in names if k in keys}
+            i += n
+        for k in found:
+            out.setdefault(k, set()).add(cls)
+    return out
+
+
+def _whole_names(lines: list[str], i: int, vocab: set[str]) -> tuple[int, list[str]] | None:
+    """The whole names starting at line `i` and how many lines they take, or None: the line itself, the line
+    wrapped onto one or two more, two names on the line, or two names with the second wrapped."""
+    def sq(parts) -> str:
+        return squash("".join(parts))
+    if not lines[i]:
+        return None
+    if sq(lines[i:i + 1]) in vocab:
+        return 1, [sq(lines[i:i + 1])]
+    for n in (2, 3):
+        part = lines[i:i + n]
+        if len(part) == n and all(part) and sq(part) in vocab:
+            return n, [sq(part)]
+    words = lines[i].split()
+    nxt = lines[i + 1] if i + 1 < len(lines) else ""
+    for cut in range(1, len(words)):
+        a, b = sq(words[:cut]), sq(words[cut:])
+        if a in vocab and b in vocab:
+            return 1, [a, b]
+        if a in vocab and nxt and squash(" ".join(words[cut:]) + nxt) in vocab:
+            return 2, [a, squash(" ".join(words[cut:]) + nxt)]
+    return None
+
+
+def parse(lines: list[Line], raw: str | None = None) -> Result:
+    """The spells in the text. `raw` is the same book through `pdftotext -raw`, read for class lists when the
+    layout text leaves a spell on none (T6.59); it never changes a class the layout text read."""
     res = Result()
     starts = _starts(lines)
     names = [_name_before(lines, i) for i in starts]
@@ -431,10 +520,27 @@ def parse(lines: list[Line]) -> Result:
     keys = {e["_key"] for e in res.entries}
     members = {c: _resolve(v, keys) for c, v in lists.items()}
     for e in res.entries:
-        key, where = e.pop("_key"), e.pop("_where")
         e["classes"] = [{"index": c, "name": _classes()[c], "url": f"/api/2014/classes/{c}"}
-                        for c in sorted(members) if key in members[c]]
-        if not e["classes"] and lists:
+                        for c in sorted(members) if e["_key"] in members[c]]
+    from_raw = raw_class_lists(raw, keys) if raw else {}
+    # a class whose list the layout text read (it names a spell of this book) keeps that reading; the raw
+    # lists add a class only where the layout text had no list, or to a spell it left on no list at all
+    read = {c for c, m in members.items() if m}
+    for e in res.entries:
+        key, where = e.pop("_key"), e.pop("_where")
+        had = {c["index"] for c in e["classes"]}
+        raw_cls = from_raw.get(key, set())
+        add = raw_cls - had if not had else {c for c in raw_cls - had if c not in read}
+        if add:
+            e["classes"] = [{"index": c, "name": _classes()[c], "url": f"/api/2014/classes/{c}"}
+                            for c in sorted(had | add)]
+            res.warnings.append((where, ("classes read from the raw text's lists (pdftotext -raw): " if not had
+                                         else "added ") + ", ".join(sorted(add))
+                                 + ("" if not had else " from the raw text's lists (pdftotext -raw)")))
+        for c in sorted(raw_cls - had - add):
+            res.warnings.append((where, f"the raw text's {c} list names it but the layout text's doesn't; left "
+                                        "as the layout text read it"))
+        if not e["classes"] and (lists or from_raw):
             res.warnings.append((where, "not on any class list in this text"))
         if e["level"] is None:
             got = {members[c][key] for c in members if members[c].get(key) is not None}

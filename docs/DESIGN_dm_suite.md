@@ -229,6 +229,38 @@ what was skipped and why, and what was guessed (an untitled block, a level taken
 all` shares the pack with players and prints a notice saying so, and `--class wizard` names the class for
 subclasses whose group heading isn't an SRD term.
 
+For spells, a PDF is also read through `pdftotext -raw` (T6.59). Some books set their class lists beside
+pictures, and the layout mode keeps only the lists' headings, while the raw mode keeps the names in the
+order they're stored. A spell is put on a raw list only when its whole name is there (case, spacing and a
+hyphen at a line's end aside), so a name inside a longer one never counts. The raw lists give classes to a
+spell the layout text left on no list, and add a class to one it put on some lists when the layout text read
+no list for that class. Where the layout text read a list for the class and the raw one disagrees, the
+layout reading stands and the report says so. Every class the raw text gives or adds is a line in the
+report, and if `pdftotext -raw` fails the import goes on from the layout text with a warning. `--class-lists
+FILE` (spells only) takes a YAML the owner writes, mapping a class to spell names (`wizard: [Fire Bolt,
+Shield]`, a class the SRD lacks too). Its names match a spell exactly, or through one close spelling the
+report names, and a name that matches no spell is a warning. The file is refused before the book is read if
+it isn't such a mapping. The report ends with the spells still on no class list, ready to copy into one.
+
+Subclasses are read by group: a heading the SRD names ("PRIMAL PATHS"), or the same heading in the singular
+when the book has no plural one for that class. Within a group, a heading with text and no level starts a
+block, and the blocks are sorted into subclasses by structure (T6.57, review J2). A sidebar or a headed
+fragment folds into the subclass before it as a paragraph of its description, with any features it holds.
+The signals are the level lines ("7th-level Oath of ... feature" names a subclass, "2nd-level paladin
+feature" a class), features that start below the class's subclass level, a subclass with features at one
+level so far, levels that run backwards, levels where the class gains no subclass feature, and whether a
+heading shares a word with the one before. Two headings set in the same style ("Path of ..." twice) are
+peers and never fold, unless their level lines name the same subclass, so a featureless one is dropped
+alone. Every fold and drop is a line in the report.
+
+Every pack load warns about keys nothing reads (T6.56), at the top of the file, on an entry, in its `data`
+for its kind and inside the nested shapes the schema checks, and suggests a close key when one exists.
+Nested shapes it doesn't check yet: a race's `ability_bonuses` items, a feat's `prerequisites` and
+`ability_increase`, a spell's or monster's nested objects and a subclass's `spells_by_level`. The warnings
+show in the pack status (`GET /packs`), the homebrew editor's save reply and the import report, and never
+refuse an entry. A warning repeated across entries is one line with a count, a pack shows 200 lines at
+most, and loads that show nothing (the editor's write, the importer's check) skip the pass (review J4).
+
 An imported pack carries a top-level `imported: {book, kind}` key, which the loader reads past. A re-run
 replaces only a pack with that mark. A pack made or edited in the homebrew editor loses the mark (an edit
 drops it), and the import refuses to overwrite it unless `--replace` is given. Without `--audience`, a re-run
@@ -256,10 +288,10 @@ What it can't do:
   stat block whose title isn't in the text layer gets a name from a nearby heading when one fits, or is
   called "Untitled Block Page N" for the GM to rename.
 - Tables, sidebars and art captions are skipped or left as text. A subclass's features are split by their
-  headings and the level each one names. A heading with no level takes the level before it, and a sidebar
-  inside a subclass can end up as one of its features.
-- A list set as an image (some class spell lists) isn't in the text at all, so those spells come in with no
-  classes and a warning.
+  headings and the level each one names, and a heading with no level takes the level before it.
+- A class list set as an image isn't in the text layer at all, so its spells come in with no classes and a
+  warning, for the owner to fill in with `--class-lists`. A list the layout text loses but the text layer
+  holds is read from the raw text, as above.
 - Lair actions, regional effects, variant rules and anything not listed above stay out.
 
 ## 4. Phases

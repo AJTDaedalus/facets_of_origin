@@ -1493,3 +1493,114 @@ undo history moved to one `KeyValue` row per token, with no migration because th
 branch. Feral Instinct and "can't be surprised" features are left, as is a time limit on a player's undo.
 `test_p6_combat_open.py` has 13 more tests, each seen failing first, and the browser flow now takes a lair
 action back and uses it again. The gate (`python -m dmsuite check`) passed on the committed tree.
+
+## Phase 6.9: timers, packs and importer loose ends (T6.55–T6.60), 2026-12-19
+
+On `feat/dmsuite-p6-loose-ends`, under P6-D12. These are the nits the 6.4 and 6.7 reviews left open, and two
+gaps the owner's private import run showed.
+
+What changed:
+
+- T6.55: the clock keeps a count of in-game minutes beside its date (`clock-minutes:<campaign>`), and timers
+  end on that count, so editing the months or weekdays in `campaign.yaml` mid-campaign leaves every timer's
+  time left alone (review G11, the calendar half). The clock keeps its year, month number and day. When the
+  edited calendar doesn't have that day any more, it reads as the nearest one and the GM's calendar view
+  says so until the clock moves on. A campaign from before this has no count yet, so the count starts from
+  the old minute count its timers were stored in, and the first advance or new timer stores it. No migration
+  was needed, since it's one new key-value row.
+- T6.56: a pack key nothing reads is now a warning. The loader checks the top of the file, each entry, each
+  entry's `data` against its kind, and the nested shapes the schema knows (features, choices and their
+  options, resources, `prepares`, a race's bonus options), and suggests the close key when there is one
+  (`hp_per_lvl`, did you mean `hp_per_level`). A kind's known keys are the SRD's keys for it, the schema's,
+  and a short list of extension keys the importer writes (an item's attunement and charges, a feat's
+  prerequisite as text, a background's language choices, a subclass's spell table) plus `imported`. The
+  warnings go to the pack status (`GET /packs`, a new `warnings` list beside `errors`), the homebrew
+  editor's save reply and the import report. No entry is refused for one, so older packs load as before. Every SRD
+  entry of every kind, the DESIGN example pack and the 6.6 test packs load with no warnings.
+- T6.57: the subclass parser now reads a group's headings into blocks first and then sorts them. A sidebar
+  folds into the subclass before it as a paragraph of its description, and its features (if any) join that
+  subclass. The signals are structural: a heading with no features before the next one, level lines that
+  name the subclass before ("7th-level Oath of ... feature"), level lines that name a class (dropped as class
+  features), features that start below the class's subclass level (dropped), a subclass with features at
+  only one level so far, levels that run backwards (the rest is cut), most of a block's levels being levels
+  where the class gets no subclass feature (dropped as a list of options), and whether the heading has the
+  group's style ("Path of ...", "... Domain", or the first two words of a subclass already read). A heading
+  repeated across the book is no longer taken for a running head when its text names a level, so a
+  subclass's own "Channel Divinity" is kept. When a subclass's level lines all name it, that name replaces a
+  misread heading, with a warning. Every fold and drop is a line in the report.
+- T6.58: `import --kind spell` takes `--class-lists FILE`, a YAML the owner writes mapping a class to spell
+  names. The importer adds those classes to the spells (non-SRD classes too), warns about a name that matches
+  no spell in the book, and refuses a malformed file before it reads the book. The report ends its summary
+  with the spells still on no class list, ready to copy into such a file.
+- T6.59: for a PDF, the spell import also runs `pdftotext -raw`. Some books set their class lists beside
+  pictures, and the layout mode drops the list and keeps only its heading, while the raw mode keeps the names
+  in stored order. A small reader takes the lists from that text (level headings two to a line, names two to
+  a line or wrapped, notes in brackets) and gives classes only to spells the layout text left on none, so a
+  class read the usual way is never changed. OCR wasn't adopted. `tesseract` and `pdfimages` are installed
+  here, but the book in question has the lists in its text layer, so the raw mode gets them.
+
+There are 33 tests in `tests/dmsuite/test_p6_loose_ends.py`, written first. All but three failed on the old
+code. The three that passed (two calendar cases the old code got right, and the T6.57 test that a
+short subclass stays when the next heading has the group's style) stay as guards. They cover calendar edits of every
+kind with a running timer and a condition timer, a timer stored the 6.7 way, the clock moved back after an
+edit, unknown keys at each level and in each place they're shown, the SRD and the example packs, every
+importer kind writing no unknown keys, invented subclass layouts for each folding and dropping rule, the
+class-lists file (merge, warnings, the summary line, five kinds of bad file, the CLI flag) and the raw
+lists. The existing subclass, spell and pack tests pass unchanged.
+
+The private re-run (T6.60) imported the three subclass packs again from the same extracts, and the spell
+pack of the book whose lists the layout text loses, this time from its PDF. All four packs carry the import
+mark, so no `--replace` was needed. The campaign's packs all load with no errors and no unknown-key
+warnings, and COVERAGE.md has a new section. As shares only: the subclass packs held 116% as many entries
+as the books have subclasses, because 16% of the entries were sidebars or fragments and some subclasses
+were split in two. Now they hold 100%, with 99% of the subclasses present as entries of their own and 1%
+of the entries a fragment. The one subclass still missed sits under a group heading set in the singular,
+which the parser doesn't treat as a group. In the re-imported spell pack every spell now has a class
+(before, 62% had none). Two other spell packs that weren't re-run still have a few spells on no list.
+
+Before the commit: `python -m dmsuite check` passed on the committed tree (1,747 unit tests and 27 browser-flow
+tests), and the diff was searched for every capitalised name. The ones that aren't invented are SRD
+names. One fixture first borrowed a book's preamble wording for a spell list; it was rewritten in invented
+words before anything was committed.
+
+### 6.9 review fixes (J1–J11), 2026-12-19
+
+The review of this slice (`docs/REVIEW_dmsuite_p6_loose_ends.md`, round J) found four Important problems, six
+nits and one pre-existing gap, and the owner ruled on each. The fixes are in the review's Outcomes section.
+The regression tests went into `tests/dmsuite/test_p6_loose_ends_review.py` before any fix, and 16 of the 23
+failed on 9c855c3. Of the seven that passed, three cover paths that worked but had no test (a planted key in
+the SRD check, a failed raw read, a missing `pdftotext`), and four are guards for cases the old code got
+right: a featureless peer after the real subclass, a new campaign edited before any advance, peers whose
+level lines name one subclass, and the 6.9 raw fixture.
+
+In short, a campaign from before 6.9 now stores its minute count the first time anything reads the clock, so
+editing `campaign.yaml` after that can't move its timers. The subclass parser treats two headings in the same
+style as peers that never fold, unless their level lines name one subclass, and a group heading set in the
+singular opens its group when the book has no plural one. The raw-text class lists match whole names only,
+against the book's spells and the SRD's, and they can now add a class to a spell the layout text put on some
+lists, when the layout text read no list for that class. Unknown-key warnings are computed only by the loads
+that show them, fold repeats into one line with a count, stop at 200 lines and cost about 0.1 s on a
+3,000-entry pack where they cost 3 s. The owner's class-lists file reports a close spelling it accepted and
+refuses a key YAML reads as a bool or a number. DESIGN "Importing your books" now covers `--class-lists`,
+the raw pass, the warnings and the subclass sorting, P6-D12 covers the first-read pin and the weekday, and
+TASKS 6.9 lists the nested shapes the key check leaves out (J8).
+
+One change to the ruling on J2 came from the private run. Read literally, "peers never fold" split one
+subclass in two, because a garbled heading for its spell table looked like a second "Circle of ..." heading,
+though both blocks' level lines named the same subclass. Shared level lines now win over the style. The same
+run showed that dropping the three-letter name check outright lost a subclass, so the check stays for
+headings that aren't peers.
+
+The private re-run imported the three spell packs from their PDFs, so each read the raw text, and the three
+subclass packs from the same extracts as before. Given as shares only, every subclass in the three books (100%) is
+now an entry of its own with the right class, against 99% after 6.9, and 1% of the entries is still a
+fragment. Spells on no class list are 0.6%, 1.1% and none of the three spell packs, as
+before. In the pack whose lists the layout text loses, 38% of the spells gained a class from raw lists the
+layout text kept only the headings of. Where the layout text read a class's list and the raw list names more, the layout reading
+stands and the report says so, and the SRD contradicted the raw text in 98% of the cases it could check.
+COVERAGE.md has a new section. All packs load with no errors and no unknown-key warnings.
+
+Before the commit, `python -m dmsuite check` passed on the merged tree (this branch with 6.8 merged in), with
+1,819 unit tests and 28 browser-flow tests. The added lines were searched for capitalised names, and the ones
+that aren't invented are SRD names. Two fixtures first echoed a book's wording for a group's opening line and
+were rewritten in invented words before the commit.

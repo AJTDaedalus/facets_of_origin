@@ -23,6 +23,9 @@ def lock_path(db: Path) -> Path:
     return Path(str(db) + ".lock")
 
 
+WRITER = "dmsuite-writer"          # the one writer thread's name prefix
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -46,7 +49,7 @@ class Database:
             cur.close()
 
         self._factory = sessionmaker(self.engine, expire_on_commit=False)
-        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dmsuite-writer")
+        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER)
 
     def migrate(self, target: str = "head") -> None:
         from alembic import command
@@ -102,6 +105,12 @@ class Database:
     def write_sync(self, fn: Callable[[Session], T]) -> T:
         """For synchronous route handlers: still queued on the one writer thread."""
         return self._writer.submit(self._run_write, fn).result()
+
+    @staticmethod
+    def in_writer() -> bool:
+        """Whether this code runs inside a write (on the writer thread), where `write_sync` would wait on itself."""
+        import threading
+        return threading.current_thread().name.startswith(WRITER)
 
     def close(self) -> None:
         self._writer.shutdown(wait=True)
