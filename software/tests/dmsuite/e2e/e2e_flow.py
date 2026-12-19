@@ -1560,3 +1560,126 @@ def test_phase5_print_a_handout(server):
         expect(gm.get_by_test_id("print-page")).to_contain_text("owed money")
         expect(gm.get_by_test_id("print-page")).to_contain_text("Secret")
         browser.close()
+
+
+def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_path):
+    """T5.12: the DM renders the demo recipe from the app, imports it, plays its playlist, prints a handout
+    for the players, exports the scene and takes a backup. A player on a phone hears the track, reads and
+    prints the handout and rolls from their sheet. The backup restores into empty folders, and a server
+    started on them has the campaign, the character, the scene and its playlist."""
+    from mapgen.export import uvtt_problems
+    from dmsuite import backup as B
+    from dmsuite.server.config import Settings
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm = browser.new_context().new_page()
+        dm.goto(server.url)
+        dm.get_by_test_id("username").fill("dungeonmaster")
+        dm.get_by_test_id("password").fill("correct horse")
+        dm.get_by_test_id("submit").click()
+        dm.get_by_test_id("add-lantern-road-demo").click()
+        expect(dm.get_by_test_id("status")).to_have_text("open")
+        dm.get_by_test_id("invite-make").click()
+        expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
+        link = dm.get_by_test_id("invite-url").input_value()
+
+        # a player joins on a phone and makes a character
+        phone_ctx = browser.new_context(**PHONE)
+        ph = phone_ctx.new_page()
+        ph.goto(link)
+        ph.get_by_test_id("username").fill("aria")
+        ph.get_by_test_id("password").fill("hunter2hunter2")
+        ph.get_by_test_id("submit").click()
+        ph.get_by_test_id("campaign-link").click()
+        expect(ph.get_by_test_id("status")).to_have_text("open")
+        make_fighter(ph, "Aria")
+
+        # the DM renders the cellar from its recipe, imports it, and plays the scene's playlist
+        row = dm.get_by_test_id("recipe-row").filter(has_text="old_cellar.map.yaml")
+        row.get_by_test_id("render-draft").click()
+        expect(row.get_by_test_id("render-state")).to_be_visible()
+        expect(row.get_by_test_id("render-state")).to_have_count(0, timeout=120_000)
+        expect(row.get_by_test_id("render-error")).to_have_count(0)
+        row.get_by_test_id("library-import").click()
+        expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        dm.get_by_test_id("audio-open").click()
+        dm.get_by_test_id("audio-lib-row").filter(has_text="night_wind.wav").get_by_test_id("audio-add").click()
+        expect(dm.get_by_test_id("playlist-row")).to_have_count(1)
+        dm.get_by_test_id("playlist-play").click()
+        expect(dm.get_by_test_id("audio-now")).to_have_text("night_wind.wav")
+
+        # the player hears it, with no file name on the page
+        expect(ph.get_by_test_id("audio-player")).to_be_visible()
+        if ph.get_by_test_id("audio-enable").count():
+            ph.get_by_test_id("audio-enable").click()
+        expect(ph.get_by_test_id("audio-status")).to_have_text("playing")
+        assert "night_wind" not in ph.content()
+        fits_a_phone(ph, "the table with music")
+
+        # the DM reveals Mira and prints the players' handout: what they see, not her secret
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-row").filter(has_text="Mira Holloway").click()
+        dm.get_by_test_id("codex-toggle").click()
+        expect(dm.get_by_test_id("codex-toggle")).to_have_text("Hide")
+        dm.get_by_test_id("print-version").select_option("players")
+        with dm.context.expect_page() as popup:
+            dm.get_by_test_id("print-entry-btn").click()
+        hand = popup.value
+        expect(hand.locator("[data-print-ready='1']")).to_have_count(1)
+        expect(hand.get_by_test_id("print-entry")).to_contain_text("Brisk, kind")
+        expect(hand.get_by_test_id("print-page")).not_to_contain_text("owed money")
+
+        # the player reads it on the phone and prints it there too
+        ph.get_by_test_id("tab-codex").click()
+        ph.get_by_test_id("codex-row").filter(has_text="Mira Holloway").click()
+        expect(ph.get_by_test_id("codex-entry")).to_contain_text("Brisk, kind")
+        fits_a_phone(ph, "the handout")
+        with phone_ctx.expect_page() as popup:
+            ph.get_by_test_id("print-entry-btn").click()
+        mine = popup.value
+        expect(mine.get_by_test_id("print-entry")).to_contain_text("Brisk, kind")
+        expect(mine.get_by_test_id("print-page")).not_to_contain_text("owed money")
+        mine.close()
+
+        # and rolls from the sheet
+        ph.get_by_test_id("tab-characters").click()
+        ph.get_by_test_id("char-row").filter(has_text="Aria").click()
+        ph.get_by_test_id("skill-athletics").click()
+        ph.get_by_test_id("tab-table").click()
+        expect(ph.get_by_test_id("log-line").filter(has_text="Athletics")).to_have_count(1)
+        expect(dm.get_by_test_id("log-line").filter(has_text="Athletics")).to_have_count(1)
+
+        # the DM exports the scene: a Universal VTT file Foundry's importer accepts
+        dm.get_by_test_id("tab-table").click()
+        with dm.expect_download() as dl:
+            dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
+        d = json.loads(Path(dl.value.path()).read_text())
+        assert uvtt_problems(d) == [] and len(d["portals"]) == 1
+        browser.close()
+
+    # a backup while the server runs, restored into empty folders
+    settings = Settings(data_dir=server.data_dir, campaign_roots=[server.campaigns], _env_file=None)
+    notes: list[str] = []
+    arc = B.backup(settings, tmp_path / "backups", notes=notes)
+    assert arc.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(B.BackupError, match="server is running"):
+        B.restore(arc, server.data_dir, force=True)
+    report = B.restore(arc, tmp_path / "restored" / "data", packs_to=tmp_path / "restored" / "campaigns")
+    assert any("restored" in line for line in report), report
+    again = Server(tmp_path / "restored" / "data", free_port(), tmp_path / "restored" / "campaigns")
+    again.start()
+    try:
+        h = {"Authorization": "Bearer " + httpx.post(f"{again.url}/api/auth/login",
+                                                     json={"username": "dungeonmaster", "password": "correct horse"}).json()["token"]}
+        camps = httpx.get(f"{again.url}/api/campaigns", headers=h).json()
+        assert [c["title"] for c in camps] == ["Lantern Road (demo)"]
+        cid = camps[0]["id"]
+        assert [c["name"] for c in httpx.get(f"{again.url}/api/campaigns/{cid}/characters", headers=h).json()] == ["Aria"]
+        scenes = httpx.get(f"{again.url}/api/campaigns/{cid}/scenes", headers=h).json()
+        assert len(scenes) == 1
+        tracks = httpx.get(f"{again.url}/api/campaigns/{cid}/scenes/{scenes[0]['id']}/playlist", headers=h).json()["tracks"]
+        assert tracks == ["audio/night_wind.wav"]
+        mira = httpx.get(f"{again.url}/api/campaigns/{cid}/codex/mira_holloway", headers=h).json()
+        assert mira["revealed"] is True                                        # the reveal came back too
+    finally:
+        again.stop()

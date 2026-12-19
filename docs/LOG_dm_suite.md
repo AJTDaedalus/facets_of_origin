@@ -623,3 +623,15 @@ loads, the CLI's port race and unhandled browser errors, and a print tab without
 flow `test_phase5_print_a_handout` prints a handout and the GM version from the codex. T5.10's wording
 and P5-D7 were amended: reveals are campaign-wide, so the handout is the players' view, not one
 player's.
+
+## Phase 5: the exit flow (T5.12), 2026-12-18
+
+`test_phase5_exit_render_play_print_export_back_up_and_restore` drives the whole phase in one session.
+The DM renders the demo cellar's recipe from the app, imports it, adds a track to the scene's playlist
+and plays it. A player on a 375 px phone hears it (no file name on the page), reads Mira once the DM
+reveals her, and prints the handout. The DM prints it too, and both copies hold what players see and not
+her secret. The player rolls Athletics from the sheet. The DM exports the scene, and the file passes the
+Foundry importer check. Then a backup is taken while the server runs, a restore onto that server's data
+folder is refused, and the backup restores into empty folders with the campaign folder moved. A second
+server started there has the campaign, Aria, the scene, its playlist and Mira's reveal. It passed three
+runs in a row.

@@ -200,4 +200,5 @@ that T5.12 needs all of them.
 - T5.1–T5.4 (map renders, the library, Universal VTT export) merged as #65 after review M1–M15.
 - T5.5–T5.6 (audio) merged as #66 after review A1–A19.
 - T5.7–T5.8 (backup and restore, phone-sized player views) merged as #67 after review B1–B16.
-- T5.10–T5.11 (print) on `feat/dmsuite-p5-print`, after review P1–P7.
+- T5.10–T5.11 (print) merged as #69 after review P1–P7. #68 fixed two races behind a flaky Phase 4 flow.
+- T5.12 (the Phase 5 exit flow) on `feat/dmsuite-p5-exit`.
