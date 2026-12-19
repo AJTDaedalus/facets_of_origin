@@ -23,6 +23,7 @@
   --parch-hi: #e8d9b5;   /* a button on parchment under the pointer */
   --void: #0e0c0a;       /* behind the map, darker than the page */
   --ember: #3a2a12;      /* the warm end of the turn banner */
+  --scrim: rgba(0, 0, 0, 0.6);  /* behind a modal dialog */
 
   /* the names the components were written against */
   --bg: var(--ink); --panel: var(--surface); --line: var(--hairline); --accent: var(--brass);

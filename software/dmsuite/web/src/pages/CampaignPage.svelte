@@ -33,7 +33,8 @@
   let inviteRole = $state("player");
   let tab = $state<"table" | "sessions" | "characters" | "party" | "codex" | "encounters" | "compendium">("table");
   let partyChanges = $state(0);
-  let sheetChanges = $state(0);          // something the server did to a sheet: a rest, a spend, a cast (T6.18)
+  // something the server did to a sheet: a rest, a spend, a cast (T6.18); `char` when it names one (review S9)
+  let sheetChanges = $state<{ n: number; char: number | null }>({ n: 0, char: null });
   let recordChanges = $state(0);
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
@@ -115,8 +116,9 @@
                           if (/^(session|recap|rest|loot|xp|level|time|weather|codex|handout|rolltable)\./.test(e.type) ||
                               e.type === "chat" || e.type === "roll" || e.type === "note") recordChanges += 1;
                           if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
-                          if (/^(rest|loot|xp|level)\./.test(e.type) || (e.type === "note" && e.payload.char) ||
-                              (e.type === "roll" && e.payload.card?.spell)) sheetChanges += 1;
+                          if (/^(rest|loot|xp|level)\./.test(e.type)) sheetChanges = { n: sheetChanges.n + 1, char: null };
+                          else if ((e.type === "note" && e.payload.char) || (e.type === "roll" && e.payload.card?.spell?.char))
+                            sheetChanges = { n: sheetChanges.n + 1, char: e.payload.char ?? e.payload.card.spell.char };
                           if (e.type === "audio.changed") audioChanges += 1;
                           if (e.type === "map.render") mapChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;

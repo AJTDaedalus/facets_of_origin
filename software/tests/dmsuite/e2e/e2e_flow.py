@@ -2450,6 +2450,7 @@ def test_phase6_sheet(server):
         expect(p1.get_by_test_id("res-left-second-wind")).to_have_text("0 of 1 left")
         expect(p1.get_by_test_id("res-use-second-wind")).to_be_disabled()
         dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-row")).to_have_count(2)            # "All" picks only the rows loaded
         dm.get_by_test_id("party-all").click()
         dm.get_by_test_id("rest-short").click()
         expect(dm.get_by_test_id("rest-open")).to_be_visible()
@@ -2493,4 +2494,62 @@ def test_phase6_sheet(server):
         p1.get_by_test_id("atk-longsword").click()
         expect(dm.get_by_test_id("log-line").filter(has_text="Longsword attack").last).to_contain_text("2d20kl1")
         expect(p1.get_by_test_id("roll-mode-normal")).to_have_attribute("aria-pressed", "true")
+        browser.close()
+
+
+def test_phase6_sheet_review(server):
+    """Review S1-S15: a wizard adds a racial cantrip that doesn't count against the list; Magic Missile names
+    its darts; on a phone the character list folds to the open sheet, a stunned fighter's Str save says it
+    fails, and a refused change shows its reason on the first screen."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_caster(p2, "Bram", "wizard", 3)
+
+        # S1: a spell from a race is picked as such, tagged on the row, and leaves the cantrip count alone
+        add_spell(p2, "fire bolt", "fire-bolt")
+        p2.get_by_test_id("spell-source").select_option("race")
+        add_spell(p2, "thaumaturgy", "thaumaturgy")
+        expect(p2.get_by_test_id("spell-source-thaumaturgy")).to_contain_text("race")
+        expect(p2.get_by_test_id("spell-limit-wizard")).to_contain_text("cantrips 1 of 3")
+        expect(p2.get_by_test_id("spell-cast-thaumaturgy")).to_be_enabled()
+        expect(p2.get_by_role("button", name="Cast Fire Bolt")).to_be_visible()      # S10: rows have names
+
+        # S2: Magic Missile from a level 2 slot is four darts on one damage card
+        p2.get_by_test_id("spell-source").select_option("class")
+        add_spell(p2, "magic missile", "magic-missile")
+        p2.get_by_test_id("spell-prep-magic-missile").check()
+        p2.get_by_test_id("spell-cast-magic-missile").click()
+        p2.get_by_test_id("cast-slot-2").check()
+        p2.get_by_test_id("cast-go").click()
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Magic Missile")).to_contain_text("4 darts")
+
+        # S12, S5, S4 on Aria's phone
+        ph = same_login(browser, p1, p1.url, **PHONE)
+        ph.get_by_test_id("tab-characters").click()
+        ph.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(ph.get_by_test_id("char-new")).to_be_hidden()
+        expect(ph.get_by_test_id("char-switch")).to_be_visible()
+        sheet_top = ph.get_by_test_id("sheet").bounding_box()["y"]
+        assert sheet_top < 300, f"the phone's sheet starts {sheet_top} px down"
+        ph.get_by_test_id("char-switch").click()
+        expect(ph.get_by_test_id("char-new")).to_be_visible()
+        ph.get_by_test_id("char-row").filter(has_text="Aria").click()
+        ph.get_by_test_id("cond-stunned").check()
+        expect(ph.get_by_test_id("save-str")).to_contain_text("auto-fail")
+        expect(ph.get_by_test_id("save-con")).not_to_contain_text("auto-fail")
+        ph.get_by_test_id("cond-stunned").uncheck()
+        for i, item in enumerate(("Ring", "Cloak", "Wand", "Amulet")):
+            ph.get_by_test_id("inv-new").fill(item)
+            ph.get_by_test_id("inv-add").click()
+            expect(ph.get_by_test_id(f"inv-attune-{i}")).to_be_visible()
+        for i in range(3):
+            ph.get_by_test_id(f"inv-attune-{i}").check()
+            expect(ph.get_by_test_id("attuned-count")).to_contain_text(f"attuned {i + 1} of 3")
+        ph.get_by_test_id("inv-attune-3").check()
+        alert = ph.get_by_role("alert")
+        expect(alert).to_contain_text("at most three")
+        on_screen(ph, alert, "the refusal on a phone")
+        fits_a_phone(ph, "the sheet with a refusal")
         browser.close()

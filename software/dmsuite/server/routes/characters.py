@@ -267,7 +267,8 @@ def build(app) -> APIRouter:
                 used[rid] = row["used"] + n
             else:
                 if row["used"] < n:
-                    raise HTTPException(409, f"{row['name']} is already full")
+                    raise HTTPException(409, f"{row['name']} is already full" if not row["used"] else
+                                        f"only {row['used']} of {row['name']} is used")
                 used[rid] = row["used"] - n
             left = row["max"] - used[rid]
             unit = f" {row['unit']}" if row.get("unit") and n > 1 else ""
@@ -295,9 +296,9 @@ def build(app) -> APIRouter:
             return sheet.model_copy(update={"inspiration": False}), f"{sheet.name} spends inspiration"
         return await play(cid, char_id, user, fn)
 
-    async def cast_spell(cid: int, user_id: int, msg: dict) -> dict | None:
+    async def cast_spell(cid: int, user_id: int, msg: dict) -> list[dict]:
         """The table's cast command (T6.17): spend the slot, set concentration and save the sheet. Returns the
-        roll to make, or None when the spell has nothing to roll and the log line says it all. Players cast
+        rolls to make (one per beam or ray), or none when the log line says it all. Players cast
         for their own characters, GMs for any (the same rule as a sheet edit)."""
         from types import SimpleNamespace
         char_id, slug = msg.get("char"), msg.get("spell")
@@ -312,14 +313,16 @@ def build(app) -> APIRouter:
 
         def fn(sheet, d, role):
             try:
-                after, roll, text, stopped = P.plan_cast(sheet, d, look, slug, level, pact, ritual)
+                after, rolls, text, stopped = P.plan_cast(sheet, d, look, slug, level, pact, ritual)
             except P.CastError as e:
                 raise HTTPException(409, str(e))
-            if mode and not (roll and roll["d20"]):
+            if mode and not any(r["d20"] for r in rolls):
                 raise HTTPException(422, "advantage and disadvantage go on a spell attack")
-            out["roll"] = roll
-            # with a roll, its card is the log line; a dropped concentration still gets a line of its own
-            if roll is None:
+            for r in rolls:                      # the table reloads only this sheet (review S9)
+                r["extra"]["spell"]["char"] = char_id
+            out["rolls"] = rolls
+            # with rolls, their cards are the log line; a dropped concentration still gets a line of its own
+            if not rolls:
                 return after, text + (f"; {sheet.name} stops concentrating on {stopped}" if stopped else "")
             return after, (f"{sheet.name} stops concentrating on {stopped}" if stopped else None)
         try:
@@ -328,7 +331,7 @@ def build(app) -> APIRouter:
             if e.status_code == 403 and "owner" in str(e.detail):
                 raise HTTPException(403, "only the character's player or a GM casts its spells")
             raise
-        return out.get("roll")
+        return out.get("rolls", [])
     app.state.cast_spell = cast_spell
 
     @r.delete("/{char_id}")

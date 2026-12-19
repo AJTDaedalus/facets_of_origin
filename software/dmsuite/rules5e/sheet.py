@@ -69,6 +69,20 @@ class Spell(BaseModel):
     slug: str = Field(max_length=64)
     prepared: bool = False
     cls: str | None = Field(None, max_length=64)  # T6.16: the class it's cast with; None: the first that has it
+    # review S1: only class spells count against the limits; subclass spells are always prepared; race, item
+    # and other spells use their own ability (Cha unless given) and may be cast without a slot
+    source: Literal["class", "subclass", "race", "item", "other"] = "class"
+    ability: Literal["str", "dex", "con", "int", "wis", "cha"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        """A class spell is stored as it was before the review, without the new keys."""
+        out = handler(self)
+        if self.source == "class":
+            out.pop("source", None)
+        if self.ability is None:
+            out.pop("ability", None)
+        return out
 
 
 class Sheet(BaseModel):
@@ -255,11 +269,12 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     attacks = []
     for w in sheet.weapons:
         a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
+        a = P.martial_attack(a, ab, pb, w.proficient, w.magic, look.get("equipment", w.slug) or {}, classes.get("monk", 0))
         attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug,
                         "magical": w.magic > 0})
     versatile = {w.slug: v for w in sheet.weapons
-                 if (v := P.versatile(ab, look.get("equipment", w.slug) or {}, w.magic))}
-    attacks.append(P.unarmed(ab, pb))                  # everyone can punch (T6.19: no empty Attacks)
+                 if (v := P.versatile(ab, look.get("equipment", w.slug) or {}, w.magic, classes.get("monk", 0)))}
+    attacks.append(P.unarmed(ab, pb, classes.get("monk", 0)))                  # everyone can punch (T6.19: no empty Attacks)
     casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set()}
     for c in classes:
         ctype = _caster_type(c, info[c])

@@ -5,8 +5,9 @@
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
 
-  let { campaign, id, roll, cast, changes = 0, isGm = false, onChanged }:
-    { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: number; isGm?: boolean; onChanged?: () => void } = $props();
+  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, onChanged }:
+    { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
+      isGm?: boolean; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
   const CONDS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
@@ -24,9 +25,10 @@
   // The server changed a sheet (a rest, a spend, a cast, a level): read it again, after any edit in flight (T6.18).
   let seen: number | null = null;
   $effect(() => {
-    const n = changes;
+    const n = changes.n, who = changes.char;
     untrack(() => {
-      if (seen !== null && n !== seen && c) queue = queue.then(() => load(id)).catch(() => {});
+      // only a change to this character, or one that names none (a rest, loot), reloads it (review S9)
+      if (seen !== null && n !== seen && c && (who === null || who === id)) queue = queue.then(() => load(id)).catch(() => {});
       seen = n;
     });
   });
@@ -81,11 +83,12 @@
 
   const d = $derived(c?.derived);
   const s = $derived(c?.sheet);
-  type Mode = { mode: "adv" | "dis" | null; why: string } | undefined;
+  type Mode = { mode: "adv" | "dis" | null; why: string; auto?: string } | undefined;
   // The character's own conditions put advantage or disadvantage on its rolls; the button says why (T6.20).
-  const modeWord = (m: Mode) => !m ? "" : m.mode ? `${m.mode === "dis" ? "disadvantage" : "advantage"}: ${m.why}` : m.why;
+  const modeWord = (m: Mode) => !m ? "" : m.auto === "fail" ? `${m.why}: fails automatically` : m.mode ? `${m.mode === "dis" ? "disadvantage" : "advantage"}: ${m.why}` : m.why;
   // on a button, one word (the line under the stats gives the reason); a cancelled pair says "normal"
-  const modeShort = (m: Mode) => !m?.why ? "" : m.mode === "dis" ? "disadvantage" : m.mode === "adv" ? "advantage" : "normal";
+  const modeShort = (m: Mode) => !m?.why ? "" : m.auto === "fail" ? "auto-fail" : m.mode === "dis" ? "disadvantage"
+    : m.mode === "adv" ? "advantage" : "normal";
   const withMode = (m: Mode, extra: object = {}) => (m?.mode ? { ...extra, mode: m.mode } : extra);
   const r = (expr: string, label: string, kind?: CardKind, m?: Mode) =>
     roll(expr, `${s.name}: ${label}`, kind, undefined, withMode(m) as any);
@@ -106,22 +109,29 @@
 
   let spellQuery = $state("");
   let spellClass = $state("");
+  // where a new spell comes from (review S1): only class spells count against the limits
+  let spellSource = $state<"class" | "subclass" | "race" | "item" | "other">("class");
+  const SOURCES = { class: "class list", subclass: "subclass (always prepared)", race: "race", item: "an item", other: "other" };
   let spellHits = $state<any[]>([]);
   let searchSeq = 0;
   async function searchSpells() {
     const mine = ++searchSeq;
+    const source = casters.length ? spellSource : "race";
     const cls = spellClass || casters[0];
     const q = encodeURIComponent(spellQuery.trim());
-    const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40&class=${cls}&q=${q}`);
-    const top = d.spell_limits[cls]?.max_level ?? 9;
-    if (mine === searchSeq) spellHits = got.filter((h: any) => (h.level ?? 0) <= top);
+    // the class's own list up to the level it learns, filtered on the server before the limit (review S13)
+    const filter = source === "class" ? `&class=${cls}&level_max=${d.spell_limits[cls]?.max_level ?? 9}` : "";
+    const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40${filter}&q=${q}`);
+    if (mine === searchSeq) spellHits = got;
   }
   function addSpell(slug: string, level: number) {
+    const source = casters.length ? spellSource : "race";
     const cls = spellClass || casters[0];
     const lim = d.spell_limits[cls];
     // a cleric, druid or paladin adds a spell to prepare it; a wizard's goes in the spellbook
-    const prep = level > 0 && lim?.kind === "prepared" && cls !== "wizard" && lim.count < lim.max;
-    save((sh) => sh.spells.push({ slug, prepared: prep, cls }));
+    const prep = source === "class" && level > 0 && lim?.kind === "prepared" && cls !== "wizard" && lim.count < lim.max;
+    const own = source === "race" || source === "item" || source === "other";
+    save((sh) => sh.spells.push({ slug, prepared: prep, ...(own ? {} : { cls }), source }));
   }
   const onSheet = (slug: string) => (s?.spells ?? []).some((x: any) => x.slug === slug);
 
@@ -146,6 +156,8 @@
       const free = mx - (s.slots_used[i] ?? 0);
       if (i + 1 >= castFor.level && free > 0) out.push({ key: String(i + 1), text: `Level ${i + 1} slot (${free} free)` });
     });
+    if (["race", "item", "other"].includes(castFor.source))
+      out.unshift({ key: "free", text: `Without a slot (its ${castFor.source} use)` });
     const pfree = d.pact.slots - s.pact_used;
     if (d.pact.slots && d.pact.level >= castFor.level && pfree > 0)
       out.push({ key: "pact", text: `Pact slot, level ${d.pact.level} (${pfree} free)` });
@@ -172,7 +184,8 @@
     castDlg?.close();
     queue = queue.then(() => load(id));
   }
-  const castHow = (pick: string) => pick === "ritual" ? { ritual: true } : pick === "pact" ? { pact: true } : { level: Number(pick) };
+  const castHow = (pick: string) => pick === "ritual" ? { ritual: true } : pick === "pact" ? { pact: true }
+    : pick === "free" ? {} : { level: Number(pick) };
 
   // --- the player's own resources, and weapons ------------------------------------------------------------
   let resName = $state("");
@@ -216,6 +229,12 @@
 
 {#if c}
   <article class="sheet" data-testid="sheet">
+    <!-- a refusal shows at the top of the screen wherever the control was, a phone included (review S4) -->
+    {#if error}
+      <div class="alert" role="alert" data-testid="sheet-error">
+        <span>{error}</span><button class="small ghost" aria-label="Dismiss" onclick={() => (error = "")}>×</button>
+      </div>
+    {/if}
     <header class="row head">
       <h3>{s.name}</h3><span class="muted">{d.class_line} · {s.race}</span>
       <span class="grow"></span>
@@ -265,6 +284,7 @@
             <span class="name">{a.name}</span>
             <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`, "attack", undefined,
                                                       withMode(am, { damage: [{ expr: a.damage, ...typed(a) }] }) as any)}
+                    aria-label={`${a.name} attack ${signed(a.to_hit)}${am?.why ? `, ${modeShort(am)}` : ""}`}
                     data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}{#if am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>
             <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
             {#if d.versatile?.[a.slug]}
@@ -307,7 +327,7 @@
             {/if}
             <button class="small" disabled={res.max !== null && !res.left}
                     onclick={() => act(`/resources/${res.id}`, { action: "spend", amount: res.id === "lay-on-hands" ? Number(layAmount) || 1 : 1 })}
-                    data-testid={`res-use-${res.id}`}>Use</button>
+                    aria-label={`Use ${res.name}`} data-testid={`res-use-${res.id}`}>Use</button>
             {#if res.max !== null}
               <button class="small ghost" disabled={!res.used} onclick={() => act(`/resources/${res.id}`, { action: "restore" })}
                       aria-label={`Get one ${res.name} back`} data-testid={`res-back-${res.id}`}>+1</button>
@@ -320,7 +340,7 @@
             <span class="name">{res.name}</span>
             <span class="count">{res.max - res.used} of {res.max} left</span>
             <span class="muted small-text">{res.reset === "none" ? "no refill" : `${res.reset} rest`}</span>
-            <button class="small" disabled={res.used >= res.max} onclick={() => save((sh) => (sh.resources[i].used += 1))}>Use</button>
+            <button class="small" disabled={res.used >= res.max} aria-label={`Use ${res.name}`} onclick={() => save((sh) => (sh.resources[i].used += 1))}>Use</button>
             <button class="small ghost" disabled={!res.used} aria-label={`Get one ${res.name} back`} onclick={() => save((sh) => (sh.resources[i].used -= 1))}>+1</button>
             <button class="small ghost" aria-label={`Remove ${res.name}`} onclick={() => save((sh) => sh.resources.splice(i, 1))}>×</button>
           </div>
@@ -340,7 +360,7 @@
       </section>
     </div>
 
-    {#if casters.length}
+    {#if casters.length || d.spells.length}
       <section class="spells" aria-labelledby="h-spells" data-testid="sheet-spells">
         <h4 id="h-spells">Spells</h4>
         {#each casters as cls}
@@ -382,14 +402,17 @@
                 <button class="ghost link" onclick={() => openCard(sp.slug)} data-testid={`spell-open-${sp.slug}`}>{sp.name}</button>
                 {#if sp.ritual}<span class="tag" title="ritual">R</span>{/if}
                 {#if sp.concentration}<span class="tag" title="concentration">C</span>{/if}
-                {#if casters.length > 1}<span class="muted small-text">{sp.cls}</span>{/if}
+                {#if casters.length > 1 && sp.cls}<span class="muted small-text">{sp.cls}</span>{/if}
+                {#if sp.source === "subclass"}<span class="tag" data-testid={`spell-source-${sp.slug}`}>always prepared</span>
+                {:else if sp.source !== "class"}<span class="tag" data-testid={`spell-source-${sp.slug}`}>{sp.source}{sp.dc_value ? `, DC ${sp.dc_value}` : ""}</span>{/if}
                 </span>
-                {#if sp.level > 0 && prepares(sp.cls)}
-                  <label class="small-text prep"><input type="checkbox" checked={sp.prepared} data-testid={`spell-prep-${sp.slug}`}
-                    onchange={(e) => tick(e, (on) => (sh) => { const x = sh.spells.find((y: any) => y.slug === sp.slug && (y.cls ?? sp.cls) === sp.cls); if (x) x.prepared = on; })} /> prepared</label>
+                {#if sp.level > 0 && prepares(sp.cls) && sp.source === "class"}
+                  <label class="small-text prep"><input type="checkbox" checked={sp.prepared} data-testid={`spell-prep-${sp.slug}`} aria-label={`Prepare ${sp.name}`}
+                    onchange={(e) => tick(e, (on) => (sh) => { const x = sh.spells.find((y: any) => y.slug === sp.slug && (y.cls ?? sp.cls) === sp.cls); if (x) x.prepared = on; })} /> <span class="prep-word">prepared</span></label>
                 {:else}<span></span>{/if}
                 {#if cast}
                   <button class="small cast" disabled={!sp.castable || casting} title={sp.why || "Cast"} onclick={() => startCast(sp)}
+                          aria-label={`Cast ${sp.name}${sp.attack && am?.why ? `, ${modeShort(am)}` : ""}`}
                           data-testid={`spell-cast-${sp.slug}`}>Cast{#if sp.attack && am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>
                 {/if}
                 <button class="small ghost" aria-label={`Remove ${sp.name}`} onclick={async () => {
@@ -404,7 +427,22 @@
         {#if !d.spells.length}<p class="muted small-text">No spells yet. Add them below.</p>{/if}
         <details class="add" data-testid="spell-add">
           <summary class="small-text">Add spells</summary>
+          {@render addForm()}
+        </details>
+      </section>
+    {:else}
+      <details class="fold add" data-testid="spell-add">
+        <summary><b>Spells</b> <span class="muted">from a race or an item</span></summary>
+        {@render addForm()}
+      </details>
+    {/if}
+
+    {#snippet addForm()}
           <form class="row" onsubmit={(e) => { e.preventDefault(); searchSpells(); }}>
+            {#if casters.length}
+              <select bind:value={spellSource} aria-label="Where the spell comes from" data-testid="spell-source" onchange={searchSpells}>
+                {#each Object.entries(SOURCES) as [k, v]}<option value={k}>{v}</option>{/each}</select>
+            {/if}
             {#if casters.length > 1}
               <select bind:value={spellClass} aria-label="Class list" onchange={searchSpells}>
                 {#each casters as cls}<option value={cls}>{cls}</option>{/each}</select>
@@ -416,12 +454,11 @@
             <div class="line" data-testid="spell-hit">
               <span>{h.name}</span><span class="muted small-text">{h.level ? `level ${h.level}` : "cantrip"}</span>
               <button class="small" disabled={onSheet(h.slug)} onclick={() => addSpell(h.slug, h.level ?? 0)}
+                      aria-label={onSheet(h.slug) ? `${h.name} is on the sheet` : `Add ${h.name}`}
                       data-testid={`spell-add-${h.slug}`}>{onSheet(h.slug) ? "On the sheet" : "Add"}</button>
             </div>
           {/each}
-        </details>
-      </section>
-    {/if}
+    {/snippet}
 
     <div class="grid">
       <section>
@@ -555,7 +592,6 @@
       <h4>Notes</h4>
       <textarea rows="4" aria-label="Notes" value={s.notes} onchange={(e) => save((sh) => (sh.notes = (e.target as HTMLTextAreaElement).value))}></textarea>
     </section>
-    {#if error}<p class="error" data-testid="sheet-error">{error}</p>{/if}
   </article>
 
   <dialog bind:this={castDlg} class="cast" aria-labelledby="cast-title" data-testid="cast-dialog"
@@ -595,6 +631,9 @@
 <style>
   .sheet { display: flex; flex-direction: column; gap: 0.75rem; }
   .ready { color: var(--verdigris); font-weight: 600; }
+  .alert { position: sticky; top: var(--s2); z-index: 5; display: flex; gap: var(--s2); align-items: center;
+           justify-content: space-between; background: var(--raised); border: 1px solid var(--blood); color: var(--blood);
+           border-radius: var(--r-panel); padding: var(--s2) var(--s3); box-shadow: var(--shadow-float); }
   h3, h4 { margin: 0.2rem 0; }
   .head { flex-wrap: wrap; align-items: baseline; }
   .insp { display: inline-flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
@@ -629,7 +668,9 @@
   .spell .link { padding: 0.1rem 0.2rem; text-align: left; border-color: transparent; text-decoration: underline dotted; }
   .why-line { grid-column: 1 / -1; }
   .why.inline { display: inline; margin-left: auto; margin-right: var(--s2); }
-  @media (max-width: 600px) { .prep { font-size: 0; } .prep input { font-size: var(--fs-base); } }
+  @media (max-width: 600px) {
+    .prep-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
   .add summary { cursor: pointer; color: var(--muted); margin-top: var(--s1); }
   .add form, .add .row { margin-top: var(--s1); flex-wrap: wrap; }
   .amt { width: 4rem; }
@@ -644,7 +685,7 @@
   dialog { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: var(--r-panel);
            box-shadow: var(--shadow-float); max-width: min(32rem, 94vw); min-width: min(20rem, 90vw); }
   dialog.spellcard { background: transparent; border: none; box-shadow: none; padding: 0; max-height: 90vh; }
-  dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+  dialog::backdrop { background: var(--scrim); }
   fieldset { border: 1px solid var(--hairline); border-radius: var(--r-control); }
   .end { justify-content: flex-end; margin-top: var(--s2); }
 </style>

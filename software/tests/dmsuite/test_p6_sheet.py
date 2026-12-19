@@ -482,7 +482,8 @@ def test_t620_saves_by_ability():
     got = P.roll_modes(["restrained"], 0)["saves"]
     assert got["dex"] == {"mode": "dis", "why": "restrained"} and got["str"]["mode"] is None
     assert P.roll_modes([], 3)["saves"]["wis"] == {"mode": "dis", "why": "exhaustion 3"}
-    assert P.roll_modes(["stunned"], 0)["saves"]["str"]["why"] == "stunned: fails"
+    got = P.roll_modes(["stunned"], 0)["saves"]["str"]
+    assert got["why"] == "stunned" and got["auto"] == "fail" and got["mode"] is None
 
 
 def test_t620_derived_has_the_roll_modes(world, client):
@@ -518,3 +519,133 @@ def second_player(client, world):
     t, cid = world["tokens"], world["cid"]
     code = client.post(f"/api/campaigns/{cid}/invites", json={"role": "player"}, headers=auth(t["dm"])).json()["code"]
     return register(client, code, "second_player")
+
+
+# --- review S1-S15 (docs/REVIEW_dmsuite_p6_sheet.md) -----------------------------------------------------
+def test_s1_subclass_spells_are_always_prepared_and_dont_count(world, client):
+    t, cid = world["tokens"], world["cid"]
+    mine = spells("shield-of-faith", "command", "sanctuary")                          # 3 chosen: the limit
+    domain = [{"slug": "bless", "source": "subclass"}, {"slug": "cure-wounds", "source": "subclass"}]
+    c = create(client, t, cid, caster("cleric", 1, spells=mine + domain))
+    lim = c["derived"]["spell_limits"]["cleric"]
+    assert (lim["count"], lim["max"]) == (3, 3)
+    rows = {s["slug"]: s for s in c["derived"]["spells"]}
+    assert rows["bless"]["source"] == "subclass" and rows["bless"]["castable"] is True
+    assert cast(client, t, cid, "player", char=c["id"], spell="bless", level=1)["type"] == "ack"
+
+
+def test_s1_racial_cantrips_dont_count_and_use_their_own_ability(world, client, d20):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 1, spells=spells("fire-bolt", "light", "mage-hand")
+                                      + [{"slug": "ray-of-frost", "source": "race", "ability": "int"}]))
+    assert c["derived"]["spell_limits"]["wizard"]["cantrips"] == 3
+    # a tiefling fighter: no casting class, thaumaturgy and hellish rebuke by Cha without a slot
+    f = create(client, t, cid, {**FIGHTER, "name": "Tess", "abilities": {**FIGHTER["abilities"], "cha": 14},
+                                "spells": [{"slug": "thaumaturgy", "source": "race"},
+                                           {"slug": "hellish-rebuke", "source": "race", "ability": "cha"}]})
+    rows = {s["slug"]: s for s in f["derived"]["spells"]}
+    assert rows["hellish-rebuke"]["castable"] is True and rows["hellish-rebuke"]["dc_value"] == 12
+    assert cast(client, t, cid, "player", char=f["id"], spell="hellish-rebuke")["type"] == "ack"
+    roll = [e for e in events(client, t, cid) if e["type"] == "roll"][-1]["payload"]
+    assert roll["expr"] == "2d10" and roll["card"]["dc"] == 12 and "(race)" in roll["label"]
+
+
+def test_s1_a_class_spell_still_needs_its_list(world, client):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 1))
+    assert put(client, t, cid, c, spells=[{"slug": "cure-wounds", "source": "class"}]).status_code == 422
+    assert put(client, t, cid, c, spells=[{"slug": "cure-wounds", "source": "item"}]).status_code == 200
+    assert put(client, t, cid, c, spells=[{"slug": "x", "source": "nonsense"}]).status_code == 422
+
+
+def test_s2_eldritch_blast_rolls_a_card_per_beam(world, client, d20):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("warlock", 11, spells=spells("eldritch-blast", prepared=False)))
+    assert cast(client, t, cid, "player", char=c["id"], spell="eldritch-blast")["type"] == "ack"
+    cards = [e["payload"] for e in events(client, t, cid) if e["type"] == "roll"]
+    assert len(cards) == 3 and all(r["card"]["kind"] == "attack" for r in cards)
+    assert "beam 3 of 3" in cards[-1]["label"] and cards[0]["card"]["damage"][0]["expr"] == "1d10"
+
+
+def test_s2_scorching_ray_is_an_attack_per_ray_by_slot(world, client, d20):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 7, spells=spells("scorching-ray")))
+    assert cast(client, t, cid, "player", char=c["id"], spell="scorching-ray", level=4)["type"] == "ack"
+    cards = [e["payload"] for e in events(client, t, cid) if e["type"] == "roll"]
+    assert len(cards) == 5 and cards[0]["expr"].startswith("d20")
+    assert cards[0]["card"]["damage"] == [{"expr": "2d6", "type": "fire", "magical": True}]
+
+
+def test_s2_magic_missile_names_its_darts(world, client, d20):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 3, spells=spells("magic-missile")))
+    cast(client, t, cid, "player", char=c["id"], spell="magic-missile", level=2)
+    roll = [e for e in events(client, t, cid) if e["type"] == "roll"][-1]["payload"]
+    assert roll["card"]["darts"] == 4 and "4 darts" in roll["label"]
+
+
+def test_s3_monk_martial_arts():
+    look = _look()
+    monk = Sheet.model_validate({**caster("monk", 5), "abilities": {**ABIL, "str": 10, "dex": 16},
+                                 "weapons": [{"slug": "shortsword"}, {"slug": "quarterstaff"}]})
+    atk = {a["slug"]: a for a in derive(monk, look)["attacks"]}
+    assert atk["unarmed-strike"]["to_hit"] == 6 and atk["unarmed-strike"]["damage"] == "1d6+3"
+    assert atk["shortsword"]["ability"] == "dex" and atk["shortsword"]["damage"] == "1d6+3"
+    assert atk["quarterstaff"]["ability"] == "dex" and atk["quarterstaff"]["damage"] == "1d6+3"
+    weak = Sheet.model_validate({**FIGHTER, "abilities": {**FIGHTER["abilities"], "str": 8}, "weapons": []})
+    assert derive(weak, look)["attacks"][-1]["damage"] == "0"                     # 1 + Str, not floored at 1
+
+
+def test_s5_paralyzed_saves_auto_fail():
+    got = P.roll_modes(["paralyzed"], 0)["saves"]
+    assert got["str"]["auto"] == "fail" and got["dex"]["auto"] == "fail" and "auto" not in got["con"]
+
+
+def test_s7_restore_says_how_many_are_used(world, client):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("paladin", 2))
+    client.post(url(cid, c["id"], "/resources/lay-on-hands"), json={"action": "spend", "amount": 1}, headers=auth(t["player"]))
+    r = client.post(url(cid, c["id"], "/resources/lay-on-hands"), json={"action": "restore", "amount": 2},
+                    headers=auth(t["player"]))
+    assert r.status_code == 409 and r.json()["detail"] == "only 1 of Lay on Hands is used"
+
+
+@pytest.mark.parametrize("change,why", [({"conditions": ["stunned"]}, "stunned"),
+                                        ({"conditions": ["unconscious"]}, "unconscious"),
+                                        ({"hp": {"current": 0, "temp": 0}}, "0 hit points"),
+                                        ({"death_saves": {"failure": 3, "dead": True}, "hp": {"current": 0, "temp": 0}}, "dead")])
+def test_s8_no_casting_when_down(world, client, change, why):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 3, spells=spells("magic-missile", "fire-bolt")))
+    assert put(client, t, cid, c, role="dm", **change).status_code == 200
+    got = cast(client, t, cid, "player", char=c["id"], spell="fire-bolt")
+    assert got["type"] == "error" and why in got["message"]
+    assert sheet_of(client, t, cid, c)["sheet"]["slots_used"] == []
+
+
+def test_s13_the_compendium_filters_by_top_level_before_the_limit(world, client):
+    t, cid = world["tokens"], world["cid"]
+    got = client.get(f"/api/campaigns/{cid}/compendium?kind=spell&class=wizard&level_max=1&limit=40",
+                     headers=auth(t["player"])).json()
+    assert len(got) == 40 and all(h["level"] <= 1 for h in got)
+
+
+def test_s14_a_pack_pact_class_learns_spells_at_its_pact_level():
+    assert P.max_spell_level("hexer", 5, "pact") == 3
+
+
+def test_s9_a_cast_card_names_its_character(world, client, d20):
+    t, cid = world["tokens"], world["cid"]
+    c = create(client, t, cid, caster("wizard", 1, spells=spells("fire-bolt")))
+    cast(client, t, cid, "player", char=c["id"], spell="fire-bolt")
+    roll = [e for e in events(client, t, cid) if e["type"] == "roll"][-1]["payload"]
+    assert roll["card"]["spell"]["char"] == c["id"]
+
+
+def test_s11_dialog_backdrops_use_the_scrim_token():
+    from pathlib import Path
+    web = Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src"
+    assert "--scrim:" in (web / "app.css").read_text()
+    for name in ("CharacterSheet.svelte", "ConfirmHost.svelte"):
+        style = (web / "components" / name).read_text().split("<style")[-1]
+        assert "rgba(" not in style and "var(--scrim)" in style, name

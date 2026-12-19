@@ -399,15 +399,16 @@ class Hub:
                 raise CommandError("spectators can't cast")
             from fastapi import HTTPException
             try:
-                spec = await self.app.state.cast_spell(conn.campaign_id, viewer.user_id, msg)
+                specs = await self.app.state.cast_spell(conn.campaign_id, viewer.user_id, msg)
             except HTTPException as e:
                 raise CommandError(str(e.detail)) from None
-            if spec is None:
-                return None
-            out = {"expr": spec["expr"], "label": spec["label"], "card": spec["card"]}
-            if spec["d20"] and msg.get("mode"):
-                out["mode"] = msg["mode"]
-            return await self.roll(conn, viewer, out, extra_card=spec["extra"])
+            seq = None
+            for spec in specs:                    # one card per beam or ray (review S2)
+                out = {"expr": spec["expr"], "label": spec["label"], "card": spec["card"]}
+                if spec["d20"] and msg.get("mode"):
+                    out["mode"] = msg["mode"]
+                seq = await self.roll(conn, viewer, out, extra_card=spec["extra"])
+            return seq
         if kind == "point":
             if viewer.role == "spectator":
                 raise CommandError("spectators can't ping the map")         # review K3

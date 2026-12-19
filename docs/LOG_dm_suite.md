@@ -969,3 +969,7 @@ Gate: `python -m dmsuite check` passed on this branch: svelte-check and the buil
 
 Left for later: a target picker on Cast, choosing the slots Arcane Recovery brings back, and pack resources
 (superiority dice and the like) with T6.21.
+
+### 6.5a review (S1–S15), 2026-12-19
+
+The independent review in `docs/REVIEW_dmsuite_p6_sheet.md` found four Important gaps and eleven Nits; its Outcomes section has one line per finding. Sheet spells now carry a source, so domain and oath spells are always prepared and racial or item spells don't count against the class's limits. Eldritch Blast and Scorching Ray roll one attack card per beam or ray, and Magic Missile names its darts; the counts come from a small table in `play.py` because the SRD data has none. Monks get Martial Arts on the unarmed strike and monk weapons. A refusal now shows in a sticky alert at the top of the sheet, which a phone can see. Smaller fixes: auto-failing Str and Dex saves say so, casting is refused when down, the restore message gives the count used, the spell search filters by level on the server, rows have their own accessible names, backdrops use a `--scrim` token, the phone's character list folds to the open sheet, and only the casting character's sheet reloads. Left noted: use-counted features such as Divine Intervention (with T6.21), spells whose damage comes later, the single-class reading for multiclass spell levels, and players' logged restores. The 6.5a flow's short rest also clicked "All" before the party rows loaded, which could pick no one; it now waits for both rows.

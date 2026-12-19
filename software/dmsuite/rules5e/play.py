@@ -116,7 +116,7 @@ def _known_table(cls: str, level: int) -> tuple[int | None, int | None]:
 def max_spell_level(cls: str, level: int, ctype: str | None) -> int:
     """The highest spell level a class learns at its own level, as if single-classed."""
     if ctype == "pact" or cls == "warlock":
-        return R.pact_slots(level)[1] if cls == "warlock" else 0
+        return R.pact_slots(level)[1]             # a pack's pact class follows the warlock table (review S14)
     kw = {"full_casters": {cls}} if ctype == "full" else {"half_casters": {cls}} if ctype == "half" else \
         {"third_casters": {cls}} if ctype == "third" else {}
     return len(R.spell_slots({cls: level}, **kw)) if (kw or cls in R.FULL_CASTERS | R.HALF_CASTERS) else 0
@@ -162,12 +162,21 @@ def _classes_of(data: dict) -> list[str]:
     return [(c.get("index") if isinstance(c, dict) else str(c)) for c in data.get("classes") or []]
 
 
+# Where a spell on the sheet comes from (review S1). Only class spells count against the class's limits.
+# Subclass spells (domain, oath, circle) are always prepared and cast with the class. Race, item and other
+# spells are cast with their own ability (Cha unless the sheet says) and, when they have a level, once
+# without a slot as the trait or item allows; the GM keeps that count.
+OWN_SOURCES = ("race", "item", "other")
+
+
 def spell_entries(sheet, look, casting: list[str]) -> list[dict]:
-    """Each spell on the sheet with its data (or None for one the compendium no longer has) and its class."""
+    """Each spell on the sheet with its data (or None for one the compendium no longer has) and its class.
+    A race, item or other spell has no class."""
     out = []
     for sp in sheet.spells:
         data = look.get("spell", sp.slug)
-        cls = sp.cls or (spell_class(_classes_of(data), casting) if data else None) or (casting[0] if casting else None)
+        cls = None if sp.source in OWN_SOURCES else (
+            sp.cls or (spell_class(_classes_of(data), casting) if data else None) or (casting[0] if casting else None))
         out.append({"spell": sp, "data": data, "cls": cls})
     return out
 
@@ -176,7 +185,7 @@ def counts(entries: list[dict], limits: dict) -> dict[str, dict]:
     out = {c: {"cantrips": 0, "count": 0} for c in limits}
     for e in entries:
         c, data = e["cls"], e["data"]
-        if c not in out or data is None:
+        if c not in out or data is None or e["spell"].source != "class":
             continue
         if int(data.get("level", 0)) == 0:
             out[c]["cantrips"] += 1
@@ -199,9 +208,13 @@ def check_spells(sheet, look, casting: list[str], limits: dict, old=None) -> Non
         if data is None:
             raise SheetError(f"unknown spell {sp.slug!r}")
         name = data.get("name", sp.slug)
+        if sp.source in OWN_SOURCES:
+            continue
         if cls not in limits:
             raise SheetError(f"{name}: {sheet.name} has no {cls or 'spellcasting'} class to cast it with")
         listed = _classes_of(data)
+        if sp.source == "subclass":                    # a domain or oath list may hold other classes' spells
+            continue
         if listed and cls not in listed:
             raise SheetError(f"{name} isn't on the {cls} spell list")
         lvl, top = int(data.get("level", 0)), limits[cls]["max_level"]
@@ -259,17 +272,46 @@ def _at(table: dict, level: int) -> str | None:
     return got
 
 
+def stats(entry: dict, derived: dict) -> dict:
+    """Save DC, attack bonus, modifier and ability for a spell: its class's, or its own ability for a race,
+    item or other spell (Cha unless the sheet names one)."""
+    sp, cls = entry["spell"], entry["cls"]
+    if sp.source not in OWN_SOURCES and cls in derived["spellcasting"] and not sp.ability:
+        sc = derived["spellcasting"][cls]
+        return {**sc, "mod": derived["mods"][sc["ability"]]}
+    ability = sp.ability or (derived["spellcasting"].get(cls, {}).get("ability")) or "cha"
+    m, pb = derived["mods"][ability], derived["pb"]
+    return {"ability": ability, "save_dc": 8 + pb + m, "attack": pb + m, "mod": m}
+
+
+def cant_act(sheet) -> str | None:
+    """Why a character can't cast now (review S8): dead, at 0 hit points, or a condition that stops actions."""
+    if sheet.death_saves.dead:
+        return f"{sheet.name} is dead"
+    stop = [c for c in sheet.conditions if c in R.INCAPACITATING]
+    if stop:
+        return f"{sheet.name} is {stop[0]} and can't cast"
+    if sheet.hp.current is not None and sheet.hp.current <= 0:
+        return f"{sheet.name} is at 0 hit points and can't cast"
+    return None
+
+
 def castable(entry: dict, sheet, derived: dict, limits: dict) -> tuple[bool, str]:
     """Whether a spell on the sheet can be cast now, and why not."""
     data, cls, sp = entry["data"], entry["cls"], entry["spell"]
     if data is None:
         return False, "the compendium doesn't have this spell"
+    down = cant_act(sheet)
+    if down:
+        return False, down
+    if sp.source in OWN_SOURCES:
+        return True, ""
     if cls not in derived["spellcasting"]:
         return False, f"no {cls or 'spellcasting'} class"
     lvl = int(data.get("level", 0))
     if lvl == 0:
         return True, ""
-    if limits.get(cls, {}).get("kind") == "prepared" and not sp.prepared:
+    if limits.get(cls, {}).get("kind") == "prepared" and not sp.prepared and sp.source == "class":
         if data.get("ritual") and cls == "wizard":
             return True, "as a ritual only, until it's prepared"
         return False, "prepare it first"
@@ -299,20 +341,34 @@ def spell_rows(sheet, look, derived: dict, limits: dict) -> list[dict]:
     for e in spell_entries(sheet, look, casting):
         data = e["data"] or {}
         ok, why = castable(e, sheet, derived, limits)
-        rows.append({"slug": e["spell"].slug, "name": data.get("name", e["spell"].slug), "cls": e["cls"],
+        st = stats(e, derived) if e["data"] else {"save_dc": None, "attack": None}
+        rows.append({"source": e["spell"].source, "dc_value": st["save_dc"], "attack_bonus": st["attack"],"slug": e["spell"].slug, "name": data.get("name", e["spell"].slug), "cls": e["cls"],
                      "level": int(data.get("level", 0)), "prepared": e["spell"].prepared,
                      "ritual": bool(data.get("ritual")), "concentration": bool(data.get("concentration")),
                      "attack": data.get("attack_type"), "dc": ((data.get("dc") or {}).get("dc_type") or {}).get("index"),
                      "school": (data.get("school") or {}).get("name", ""), "castable": ok, "why": why,
                      "ritual_ok": bool(data.get("ritual")) and e["cls"] in RITUAL_CASTERS
-                     and (e["cls"] == "wizard" or limits.get(e["cls"], {}).get("kind") == "known" or e["spell"].prepared)})
+                     and (e["cls"] == "wizard" or limits.get(e["cls"], {}).get("kind") == "known" or e["spell"].prepared
+                          or e["spell"].source == "subclass")})
     rows.sort(key=lambda r: (r["level"], r["name"]))
     return rows
 
 
+# Spells that make several attacks, which the SRD data doesn't count (review S2). Eldritch Blast: a beam,
+# two at character level 5, three at 11, four at 17. Scorching Ray: three rays with a level 2 slot and one
+# more for each level above; the SRD data gives it no attack type. Magic Missile: three darts and one more
+# for each slot level above 1, one damage roll (the SRD dice already add the darts up).
+MULTI_ATTACK = {"eldritch-blast": lambda slot, lvl: 1 + (lvl >= 5) + (lvl >= 11) + (lvl >= 17),
+                "scorching-ray": lambda slot, lvl: 3 + max(0, slot - 2)}
+MULTI_NOUN = {"eldritch-blast": "beam", "scorching-ray": "ray"}
+ATTACK_TYPE = {"scorching-ray": "ranged"}
+DARTS = {"magic-missile": lambda slot: 3 + max(0, slot - 1)}
+
+
 def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = False, ritual: bool = False):
-    """What casting a spell does: the sheet after (slot spent, concentration set), a roll to make or None,
-    the words for the log, and the spell whose concentration it ends, if any. Raises CastError with the reason when it can't be cast."""
+    """What casting a spell does: the sheet after (slot spent, concentration set), the rolls to make (none,
+    one, or one per beam or ray), the words for the log, and the spell whose concentration it ends, if any.
+    Raises CastError with the reason when it can't be cast."""
     from dmsuite.rules5e.sheet import Sheet
     casting = list(derived["spellcasting"])
     limits = derived["spell_limits"]
@@ -322,21 +378,27 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
     data, cls, sp = entry["data"], entry["cls"], entry["spell"]
     if data is None:
         raise CastError("the compendium doesn't have this spell")
-    if cls not in derived["spellcasting"]:
+    down = cant_act(sheet)
+    if down:
+        raise CastError(down)
+    own = sp.source in OWN_SOURCES
+    if not own and cls not in derived["spellcasting"]:
         raise CastError(f"{sheet.name} has no {cls or 'spellcasting'} class to cast it with")
     name, lvl = data.get("name", slug), int(data.get("level", 0))
-    prepares = limits.get(cls, {}).get("kind") == "prepared"
+    prepares = limits.get(cls, {}).get("kind") == "prepared" and sp.source == "class"
     update: dict = {}
     if ritual:
         if not data.get("ritual"):
             raise CastError(f"{name} isn't a ritual")
-        if cls not in RITUAL_CASTERS:
-            raise CastError(f"a {cls} can't cast rituals")
+        if own or cls not in RITUAL_CASTERS:
+            raise CastError(f"a {cls or sp.source} spell can't be cast as a ritual here")
         if prepares and cls != "wizard" and not sp.prepared:
             raise CastError(f"{name} has to be prepared to cast it as a ritual")
         slot_text, cast_level = "as a ritual", lvl
     elif lvl == 0:
         slot_text, cast_level = "cantrip", 0
+    elif own and not pact and level is None:          # the trait's or item's own use, no slot
+        slot_text, cast_level = sp.source, lvl
     else:
         if prepares and not sp.prepared:
             raise CastError(f"{name} isn't prepared")
@@ -368,8 +430,8 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
         update["concentration"] = name
     after = Sheet.model_validate({**sheet.model_dump(), **update})
 
-    sc = derived["spellcasting"][cls]
-    mod = derived["mods"][sc["ability"]]
+    sc = stats(entry, derived)
+    mod = sc["mod"]
     dc_type = ((data.get("dc") or {}).get("dc_type") or {}).get("index")
     dmg = (data.get("damage") or [None])[0] if isinstance(data.get("damage"), list) else data.get("damage")
     dmg_expr, dmg_type = None, None
@@ -381,29 +443,36 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
     heal = _at(data.get("heal_at_slot_level") or {}, cast_level)
     heal_expr = _dice(heal, mod) if heal else None
     where = "cantrip" if slot_text == "cantrip" else "as a ritual" if ritual else \
-        f"pact slot, level {cast_level}" if pact else f"level {cast_level} slot"
+        f"pact slot, level {cast_level}" if pact else sp.source if slot_text == sp.source else f"level {cast_level} slot"
     label = f"{sheet.name} casts {name} ({where})"
     spell_info = {"slug": slug, "name": name, "slot": slot_text, "concentration": bool(data.get("concentration"))}
     extra = {"spell": spell_info, **({"dc": sc["save_dc"], "dc_type": dc_type} if dc_type else {})}
-    roll = None
-    if data.get("attack_type"):
-        roll = {"expr": f"d20{'+' if sc['attack'] >= 0 else ''}{sc['attack']}", "label": label,
-                "card": {"kind": "attack", **({"damage": [{"expr": dmg_expr, "type": dmg_type, "magical": True}]}
-                                              if dmg_expr and dmg_type else {})},
-                "extra": extra, "d20": True}
+    # spells of several attacks (review S2): one card per beam or ray; the SRD data has no count for them
+    many = MULTI_ATTACK.get(slug)
+    count = many(cast_level, derived["level"]) if many else 1
+    attack = data.get("attack_type") or ATTACK_TYPE.get(slug)
+    rolls = []
+    if attack:
+        for i in range(count):
+            each = f"{label}, {MULTI_NOUN[slug]} {i + 1} of {count}" if count > 1 else label
+            rolls.append({"expr": f"d20{'+' if sc['attack'] >= 0 else ''}{sc['attack']}", "label": each,
+                          "card": {"kind": "attack", **({"damage": [{"expr": dmg_expr, "type": dmg_type, "magical": True}]}
+                                                         if dmg_expr and dmg_type else {})},
+                          "extra": extra, "d20": True})
     elif dmg_expr:
-        roll = {"expr": dmg_expr, "label": label,
-                "card": {"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True},
-                "extra": extra, "d20": False}
+        darts = DARTS[slug](cast_level) if slug in DARTS else None
+        rolls.append({"expr": dmg_expr, "label": f"{label}, {darts} darts" if darts else label,
+                      "card": {"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True},
+                      "extra": {**extra, **({"darts": darts} if darts else {})}, "d20": False})
     elif heal_expr:
-        roll = {"expr": heal_expr, "label": label, "card": {"kind": "spell"}, "extra": extra, "d20": False}
+        rolls.append({"expr": heal_expr, "label": label, "card": {"kind": "spell"}, "extra": extra, "d20": False})
     words = [label]
     if dc_type:
         words.append(f"DC {sc['save_dc']} {ABBR.get(dc_type, dc_type.upper())} save")
     if data.get("concentration"):
         words.append("concentrating")
     text = words[0] + (": " + ", ".join(words[1:]) if len(words) > 1 else "")
-    return after, roll, text, stopped
+    return after, rolls, text, stopped
 
 
 # --- conditions on rolls (T6.20) ----------------------------------------------------------------------------
@@ -429,7 +498,7 @@ def roll_modes(conditions: list[str], exhaustion: int = 0) -> dict:
     saves = {}
     for a in R.ABILITIES:
         if a in ("str", "dex") and fails:
-            saves[a] = {"mode": None, "why": f"{fails[0]}: fails"}
+            saves[a] = {"mode": None, "why": fails[0], "auto": "fail"}     # SRD conditions (review S5)
             continue
         dis = (["restrained"] if a == "dex" and "restrained" in c else []) + (ex if exhaustion >= 3 else [])
         saves[a] = _mode(dis, [])
@@ -471,20 +540,56 @@ def features(sheet_classes, info: dict) -> list[dict]:
     return out
 
 
-def unarmed(abilities: dict, pb: int) -> dict:
-    """The unarmed strike everyone has: Str to hit with proficiency, 1 + Str bludgeoning."""
-    m = R.ability_mod(abilities["str"])
-    return {"name": "Unarmed strike", "to_hit": m + pb, "damage": str(max(1, 1 + m)), "damage_type": "bludgeoning",
-            "ability": "str", "slug": "unarmed-strike", "magical": False}
+def _signed(dice: str, m: int) -> str:
+    return dice + (f"+{m}" if m > 0 else f"{m}" if m < 0 else "")
 
 
-def versatile(abilities: dict, data: dict, magic: int = 0) -> str | None:
+def martial_arts_die(monk_level: int) -> str | None:
+    """The Martial Arts die at a monk level, from the SRD class data (d4, d6 at 5, d8 at 11, d10 at 17)."""
+    ma = _spec("monk", monk_level, "martial_arts", None) if monk_level else None
+    return f"{ma['dice_count']}d{ma['dice_value']}" if ma else None
+
+
+def unarmed(abilities: dict, pb: int, monk_level: int = 0) -> dict:
+    """The unarmed strike everyone has: Str to hit with proficiency, 1 + Str bludgeoning (0 or less with a
+    low Str, as written). A monk uses the higher of Str and Dex and the Martial Arts die (review S3)."""
+    die = martial_arts_die(monk_level)
+    ability = "dex" if die and R.ability_mod(abilities["dex"]) > R.ability_mod(abilities["str"]) else "str"
+    m = R.ability_mod(abilities[ability])
+    damage = _signed(die, m) if die else str(max(0, 1 + m))
+    return {"name": "Unarmed strike", "to_hit": m + pb, "damage": damage, "damage_type": "bludgeoning",
+            "ability": ability, "slug": "unarmed-strike", "magical": False}
+
+
+def monk_weapon(data: dict) -> bool:
+    """Shortswords and simple melee weapons without the two-handed or heavy property (SRD Monk)."""
+    props = {(p.get("index") if isinstance(p, dict) else str(p)) for p in data.get("properties", [])}
+    return data.get("index") == "shortsword" or (data.get("category_range") == "Simple Melee"
+                                                 and not props & {"two-handed", "heavy"})
+
+
+def martial_attack(attack: dict, abilities: dict, pb: int, proficient: bool, magic: int, data: dict,
+                   monk_level: int) -> dict:
+    """A monk weapon in a monk's hands: the higher of Str and Dex, and the Martial Arts die when it's bigger."""
+    die = martial_arts_die(monk_level)
+    if not die or not monk_weapon(data):
+        return attack
+    ability = "dex" if R.ability_mod(abilities["dex"]) > R.ability_mod(abilities["str"]) else "str"
+    m = R.ability_mod(abilities[ability])
+    own = data["damage"]["damage_dice"]
+    size = lambda d: int(d.split("d")[1]) if "d" in d else 0
+    dice = die if size(die) > size(own) else own
+    return {**attack, "to_hit": m + (pb if proficient else 0) + magic, "damage": _signed(dice, m + magic),
+            "ability": ability}
+
+
+def versatile(abilities: dict, data: dict, magic: int = 0, monk_level: int = 0) -> str | None:
     two = (data or {}).get("two_handed_damage") or {}
     if not two.get("damage_dice"):
         return None
     props = {(p.get("index") if isinstance(p, dict) else str(p)) for p in data.get("properties", [])}
-    ability = "str" if "finesse" not in props or R.ability_mod(abilities["str"]) >= R.ability_mod(abilities["dex"]) \
-        else "dex"
+    either = "finesse" in props or (monk_level and monk_weapon(data))
+    ability = "str" if not either or R.ability_mod(abilities["str"]) >= R.ability_mod(abilities["dex"]) else "dex"
     dmg = R.ability_mod(abilities[ability]) + magic
     return two["damage_dice"] + (f"+{dmg}" if dmg > 0 else f"{dmg}" if dmg < 0 else "")
 
