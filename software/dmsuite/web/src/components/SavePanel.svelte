@@ -120,7 +120,7 @@
   {#each saves as sv (sv.id)}
     <div class="panel small-text" data-testid="save-card">
       <div class="row"><b class="grow">{sv.label || "Save"}: {sv.ability.toUpperCase()} DC {sv.dc}</b>
-        {#if sv.damage}<span class="muted" data-testid="save-dmg">{sv.damage.amount}{sv.damage.type ? ` ${sv.damage.type}` : ""}{sv.damage.dice ? ` (${sv.damage.dice})` : ""}{sv.half ? ", half on a success" : ""}</span>{/if}
+        {#if sv.damage}<span class="muted" data-testid="save-dmg">{sv.damage.amount}{sv.damage.type ? ` ${sv.damage.type}` : ""}{isGm && sv.damage.dice ? ` (${sv.damage.dice})` : ""}{sv.half ? ", half on a success" : ""}</span>{/if}
         {#if sv.condition}<span class="tag" data-testid="save-cond">{sv.condition} on a failure</span>{/if}
       </div>
       {#each sv.entries as e (e.token)}

@@ -90,13 +90,29 @@ def legendary_resistance(data: dict) -> int:
     return got[1] if got else 0
 
 
+_NEGATION = re.compile(r"\b(?:isn't|is not|not|unless|can't|cannot|aren't|wasn't|never|immune to)\b")
+_IMPOSE = re.compile(r"\b(?:be|become|becomes|becoming|is|are|knocked)\b")
+
+
 def condition_in(desc: str) -> str | None:
-    """The first condition a save's text names after its saving throw ("or be knocked prone"), if any."""
+    """The condition a failed save imposes, read from the action's text after its saving throw: a mention
+    with "isn't", "not", "unless" or "can't" just before it ("unless the pit fiend is incapacitated") is
+    skipped, one after "be", "become" or "is" ("or be knocked prone") wins over a bare mention, and a
+    sentence about failing by 5 or more comes last. A prefill: the GM can change it."""
     text = str(desc or "").lower()
     at = text.find("saving throw")
     text = text[at:] if at >= 0 else text
-    found = [(m.start(), c) for c in _SAVE_CONDITIONS for m in [re.search(rf"\b{c}\b", text)] if m]
-    return min(found)[1] if found else None
+    found = []
+    for c in _SAVE_CONDITIONS:
+        for m in re.finditer(rf"\b{c}\b", text):
+            before = " ".join(text[:m.start()].split()[-5:])
+            if _NEGATION.search(before):
+                continue
+            start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+            extra = bool(re.search(r"\bfails? by \d+ or more\b", text[start:m.start()]))
+            imposed = bool(_IMPOSE.search(" ".join(text[:m.start()].split()[-3:])))
+            found.append((extra, not imposed, m.start(), c))
+    return min(found)[3] if found else None
 
 
 def _damage(a: dict) -> list[dict]:
@@ -174,14 +190,17 @@ def _lair(data: dict) -> list[dict]:
 
 
 def features(data: dict) -> dict:
-    """What the table can do with a stat block, keyed by action name (spells as "spell:<name>")."""
+    """What the table can do with a stat block, keyed by action name (legendary actions as
+    "legendary:<name>", spells as "spell:<name>")."""
     data = data or {}
     actions: dict[str, dict] = {}
     for key, section in SECTIONS:
         for a in data.get(key) or []:
-            if not isinstance(a, dict) or not a.get("name") or a["name"] in actions:
+            # a legendary action has its own key, so one named like an action (a unicorn's Hooves) keeps its cost
+            key = f"legendary:{a.get('name')}" if section == "legendary" else a.get("name")
+            if not isinstance(a, dict) or not a.get("name") or key in actions:
                 continue
-            actions[a["name"]] = {
+            actions[key] = {
                 "section": section, "recharge": recharge(a), "uses": per_day(a),
                 "cost": legendary_cost(a) if section == "legendary" else None,
                 "save": save_of(a), "attack": _int(a.get("attack_bonus")), "damage": _damage(a)}
@@ -207,11 +226,13 @@ def immune_to(data: dict, condition: str) -> bool:
     return condition in names
 
 
-def save_mode(conditions: list[str], ability: str, advantage: bool = False) -> tuple[str, str | None]:
-    """A monster's roll mode for a save, from its conditions and the GM's advantage tick, and the condition
-    that makes it fail on its own (Str and Dex saves while paralyzed, petrified, stunned or unconscious)."""
+def save_mode(conditions: list[str], ability: str, advantage: bool = False,
+              exhaustion: int = 0) -> tuple[str, str | None]:
+    """A monster's roll mode for a save, from its conditions, its exhaustion level (3 or more gives
+    disadvantage) and the GM's advantage tick, and the condition that makes it fail on its own (Str and Dex
+    saves while paralyzed, petrified, stunned or unconscious)."""
     known = [c for c in conditions if c in CONDITIONS]
-    eff = condition_effects(known)
+    eff = condition_effects(known, exhaustion)
     if ability in eff["auto_fail_saves"]:
         return "normal", next(c for c in known if c in _AUTO_FAIL)
     dis = "all" in eff["save_disadvantage"] or ability in eff["save_disadvantage"]
@@ -230,13 +251,39 @@ def _copy(st: dict | None) -> dict:
         out["used"] = dict(st["used"])
     if st.get("legendary"):
         out["legendary"] = int(st["legendary"])
+    if st.get("exhaustion"):
+        out["exhaustion"] = int(st["exhaustion"])
     return out
+
+
+def _name(key: str) -> str:
+    return key.removeprefix("spell:").removeprefix("legendary:")
+
+
+def end_of_combat(st: dict | None) -> dict:
+    """The fight is over: spent recharge actions are ready and the legendary pool is full. Uses today stay."""
+    out = _copy(st)
+    out.pop("spent", None)
+    out.pop("legendary", None)
+    return out
+
+
+def long_rest(st: dict | None) -> dict:
+    """A long rest: everything back, and one level of exhaustion off."""
+    level = max(0, int((st or {}).get("exhaustion") or 0) - 1)
+    return {"exhaustion": level} if level else {}
+
+
+def reset(st: dict | None) -> dict:
+    """The GM's reset (a new day): every use back. Exhaustion stays; a long rest takes it off a level at a time."""
+    level = int((st or {}).get("exhaustion") or 0)
+    return {"exhaustion": level} if level else {}
 
 
 def _find(f: dict, key: str) -> dict:
     got = f["spells"].get(key) if key.startswith("spell:") else f["actions"].get(key)
     if got is None:
-        raise Unknown(f"there's no {key.removeprefix('spell:')} on this stat block")
+        raise Unknown(f"there's no {_name(key)} on this stat block")
     return got
 
 
@@ -244,7 +291,7 @@ def use(st: dict | None, f: dict, key: str) -> dict:
     """Spend an action: a recharge action is marked spent, a counted one uses one, a legendary action spends
     its cost from the round's pool. Raises Refused when it can't be used."""
     a, out = _find(f, key), _copy(st)
-    name = key.removeprefix("spell:")
+    name = _name(key)
     if a.get("section") == "legendary":
         left = f["legendary"] - out.get("legendary", 0)
         if a["cost"] > left:
@@ -269,7 +316,7 @@ def undo(st: dict | None, f: dict, key: str) -> dict:
     """Give a use back: a spent action is ready again, a counted one has one more, a legendary action's cost
     returns to the pool."""
     a, out = _find(f, key), _copy(st)
-    name = key.removeprefix("spell:")
+    name = _name(key)
     if a.get("section") == "legendary":
         out["legendary"] = max(0, out.get("legendary", 0) - a["cost"])
     elif a.get("recharge"):

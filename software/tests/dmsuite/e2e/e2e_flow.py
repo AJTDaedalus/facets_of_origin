@@ -2850,7 +2850,12 @@ def test_phase6_monsters(server):
             expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
         expect(recharge).to_have_count(1)
         expect(dm.get_by_test_id("log-note").filter(has_text="Adult Red Dragon: legendary actions back to 3")).to_have_count(1)
+        # the player's log has every turn line the GM's has, so the writes that made the recharge notes have
+        # reached p1 before the check (review M12), and p1 does see notes from those writes
+        expect(p1.get_by_test_id("log-turn")).to_have_count(dm.get_by_test_id("log-turn").count())
+        expect(p1.get_by_test_id("log-turn").last).to_contain_text("Adult Red Dragon")
         expect(p1.get_by_test_id("log")).not_to_contain_text("recharge")
+        expect(p1.get_by_test_id("log")).not_to_contain_text("legendary actions back")
         token(dm, "Adult Red Dragon").click()
         mon.get_by_test_id("tp-statblock").click()
         expect(block.get_by_test_id("legendary-pool")).to_have_text("3 of 3 left this round")

@@ -155,12 +155,15 @@ def _one_damage(d) -> dict:
 
 
 def numbers_off(payload: dict, by: int | None) -> dict:
-    """Players' copy of a monster's roll (T6.26): no dice, expression or text, and for a d20 card no total, so the
-    monster's bonus doesn't show. A damage card keeps its total, which the target takes."""
+    """Players' copy of a monster's roll (T6.26): no dice, expression or text, and for a d20 card no total and no
+    natural roll, only the verdict (hit, critical hit, fumble), so the monster's bonus doesn't show. A damage card keeps its total, which the target takes."""
     if by is None:
         return payload
     drop = {"expr", "text", "parts"} | (set() if payload.get("card", {}).get("kind") == "damage" else {"total"})
-    return {k: v for k, v in payload.items() if k not in drop}
+    out = {k: v for k, v in payload.items() if k not in drop}
+    if "card" in out:                 # the natural d20 brackets the bonus against a known AC (review M1)
+        out["card"] = {k: v for k, v in out["card"].items() if k != "nat"}
+    return out
 
 
 def target_id(card) -> int | None:

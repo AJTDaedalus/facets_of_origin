@@ -5,14 +5,23 @@
   import type { LiveBlock, Roller } from "../lib/fmt";
   import StatBlock from "./StatBlock.svelte";
 
-  let { campaign, token, roll, target, askSave, changed, close }:
+  let { campaign, token, roll, target, askSave, changed, close, ownTurn = false }:
     { campaign: number; token: any; roll: Roller; target: () => number | undefined;
-      askSave: (p: Record<string, any>) => void; changed: () => void; close: () => void } = $props();
+      askSave: (p: Record<string, any>) => void; changed: () => void; close: () => void; ownTurn?: boolean } = $props();
+  const INCAPACITATING = ["incapacitated", "paralyzed", "petrified", "stunned", "unconscious"];
+  // SRD 5.1, Legendary Actions: at the end of another creature's turn, and not while incapacitated (review M8)
+  const noLegendary = $derived((token.conditions ?? []).some((c: string) => INCAPACITATING.includes(c))
+    ? `${token.name} is incapacitated and can't take legendary actions`
+    : ownTurn ? `It's ${token.name}'s own turn: legendary actions are taken at the end of another creature's turn` : undefined);
   let block = $state<{ slug: string; data: Record<string, any>; features: Record<string, any> } | null>(null);
   let error = $state("");
   const tokId = $derived(token.id);
+  // another token clears the old block and error at once, so one monster's actions never sit beside another's
+  // state while the fetch is out (review M11)
+  let shownFor = -1;
   $effect(() => {
     const id = tokId, slug = token.monster;
+    if (id !== shownFor) { shownFor = id; block = null; error = ""; }
     if (block?.slug === slug) return;
     let live = true;
     api("GET", `/api/campaigns/${campaign}/tokens/${id}/monster`)
@@ -27,7 +36,7 @@
   }
   const live = $derived<LiveBlock | undefined>(block ? {
     by: token.id, who: token.name, features: block.features, state: token.monster_state ?? {},
-    target, act, askSave,
+    target, act, askSave, noLegendary,
   } : undefined);
 </script>
 

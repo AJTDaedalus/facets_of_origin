@@ -56,10 +56,12 @@
       }
     } finally { rolling = false; }
   }
-  function save(a: any) {
-    const s = feat(a.name)?.save;
+  // a legendary action's own key, so one named like an action (a unicorn's Hooves) keeps its cost (review M6)
+  const keyOf = (a: any, legendary: boolean) => (legendary ? `legendary:${a.name}` : a.name);
+  function save(a: any, key: string) {
+    const s = feat(key)?.save;
     if (!s || !live) return;
-    live.askSave({ ...s, label: `${live.who}: ${a.name.replace(/\s*\(costs? \d actions?\)/i, "")}`, source: { token: live.by, action: a.name } });
+    live.askSave({ ...s, label: `${live.who}: ${a.name.replace(/\s*\(costs? \d actions?\)/i, "")}`, source: { token: live.by, action: key } });
   }
   // a spell in a spellcasting trait opens its card here (T6.28)
   let spellOpen = $state<string | null>(null);
@@ -114,7 +116,8 @@
       {#if title}<h4>{title}
         {#if legendary && live}<span class="pool" data-testid="legendary-pool">{poolLeft} of {live.features.legendary} left this round</span>{/if}</h4>{/if}
       {#each items as a}
-        {@const f = feat(a.name)}
+        {@const key = keyOf(a, legendary)}
+        {@const f = feat(key)}
         <div class="action" data-testid="sb-action" data-name={a.name}>
           <p><b><i>{a.name}{usageLabel(a)}.</i></b> {a.desc}</p>
           {#if a.spellcasting && list(a.spellcasting.spells).length}
@@ -150,7 +153,8 @@
             {/if}
             {#if live && legendary && f}
               <span class="small-text muted">costs {f.cost}</span>
-              <button class="mini" disabled={f.cost > poolLeft} onclick={() => live.act("use", a.name)}
+              <button class="mini" disabled={f.cost > poolLeft || !!live.noLegendary} title={live.noLegendary ?? ""}
+                      onclick={() => live.act("use", key)}
                       data-testid={`legendary-use-${tid(a.name)}`}>use</button>
             {/if}
             {#if live && a.name === "Multiattack" && list(live.features.multiattack).length}
@@ -169,8 +173,9 @@
               {/if}
             {/each}
             {#if live && f?.save}
-              <button class="mini" onclick={() => save(a)} data-testid={`save-${tid(a.name)}`}
-                      disabled={!!f.recharge && spent(a.name) || legendary && f.cost > poolLeft}>
+              <button class="mini" onclick={() => save(a, key)} data-testid={`save-${tid(a.name)}`}
+                      title={legendary && live.noLegendary ? live.noLegendary : ""}
+                      disabled={!!f.recharge && spent(a.name) || legendary && (f.cost > poolLeft || !!live.noLegendary)}>
                 {f.save.ability.toUpperCase()} {f.save.dc} save…</button>
             {/if}
           </div>

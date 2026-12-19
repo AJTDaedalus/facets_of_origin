@@ -30,6 +30,8 @@ export type LiveBlock = {
   target: () => number | undefined;
   act: (op: "use" | "undo", key: string) => void;
   askSave: (p: Record<string, any>) => void;
+  /** why legendary actions can't be used now (its own turn, or incapacitated), if they can't (review M8) */
+  noLegendary?: string;
 };
 export const DAMAGE_TYPES = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing",
                              "poison", "psychic", "radiant", "slashing", "thunder"];

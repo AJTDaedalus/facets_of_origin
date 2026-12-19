@@ -1129,3 +1129,7 @@ counted, only per-day innate spells.
 
 Gate: `python -m dmsuite check` on b473a9c passed: frontend check and build clean, 1481 unit tests passed,
 25 browser flows passed.
+
+### 6.3a review (M1–M14), 2026-12-19
+
+The review (docs/REVIEW_dmsuite_p6_monsters.md) found three leaks and a bad prefill. Players' copies of a monster attack no longer carry the natural d20, a save's damage reaches players as an amount without dice or roll text, and a condition refused for immunity stays on the GM's copy. The condition prefill now skips negated mentions, so the Pit Fiend's Fear Aura gives frightened and the Basilisk's and Medusa's gazes give restrained. Among the nits, legendary actions have their own key, a monster's exhaustion level is kept GM-only and counts at level 3, and a legendary action on the monster's own turn or while it's incapacitated is refused with the SRD rule (we chose refusal over a confirm, because the rule has no exception the GM would need). Ending combat readies recharge actions and refills legendary pools, and a long rest gives monsters their day back. The GM's resistance count is fresh on each read, the stat block clears while it loads, and the flow's player-log check now waits for the player's copy of the turn lines first. M13 is the P3-D6 design and M14 is left for 6.3b. Twenty new tests in test_p6_monsters.py, one strengthened check in the flow.

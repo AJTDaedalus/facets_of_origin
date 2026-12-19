@@ -170,8 +170,9 @@ class MonsterUse(BaseModel):
     """A change to a monster token's state (T6.28): use or give back an action (a recharge action, a counted
     use, a spell as "spell:<name>", a legendary action), or reset them all."""
     model_config = {"extra": "forbid"}
-    op: Literal["use", "undo", "reset"]
+    op: Literal["use", "undo", "reset", "exhaustion"]
     action: str | None = Field(None, min_length=1, max_length=120)
+    level: int | None = Field(None, ge=0, le=6)              # for "exhaustion" (review M7)
 
 
 class EffectAdd(BaseModel):
@@ -1558,9 +1559,11 @@ def build(app) -> APIRouter:
 
     def spend(s, cid: int, actor: int, tok: Token, f: dict, op: str, action: str | None, looks) -> list:
         """Change a monster token's state inside a write; returns the token's events."""
-        def fn(_name):
+        def fn(name):
+            if op == "use" and action and action.startswith("legendary:"):
+                legendary_allowed(s, cid, tok, name)
             try:
-                tok.monster_state = {} if op == "reset" else \
+                tok.monster_state = MO.reset(tok.monster_state) if op == "reset" else \
                     (MO.use if op == "use" else MO.undo)(tok.monster_state, f, action)
             except MO.Unknown as e:
                 raise HTTPException(422, str(e))
@@ -1568,6 +1571,33 @@ def build(app) -> APIRouter:
                 raise HTTPException(409, str(e))
             return []
         return changing(s, cid, actor, tok, looks, fn)
+
+    def legendary_allowed(s, cid: int, tok: Token, name: str) -> None:
+        """SRD 5.1, Legendary Actions: one at a time, at the end of another creature's turn, and none while
+        incapacitated (review M8). Refused with the rule."""
+        if INCAPACITATING & set(conditions_of(s, tok)):
+            raise HTTPException(409, f"{name} is incapacitated and can't take legendary actions")
+        st = s.get(TableState, cid)
+        cur = Tracker(st.initiative).current() if st is not None else None
+        if cur is not None and Tracker(st.initiative).active and cur.get("token") == tok.id:
+            raise HTTPException(409, f"it's {name}'s own turn: legendary actions are taken at the end of another "
+                                     "creature's turn")
+
+    def monsters_rest(s, cid: int, actor: int, fn, ids: set[int] | None = None) -> list:
+        """Change every monster token's state in the campaign (or those in `ids`) with `fn`; returns events."""
+        evs = []
+        q = select(Token).where(Token.campaign_id == cid, Token.kind == "monster")
+        looks = Looks(cid)
+        for tok in s.scalars(q):
+            if (ids is not None and tok.id not in ids) or not tok.monster_state:
+                continue
+            new = fn(tok.monster_state)
+            if new != tok.monster_state:
+                evs += changing(s, cid, actor, tok, looks, lambda _n, tok=tok, new=new: setattr(tok, "monster_state", new))
+        return evs
+
+    # a long rest gives monsters their day back too (review M9)
+    app.state.monsters_long_rest = lambda s, cid, actor: monsters_rest(s, cid, actor, MO.long_rest)
 
     @r.get("/tokens/{tid}/monster")
     def monster_block(cid: int, tid: int, user: User = Depends(current_user)):
@@ -1581,13 +1611,23 @@ def build(app) -> APIRouter:
     @r.post("/tokens/{tid}/monster")
     async def monster_use(cid: int, tid: int, body: MonsterUse, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
-        if body.op != "reset" and not body.action:
+        if body.op in ("use", "undo") and not body.action:
             raise HTTPException(422, "name the action")
+        if body.op == "exhaustion" and body.level is None:
+            raise HTTPException(422, "give the exhaustion level, 0 to 6")
         looks = Looks(cid)
 
         def save(s):
             tok, _, f = monster_token(s, cid, tid, looks)
-            evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks)
+            if body.op == "exhaustion":
+                level = body.level
+
+                def fn(_n):
+                    st_ = {k: v for k, v in (tok.monster_state or {}).items() if k != "exhaustion"}
+                    tok.monster_state = {**st_, **({"exhaustion": level} if level else {})}
+                evs = changing(s, cid, user.id, tok, looks, fn)
+            else:
+                evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks)
             return {"state": dict(tok.monster_state or {}), "token": full_token(s, tok, looks)}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
@@ -1920,7 +1960,12 @@ def build(app) -> APIRouter:
     @r.post("/initiative/end")
     async def init_end(cid: int, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
-        return await change_initiative(cid, user, True, lambda s, tr: tr.end())
+        def fn(s, tr):
+            # recharge actions ready and legendary pools full for the next fight; uses today stay (review M9)
+            evs = monsters_rest(s, cid, user.id, MO.end_of_combat, {e["token"] for e in tr.entries if e.get("token")})
+            tr.end()
+            return evs
+        return await change_initiative(cid, user, True, fn)
 
     def leave_combat(s, cid: int, actor: int, char_ids: set[int]) -> list:
         """Inside a write: take these characters' tokens out of the running tracker, as a rest does (T4.8)."""
@@ -2277,12 +2322,24 @@ def build(app) -> APIRouter:
         """A save as GMs see it, or as player `uid` does: the tokens they can see, with each one's success
         or failure, and the numbers only for PCs (P3-D9). None when they see none of its tokens, so a save
         on hidden things doesn't show its label, DC or damage (review C4)."""
-        if uid is None:
-            return sv
+        if uid is None:                         # GMs: Legendary Resistance uses left, counted now (review M10)
+            out = {**sv, "entries": [dict(e) for e in sv["entries"]]}
+            for e in out["entries"]:
+                if e.get("lr") is not None:
+                    tok = s.get(Token, e["token"])
+                    left = resistance_left(tok, MO.features(monster_data(cid, tok.monster, Looks(cid)))) \
+                        if tok is not None and tok.kind == "monster" else 0
+                    if left > 0:
+                        e["lr"] = left
+                    else:
+                        e.pop("lr")
+            return out
         if sv.get("gm_only"):
             return None
         seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
         out = {k: v for k, v in sv.items() if k not in ("entries", "link")}
+        if out.get("damage"):                   # the amount, not the monster's dice or roll (review M2)
+            out["damage"] = {k: v for k, v in out["damage"].items() if k in ("amount", "type", "magical")}
         out["entries"] = []
         for e in sv["entries"]:
             t = seen_now.get(e["token"])
@@ -2295,7 +2352,7 @@ def build(app) -> APIRouter:
                           can_roll=e["roll"] is None and uid in pc_controllers(s, tok))
                 if e.get("advantage"):
                     pe["advantage"] = True
-            if e.get("condition"):
+            if e.get("condition") and e["condition"] != "immune":     # an immunity is stat block data (M3)
                 pe["condition"] = e["condition"]
             out["entries"].append(pe)
         return out if out["entries"] else None
@@ -2347,7 +2404,8 @@ def build(app) -> APIRouter:
             e = {"token": tok.id, "name": full["name"], "kind": tok.kind,
                  "bonus": save_bonus(s, tok, ability, looks), "roll": None, "success": None, "applied": None}
             if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
-                mode, auto = MO.save_mode(conditions_of(s, tok), ability, tok.id in advantage)
+                mode, auto = MO.save_mode(conditions_of(s, tok), ability, tok.id in advantage,
+                                          int((tok.monster_state or {}).get("exhaustion") or 0))
                 if auto:
                     e["roll"], e["success"] = {"auto": auto, "text": f"fails automatically ({auto})"}, False
                 else:
@@ -2421,7 +2479,7 @@ def build(app) -> APIRouter:
                 dmg = body.damage.model_dump(exclude_none=True)
                 if body.damage.dice is not None:   # rolled here, once, for everyone in the save
                     r = roll_dice(body.damage.dice)
-                    dmg.update(amount=r.total, roll=r.text[:200])
+                    dmg.update(amount=max(0, r.total), roll=r.text[:200])     # never a heal (review M5)
             sv, more = new_save(s, cid, user.id, toks, body.ability, body.dc, body.label, looks, half=body.half,
                                 damage=dmg, condition=body.condition, advantage=set(body.advantage))
             return sv, evs + more

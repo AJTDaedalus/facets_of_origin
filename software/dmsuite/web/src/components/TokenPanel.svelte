@@ -146,6 +146,10 @@
         <label class="row small-text">target
           <select bind:value={mtarget} data-testid="tp-target"><option value="">none</option>
             {#each everyone as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
+        <label class="row small-text" title="Level 3 or more gives disadvantage on its saves">exhaustion
+          <select value={String(token.monster_state?.exhaustion ?? 0)} data-testid="tp-exhaustion"
+                  onchange={(e) => run(() => api("POST", `${url}/monster`, { op: "exhaustion", level: Number((e.target as HTMLSelectElement).value) }))}>
+            {#each [0, 1, 2, 3, 4, 5, 6] as n}<option value={String(n)}>{n}</option>{/each}</select></label>
         {#if showBlock}<button class="small ghost" onclick={reset} data-testid="monster-reset"
                                title="A new day: every use, recharge and legendary action back">Reset uses</button>{/if}
       </div>

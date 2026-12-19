@@ -103,7 +103,7 @@ def test_features_of_a_legendary_dragon():
     assert f["legendary"] == 3 and f["resistance"] == 3 and f["multiattack"] == ["Bite", "Claw", "Claw"]
     acts = f["actions"]
     assert acts["Fire Breath"]["recharge"] == 5 and acts["Fire Breath"]["save"]["dc"] == 21
-    assert acts["Wing Attack (Costs 2 Actions)"]["cost"] == 2
+    assert acts["legendary:Wing Attack (Costs 2 Actions)"]["cost"] == 2
     assert acts["Legendary Resistance"]["uses"] == 3
     assert acts["Bite"]["damage"] == [{"expr": "2d10+8", "type": "piercing"}, {"expr": "2d6", "type": "fire"}]
     assert f["lair"] == []
@@ -158,10 +158,10 @@ def test_use_and_recharge_state():
     st = MO.use(st, f, "Legendary Resistance")
     st = MO.use(st, f, "Legendary Resistance")
     assert st["used"]["Legendary Resistance"] == 2
-    st = MO.use(st, f, "Wing Attack (Costs 2 Actions)")
+    st = MO.use(st, f, "legendary:Wing Attack (Costs 2 Actions)")
     assert st["legendary"] == 2
     with pytest.raises(MO.Refused, match="legendary"):
-        MO.use(st, f, "Wing Attack (Costs 2 Actions)")
+        MO.use(st, f, "legendary:Wing Attack (Costs 2 Actions)")
     st = MO.undo(st, f, "Legendary Resistance")
     assert st["used"]["Legendary Resistance"] == 1
     st = MO.undo(st, f, "Fire Breath")
@@ -404,7 +404,7 @@ def test_t627_a_save_from_an_action_spends_it(table, client, fight, face):
     assert tok(client, table, d)["monster_state"]["spent"] == ["Fire Breath"]
     r = ask(client, table, tokens=[fight["gob"]["id"]], dc=21, source=src)
     assert r.status_code == 409 and "recharges on a 5–6" in r.json()["detail"]
-    r = ask(client, table, tokens=[fight["gob"]["id"]], dc=22, source={"token": d, "action": "Wing Attack (Costs 2 Actions)"})
+    r = ask(client, table, tokens=[fight["gob"]["id"]], dc=22, source={"token": d, "action": "legendary:Wing Attack (Costs 2 Actions)"})
     assert r.status_code == 200 and tok(client, table, d)["monster_state"]["legendary"] == 2
     assert ask(client, table, tokens=[fight["gob"]["id"]], source={"token": d, "action": "Nope"}).status_code == 422
     assert ask(client, table, tokens=[fight["gob"]["id"]], source={"token": fight["pc"]["id"], "action": "X"}).status_code == 422
@@ -419,7 +419,7 @@ def test_t628_uses_are_counted_and_given_back(table, client, fight):
     assert r.status_code == 409 and "no uses left" in r.json()["detail"]
     assert mop(client, table, d, op="undo", action="Legendary Resistance").json()["state"]["used"] == {"Legendary Resistance": 2}
     assert mop(client, table, d, op="use", action="Bite").status_code == 409
-    assert mop(client, table, d, op="use", action="Tail Attack").json()["state"]["legendary"] == 1
+    assert mop(client, table, d, op="use", action="legendary:Tail Attack").json()["state"]["legendary"] == 1
     assert mop(client, table, d, op="reset").json()["state"] == {}
     assert mop(client, table, d, "player", op="reset").status_code == 403
     assert mop(client, table, d, op="sideways").status_code == 422
@@ -429,7 +429,7 @@ def test_t628_uses_are_counted_and_given_back(table, client, fight):
 def test_t628_a_monsters_turn_rolls_recharge_and_refills_legendary_actions(table, client, fight, face):
     d, g = fight["dragon"]["id"], fight["gob"]["id"]
     mop(client, table, d, op="use", action="Fire Breath")
-    mop(client, table, d, op="use", action="Tail Attack")
+    mop(client, table, d, op="use", action="legendary:Tail Attack")
     st_ = ini(client, table, "dm", "add", {"tokens": [g, d]}).json()
     ids = {e["token"]: e["id"] for e in st_["entries"]}
     ini(client, table, "dm", "set", {"entry": ids[g], "init": 20})
@@ -503,3 +503,171 @@ def test_t628_lair_actions_from_a_pack_monster(table, client, campaigns_root):
     assert beast.status_code == 200, beast.text
     f = monster(client, table, beast.json()["id"]).json()["features"]
     assert f["lair"] == [{"name": "Rumble", "desc": "The ground shakes."}] and f["legendary"] == 2
+
+
+# === review M1-M12 ======================================================================================
+def socket_events(client, tb, role):
+    """What a viewer's socket gets on joining: the welcome page and every backlog page."""
+    ws, sock, welcome = connect(client, tb["tokens"][role], tb["cid"])
+    try:
+        evs, more = list(welcome["events"]), welcome["more"]
+        while more:
+            page = sock.receive_json()
+            evs += page["events"]
+            more = page["more"]
+        return evs
+    finally:
+        ws.__exit__(None, None, None)
+
+
+def test_m1_players_get_the_verdict_and_never_the_natural_d20(table, client, fight, d20):
+    card = {"kind": "attack", "target": fight["pc"]["id"], "by": fight["gob"]["id"]}
+    ws, live, _ = connect(client, table["tokens"]["player"], table["cid"])
+    try:
+        for face in (14, 20, 1):
+            d20(face)
+            gm_roll(client, table, card)
+        got = []
+        while len(got) < 3:
+            m = live.receive_json()
+            if m["type"] == "event" and m["event"]["type"] == "roll":
+                got.append(m["event"]["payload"])
+    finally:
+        ws.__exit__(None, None, None)
+    for role in ("player", "spectator"):
+        for copies in ([e["payload"] for e in rolls(client, table, role)],
+                       [e["payload"] for e in socket_events(client, table, role) if e["type"] == "roll"], got):
+            assert [(p["card"]["hit"], p["card"].get("crit"), p["card"].get("fumble")) for p in copies] == \
+                [(True, False, False), (True, True, False), (False, False, True)]
+            for p in copies:
+                assert "nat" not in p["card"] and not {"expr", "text", "parts", "total"} & set(p)
+    assert [e["payload"]["card"]["nat"] for e in rolls(client, table, "dm")] == [14, 20, 1]
+
+
+def test_m2_players_never_get_a_saves_damage_dice_or_roll_text(table, client, fight, face):
+    face(3)
+    sv = ask(client, table, tokens=[fight["pc"]["id"], fight["gob"]["id"]], dc=21,
+             damage={"dice": "18d6", "type": "fire"}).json()
+    assert sv["damage"]["dice"] == "18d6" and "roll" in sv["damage"]
+    for role in ("player", "spectator"):
+        mine = [x for x in view(client, table, role)["saves"] if x["id"] == sv["id"]]
+        assert mine and mine[0]["damage"] == {"amount": 54, "type": "fire", "magical": False}
+        assert "18d6" not in str(socket_events(client, table, role))
+        assert "18d6" not in str(client.get(f"{table['base']}/events", headers=auth(table["tokens"][role])).json())
+    gm, = [x for x in view(client, table, "dm")["saves"] if x["id"] == sv["id"]]
+    assert gm["damage"]["dice"] == "18d6"
+
+
+def test_m3_an_immunity_refusal_is_the_gms_alone(table, client, fight, face):
+    skel = add(client, table, kind="monster", monster="skeleton", x=7, y=1).json()
+    face(1)
+    sv = ask(client, table, tokens=[skel["id"]], ability="con", dc=15, condition="poisoned").json()
+    apply(client, table, sv["id"])
+    for role in ("player", "spectator"):
+        mine, = [x for x in view(client, table, role)["saves"] if x["id"] == sv["id"]]
+        assert "condition" not in entry(mine, skel["id"])
+        assert "immune" not in str(socket_events(client, table, role))
+    gm, = [x for x in view(client, table, "dm")["saves"] if x["id"] == sv["id"]]
+    assert entry(gm, skel["id"])["condition"] == "immune"
+
+
+def _action(slug, name):
+    m = srd_monster(slug)
+    return next(a for k in ("special_abilities", "actions", "legendary_actions") for a in m.get(k) or []
+                if a["name"].startswith(name))
+
+
+@pytest.mark.parametrize("slug, name, want", [
+    ("basilisk", "Petrifying Gaze", "restrained"),          # not "isn't incapacitated"
+    ("medusa", "Petrifying Gaze", "restrained"),            # nor the fail-by-5 petrification first
+    ("pit-fiend", "Fear Aura", "frightened"),               # not "unless the pit fiend is incapacitated"
+    ("chuul", "Tentacles", "poisoned"),
+    ("adult-red-dragon", "Wing Attack", "prone"),
+    ("lich", "Frightening Gaze", "frightened"),
+    ("vrock", "Stunning Screech", "stunned"),
+    ("ghost", "Horrifying Visage", "frightened"),
+])
+def test_m4_the_prefill_is_the_condition_a_failure_imposes(slug, name, want):
+    assert MO.save_of(_action(slug, name))["condition"] == want
+
+
+@pytest.mark.parametrize("desc, want", [
+    ("must make a DC 10 Wisdom saving throw if it isn't incapacitated. On a failed save it is charmed.", "charmed"),
+    ("a DC 12 Dexterity saving throw; a creature that can't be blinded is unaffected", None),
+    ("a DC 12 Constitution saving throw or be poisoned; it is not paralyzed", "poisoned"),
+])
+def test_m4_negated_mentions_are_skipped(desc, want):
+    assert MO.condition_in(desc) == want
+
+
+def test_m5_dice_damage_on_a_save_never_heals(table, client, fight, face):
+    face(1)
+    sv = ask(client, table, tokens=[fight["gob"]["id"]], dc=30, damage={"dice": "1d4-10"}).json()
+    assert sv["damage"]["amount"] == 0
+    apply(client, table, sv["id"])
+    assert tok(client, table, fight["gob"]["id"])["hp"] == 7
+
+
+def test_m6_a_legendary_action_named_like_an_action_has_its_own_cost():
+    f = MO.features(srd_monster("unicorn"))
+    assert f["actions"]["Hooves"]["section"] == "action" and f["actions"]["Hooves"]["cost"] is None
+    assert f["actions"]["legendary:Hooves"]["cost"] == 1
+    assert MO.use({}, f, "legendary:Hooves") == {"legendary": 1}
+
+
+def test_m7_exhaustion_three_gives_a_monster_save_disadvantage(table, client, fight, face):
+    assert MO.save_mode([], "wis", exhaustion=3) == ("disadvantage", None)
+    assert MO.save_mode([], "wis", True, exhaustion=3) == ("normal", None)
+    assert MO.save_mode([], "wis", exhaustion=2) == ("normal", None)
+    gob = fight["gob"]["id"]
+    r = mop(client, table, gob, op="exhaustion", level=3)
+    assert r.status_code == 200 and r.json()["state"]["exhaustion"] == 3
+    assert mop(client, table, gob, op="exhaustion", level=7).status_code == 422
+    assert mop(client, table, gob, op="reset").json()["state"] == {"exhaustion": 3}   # a new day doesn't lift it
+    e = entry(ask(client, table, tokens=[gob], ability="wis").json(), gob)
+    assert e["mode"] == "disadvantage"
+    assert "monster_state" not in tok(client, table, gob, "player")
+
+
+def test_m8_legendary_actions_are_refused_on_the_monsters_own_turn_or_while_incapacitated(table, client, fight):
+    d, g = fight["dragon"]["id"], fight["gob"]["id"]
+    ids = {e["token"]: e["id"] for e in ini(client, table, "dm", "add", {"tokens": [d, g]}).json()["entries"]}
+    ini(client, table, "dm", "set", {"entry": ids[d], "init": 20})
+    ini(client, table, "dm", "set", {"entry": ids[g], "init": 5})
+    ini(client, table, "dm", "start")                                   # the dragon's turn
+    r = mop(client, table, d, op="use", action="legendary:Tail Attack")
+    assert r.status_code == 409 and "end of another creature's turn" in r.json()["detail"]
+    r = ask(client, table, tokens=[g], dc=22, source={"token": d, "action": "legendary:Wing Attack (Costs 2 Actions)"})
+    assert r.status_code == 409
+    assert mop(client, table, d, op="use", action="Fire Breath").status_code == 200       # not legendary: fine
+    ini(client, table, "dm", "next")                                    # the goblin's
+    assert mop(client, table, d, op="use", action="legendary:Tail Attack").status_code == 200
+    client.patch(f"{table['base']}/tokens/{d}", json={"conditions": ["stunned"]}, headers=auth(table["tokens"]["dm"]))
+    r = mop(client, table, d, op="use", action="legendary:Tail Attack")
+    assert r.status_code == 409 and "incapacitated" in r.json()["detail"]
+
+
+def test_m9_ending_combat_clears_recharge_and_legendary_and_a_long_rest_the_day(table, client, fight):
+    d = fight["dragon"]["id"]
+    for a in ("Fire Breath", "legendary:Tail Attack", "Legendary Resistance"):
+        mop(client, table, d, op="use", action=a)
+    ini(client, table, "dm", "add", {"tokens": [d]})
+    ini(client, table, "dm", "end")
+    assert tok(client, table, d)["monster_state"] == {"used": {"Legendary Resistance": 1}}
+    r = client.post(f"{table['base']}/rest", json={"kind": "short", "chars": [fight["char"]["id"]]},
+                    headers=auth(table["tokens"]["dm"]))
+    assert r.status_code == 200 and tok(client, table, d)["monster_state"] == {"used": {"Legendary Resistance": 1}}
+    r = client.post(f"{table['base']}/rest", json={"kind": "long", "chars": [fight["char"]["id"]]},
+                    headers=auth(table["tokens"]["dm"]))
+    assert r.status_code == 200, r.text
+    assert tok(client, table, d)["monster_state"] == {}
+
+
+def test_m10_the_gm_sees_a_fresh_resistance_count(table, client, fight, face):
+    d = fight["dragon"]["id"]
+    face(1)
+    first = ask(client, table, tokens=[d], dc=30).json()
+    second = ask(client, table, tokens=[d], dc=30).json()
+    client.post(f"{table['base']}/saves/{second['id']}/legendary", json={"token": d}, headers=auth(table["tokens"]["dm"]))
+    gm, = [x for x in view(client, table, "dm")["saves"] if x["id"] == first["id"]]
+    assert entry(gm, d)["lr"] == 2

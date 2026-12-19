@@ -811,7 +811,7 @@
         <p class="fognote" data-testid="fog-note">{unrevealed}</p>
       {/if}
       {#if showBlock && sel && sel.kind === "monster" && sel.monster && isGm && !viewAs}
-        <MonsterBlock {campaign} token={sel} {roll} changed={load} close={() => (showBlock = false)}
+        <MonsterBlock {campaign} token={sel} {roll} changed={load} close={() => (showBlock = false)} ownTurn={turnToken === sel.id}
                       target={() => (mtarget ? Number(mtarget) : undefined)}
                       askSave={(p) => (savePrefill = { ...p, n: (savePrefill?.n ?? 0) + 1 })} />
       {/if}
