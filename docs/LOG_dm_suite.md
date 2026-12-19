@@ -681,3 +681,20 @@ threads prepare explicitly before publishing. The rest are fixed: a wire-shape f
 write, the wire cache is smaller, the snapshot uses the request's watcher list, and the fog cache takes a
 lock. T7 (a `Looks` reused if a write were retried) can't happen today, since writes aren't retried, and
 is noted.
+
+## Phase 5: the exit flow (T5.12), 2026-12-18
+
+`test_phase5_exit_render_play_print_export_back_up_and_restore` drives the whole phase in one session.
+The DM renders the demo cellar's recipe from the app, imports it, adds a track to the scene's playlist
+and plays it. A player on a 375 px phone hears it (no file name on the page), reads Mira once the DM
+reveals her, and prints the handout. The DM prints it too, and both copies hold what players see and not
+her secret. The player rolls Athletics from the sheet. The DM exports the scene, and the file passes the
+Foundry importer check. Then a backup is taken while the server runs, a restore onto that server's data
+folder is refused, and the backup restores into empty folders with the campaign folder moved. A second
+server started there has the campaign, Aria, the scene, its playlist and Mira's reveal. It passed three
+runs in a row.
+
+**Phase 5 is complete.** Maps #65, audio #66, backup and phones #67, the flaky-flow fixes #68, print
+#69, performance #70 and this exit flow. The performance target is the one item handed to the owner:
+a move settles in a 243–271 ms median and 306–333 ms p95 against 250 (P5-D5), with options in the T5.9
+entry above.
