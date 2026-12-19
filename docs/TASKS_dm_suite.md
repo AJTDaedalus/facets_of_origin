@@ -204,3 +204,23 @@ that T5.12 needs all of them.
 - T5.9 (performance) merged as #70 after review T1–T7. Median ~250 ms, p95 306–333 ms: over target after
   three rounds; the owner accepted it (P5-D5, 2026-12-18).
 - T5.12 (the Phase 5 exit flow) on `feat/dmsuite-p5-exit`. With it, Phase 5 is complete.
+
+# TASKS: DM suite, Phase 6 (the table's real tool)
+
+From `docs/DESIGN_dm_suite.md` §4 Phase 6 and decisions P6-D1 to P6-D6. Each slice is one PR with a
+review. Slices after 6.1 get their task rows when they start.
+
+## 6.1 Fixes
+
+| # | Task | Done when |
+|---|---|---|
+| T6.1 | Encounter loot survives the editor | A PUT without `loot` keeps the saved loot (test), and the editor shows the loot lines and saves edits to them (browser flow) |
+| T6.2 | Readable errors | A request the server can't validate answers with a `detail` string naming the field and the problem, not a list; the browser shows it. Tests for a missing field, a wrong type and a nested field |
+| T6.3 | Connection loss is visible | When the table's socket drops after it was open, a banner says the connection was lost and that it's reconnecting, and goes when it's back. The restart flow checks both |
+| T6.4 | Sidebar buttons keep their size | The DM's add-token buttons and scene names don't shrink below their text. The flow checks each add-token button is at least 40 px wide |
+| T6.5 | Typing an initiative number | P6-D6: the GM sets any entry, a player a blank entry for their own token once (tests for each role, a second try refused, and a player refused for someone else's); the tracker turns the number into a field to edit. Browser flow |
+| T6.6 | Advantage and disadvantage on every roll | P6-D3: `mode` on the roll command (tests: a d20 check, an attack, cancelling, a roll with two d20s refused, a damage roll refused); the switch in the browser applies to the sheet, stat blocks and the dice box, then resets. Browser flow |
+| T6.7 | Critical damage | P6-D4: `crit` on a damage card doubles the dice (tests: `1d8+3`, `2d6+1d4+2`, a flat number, a property test that a crit's minimum is twice the dice count plus the modifiers); an attack card carries its damage; a stat block's attack sends it; the log shows a Damage button under such an attack for its roller and the GM, rolled as a crit after a natural 20. Browser flow |
+
+## 6.1 progress
+

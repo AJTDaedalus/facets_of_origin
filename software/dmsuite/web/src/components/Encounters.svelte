@@ -10,6 +10,7 @@
   let picks = $state<Pick[]>([]);
   let links = $state<string[]>([]);
   let notes = $state("");
+  let lootText = $state("");                    // one loot line per line; saved with the encounter (T6.1)
   let partyText = $state("");
   let q = $state("");
   let hits = $state<{ slug: string; name: string; cr?: number }[]>([]);
@@ -37,7 +38,7 @@
     error = "";
     try {
       const e = await api("GET", `/api/campaigns/${campaign}/encounters/${s}`);
-      slug = s; name = e.name; notes = e.notes; links = e.links;
+      slug = s; name = e.name; notes = e.notes; links = e.links; lootText = (e.loot ?? []).join("\n");
       picks = e.monsters.map((m: any) => ({ slug: m.slug, count: m.count, name: m.name }));
       partyText = e.party_override ? e.party_override.join(", ") : "";     // keep a saved override (review N4)
       result = e;
@@ -51,13 +52,14 @@
     const party = parts.length ? parts.map(Number) : null;
     try {
       await api("PUT", `/api/campaigns/${campaign}/encounters/${s}${creating ? "?create=true" : ""}`,
-                { name, monsters: picks.map(({ slug, count }) => ({ slug, count })), party_levels: party, links, notes });
+                { name, monsters: picks.map(({ slug, count }) => ({ slug, count })), party_levels: party, links, notes,
+                  loot: lootText.split("\n").map((x) => x.trim()).filter(Boolean) });
       slug = s;
       result = await api("GET", `/api/campaigns/${campaign}/encounters/${s}`);
       await load();
     } catch (err) { error = (err as Error).message; }
   }
-  function fresh() { slug = ""; name = ""; picks = []; links = []; notes = ""; partyText = ""; result = null; }
+  function fresh() { slug = ""; name = ""; picks = []; links = []; notes = ""; lootText = ""; partyText = ""; result = null; }
 </script>
 
 <div class="enc">
@@ -67,7 +69,7 @@
         <span>{r.name}</span><span class="muted">{r.error ? "can't read" : `${r.total_xp} XP · ${r.rating}`}</span>
       </button>
     {/each}
-    <button onclick={fresh}>New encounter</button>
+    <button onclick={fresh} data-testid="enc-new">New encounter</button>
   </aside>
   <section class="stack">
     <div class="row">
@@ -97,6 +99,7 @@
       </select>
     </label>
     <textarea rows="3" placeholder="Notes" bind:value={notes}></textarea>
+    <textarea rows="3" placeholder="Loot, one item per line" bind:value={lootText} data-testid="enc-loot"></textarea>
     <button onclick={save} disabled={!name.trim()} data-testid="enc-save">Save</button>
     {#if result}
       <div class="panel" data-testid="enc-result">

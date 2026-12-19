@@ -231,6 +231,33 @@ def _text(node, parts_iter) -> str:
     return f"{_text(a, parts_iter)} {op} {right}"
 
 
+DICE_TERM = re.compile(r"(?<![\w])(\d*)d(\d+|%)(?!\d)((?:adv|dis)?)", re.I)
+
+
+def with_mode(expr: str, mode: str | None) -> str:
+    """A roll with advantage or disadvantage (P6-D3): the mode goes on the roll's one plain d20, and meeting the
+    opposite mode already written there, the two cancel. A roll without exactly one plain d20 refuses a mode."""
+    if not mode:
+        return expr
+    if mode not in ("adv", "dis"):
+        raise DiceError("a roll mode is adv or dis")
+    terms = list(DICE_TERM.finditer(expr))
+    d20s = [m for m in terms if m.group(2) == "20"]
+    if len(d20s) != 1 or d20s[0].group(1) not in ("", "1"):
+        raise DiceError("advantage and disadvantage need a roll with a single d20")
+    m = d20s[0]
+    if re.match(r"(k|kh|kl|dh|dl|r|!)", expr[m.end():], re.I):
+        raise DiceError("advantage and disadvantage need a plain d20")
+    have = m.group(3).lower()
+    new = mode if not have else ("" if have != mode else have)
+    return expr[:m.start(3)] + new + expr[m.end(3):]
+
+
+def crit(expr: str) -> str:
+    """A critical hit's damage (P6-D4): every dice term rolls twice as many dice; modifiers stay."""
+    return DICE_TERM.sub(lambda m: f"{2 * int(m.group(1) or 1)}d{m.group(2)}{m.group(3)}", expr)
+
+
 def roll(expr: str, rng: random.Random | None = None) -> Roll:
     rng = rng or random.SystemRandom()
     node = parse(expr)

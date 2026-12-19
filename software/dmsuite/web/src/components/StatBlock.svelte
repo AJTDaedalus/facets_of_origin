@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { crLabel, list, mod, signed, text, type Roller } from "../lib/fmt";
+  import { crLabel, DAMAGE_TYPES, list, mod, signed, text, type AttackDamage, type Roller } from "../lib/fmt";
 
   let { d, roll }: { d: Record<string, any>; roll: Roller } = $props();
   const abilities = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
@@ -12,6 +12,9 @@
                           .map((p: any) => `${p.proficiency.name.replace("Skill: ", "")} ${signed(p.value)}`));
   const senses = $derived(Object.entries(d.senses ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", "));
   const names = (xs: unknown) => list(xs).map((x: any) => (typeof x === "string" ? x : x.name)).join(", ");
+  // an attack's damage rides on its attack card, for the log's Damage button (P6-D4)
+  const hits = (a: any): AttackDamage[] => list(a.damage).filter((x: any) => x.damage_dice).slice(0, 4)
+    .map((x: any) => ({ expr: x.damage_dice, ...(DAMAGE_TYPES.includes(x.damage_type?.index) ? { type: x.damage_type.index } : {}) }));
   const cr = $derived(typeof d.challenge_rating === "number" ? crLabel(d.challenge_rating) : d.challenge_rating);
 </script>
 
@@ -54,7 +57,8 @@
           <div class="row">
             {#if typeof a.attack_bonus === "number"}
               <button class="mini" data-testid={`attack-${a.name}`}
-                      onclick={() => roll(`d20${signed(a.attack_bonus)}`, `${d.name}: ${a.name} attack`, "attack")}>
+                      onclick={() => roll(`d20${signed(a.attack_bonus)}`, `${d.name}: ${a.name} attack`, "attack", undefined,
+                                          hits(a).length ? { damage: hits(a) } : undefined)}>
                 attack {signed(a.attack_bonus)}</button>
             {/if}
             {#each list(a.damage) as dmg}

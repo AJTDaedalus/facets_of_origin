@@ -504,11 +504,11 @@
           <h4>Add tokens</h4>
           <label class="row small-text"><input type="checkbox" bind:checked={addHidden} data-testid="add-hidden" /> add hidden</label>
           {#each chars as c (c.id)}
-            <button class="small ghost name" onclick={() => addToken({ kind: "pc", character: c.id })} data-testid="add-pc">+ {c.name}</button>
+            <button class="small ghost pick" onclick={() => addToken({ kind: "pc", character: c.id })} data-testid="add-pc">+ {c.name}</button>
           {/each}
           <input placeholder="Monster, e.g. goblin" bind:value={mq} oninput={searchMonsters} data-testid="add-monster-q" />
           {#each mhits as h (h.slug)}
-            <button class="small ghost name" onclick={() => addToken({ kind: "monster", monster: h.slug })} data-testid="add-monster">+ {h.name}</button>
+            <button class="small ghost pick" onclick={() => addToken({ kind: "monster", monster: h.slug })} data-testid="add-monster">+ {h.name}</button>
           {/each}
           <div class="row"><input placeholder="Marker name" bind:value={markerName} />
             <button class="small" disabled={!markerName.trim()} onclick={() => addToken({ kind: "marker", name: markerName })}>+</button></div>
@@ -759,6 +759,10 @@
   .tools { gap: 0.3rem; margin-bottom: 0.3rem; }
   .scene { gap: 0.3rem; }
   .name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  /* in the sidebar's column a flex: 1 button shrank to a sliver (T6.4): the pick list keeps its size, and a
+     scene's name takes its own line above its buttons */
+  .pick { flex: none; width: 100%; text-align: left; overflow-wrap: anywhere; }
+  .scene .name { flex: 1 1 100%; overflow-wrap: anywhere; white-space: normal; }
   .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
   .small-text { font-size: 0.8rem; }
   .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }

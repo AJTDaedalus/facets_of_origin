@@ -2,7 +2,9 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from dmsuite.server.config import Settings
@@ -21,6 +23,19 @@ def tune_gc() -> None:
     gc.freeze()
     if gc.get_threshold()[0] < 20_000:
         gc.set_threshold(20_000, *gc.get_threshold()[1:])
+
+
+def readable(errors: list) -> str:
+    """Validation errors as one sentence a person can act on (T6.2): "monsters 1 count: Input should be a
+    valid integer". List positions count from 1; the leading "body" is dropped."""
+    out = []
+    for e in errors:
+        loc = list(e.get("loc", ()))
+        if loc and loc[0] == "body":
+            loc = loc[1:]
+        where = " ".join(str(p + 1) if isinstance(p, int) else str(p) for p in loc)
+        out.append(f"{where}: {e.get('msg', 'invalid')}" if where else str(e.get("msg", "invalid")))
+    return "; ".join(out) or "the request wasn't valid"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -53,6 +68,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                   lifespan=lifespan)
     app.state.settings = settings
     app.state.db = db
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc: RequestValidationError):
+        errors = jsonable_encoder(exc.errors())
+        return JSONResponse({"detail": readable(errors), "errors": errors}, status_code=422)
 
     @app.middleware("http")
     async def security_headers(request, call_next):

@@ -183,11 +183,20 @@ def build(app) -> APIRouter:
             E.budget(enc.party_levels or [])
         except ValueError as e:
             raise HTTPException(422, str(e))
+        out = enc.model_dump(exclude_none=True)
+        if "loot" not in enc.model_fields_set and p.exists():
+            # an editor that doesn't send loot keeps what's saved (P6-D5): the browser's editor used to wipe it
+            try:
+                old = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            except (OSError, yaml.YAMLError):
+                old = {}
+            if isinstance(old, dict) and isinstance(old.get("loot"), list):
+                out["loot"] = old["loot"]
         p.parent.mkdir(exist_ok=True)
         with write_lock:
             fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{slug}.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(yaml.safe_dump(enc.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True))
+                f.write(yaml.safe_dump(out, sort_keys=False, allow_unicode=True))
             os.replace(tmp, p)
         return {"ok": True}
 

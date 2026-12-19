@@ -125,7 +125,8 @@
         {#each d.attacks as a}
           <div class="line">
             <span>{a.name}</span>
-            <button class="small" onclick={() => r(`d20${signed(a.to_hit)}`, `${a.name} attack`, "attack")} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
+            <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`, "attack", undefined,
+                                                      { damage: [{ expr: a.damage, ...typed(a) }] })} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
             <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
           </div>
         {/each}
