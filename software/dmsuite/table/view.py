@@ -7,7 +7,9 @@ token dicts (as GMs get them), with `controllers`, `senses`, `light` and `condit
 import hashlib
 import json
 import math
+import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
 from shapely import clip_by_rect, make_valid, prepared, set_precision
@@ -186,26 +188,70 @@ def _recall(cache: OrderedDict, key: str):
     return False, None
 
 
+def _lit_for(scene: dict, tokens: list[dict], skey: list, tkeys: list):
+    if not (scene.get("vision") == "dynamic" and scene.get("light") == "dark"):
+        return None
+    lkey = _digest([skey, [k for t, k in zip(tokens, tkeys) if t.get("light")]])
+    have, lit = _recall(_LITS, lkey)
+    if not have:
+        lit = scene_lit(W.normalize(scene.get("walls")), (scene["cols"], scene["rows"]), "dark", tokens)
+        _remember(_LITS, lkey, lit)
+    return lit
+
+
 def cached_view(scene: dict, tokens: list[dict], uid: int) -> tuple[View, BaseGeometry, str]:
     """`player_view`, remembered between requests. Same inputs, same answer. Also returns the key: the same
     key means the same view and the same own sight."""
+    return cached_views(scene, tokens, [uid])[uid]
+
+
+# Shapely and numpy let go of the GIL for their heavy work, so players' views are worked out side by side.
+# After a torch moves every player's view changes, and six one after another were most of a move (T5.9).
+_POOL = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1), thread_name_prefix="views")
+
+
+def _sweep_eyes(scene: dict, tokens: list[dict], uids: list[int]) -> None:
+    """The line-of-sight sweeps the players' tokens need, worked out here first. The sweep is mostly Python
+    and holds the GIL, so on threads it ran slower than one after another (a door, which changes every
+    sweep, went from 280 to 600 ms). What's left for the threads is shapely's clipping and joining."""
+    walls = W.normalize(scene.get("walls"))
+    segs, bounds = W.blocking(walls, "sight"), (scene["cols"], scene["rows"])
+    for t in {id(t): t for u in uids for t in eyes(tokens, u)}.values():
+        senses = t.get("senses") or {}
+        blind = L.feet(senses.get("blindsight"))
+        if blind:
+            V.visibility(centre(t), segs, bounds, radius=blind / L.FEET, key=walls.get("rev"))
+        if "blinded" not in (t.get("conditions") or []):
+            V.visibility(centre(t), segs, bounds, key=walls.get("rev"))
+
+
+def cached_views(scene: dict, tokens: list[dict], uids: list[int]) -> dict[int, tuple[View, BaseGeometry, str]]:
+    """`cached_view` for several players at once: the lit area is worked out once, and the views not
+    already remembered are worked out in parallel."""
     tkeys = [_token_key(t) for t in tokens]
     skey = _scene_key(scene)
-    key = _digest([skey, uid, tkeys])
-    found, hit = _recall(_VIEWS, key)
-    if not found:
-        lit = None
-        if scene.get("vision") == "dynamic" and scene.get("light") == "dark":
-            lkey = _digest([skey, [k for t, k in zip(tokens, tkeys) if t.get("light")]])
-            have, lit = _recall(_LITS, lkey)
-            if not have:
-                lit = scene_lit(W.normalize(scene.get("walls")), (scene["cols"], scene["rows"]), "dark", tokens)
-                _remember(_LITS, lkey, lit)
-        view, seen = player_view(scene, tokens, uid, lit)
-        hit = (view.geom, view.sig, seen)
-        _remember(_VIEWS, key, hit)
-    geom, sig, seen = hit
-    return View(geom, sig), seen, key
+    keys = {u: _digest([skey, u, tkeys]) for u in dict.fromkeys(uids)}
+    hits, missing = {}, []
+    for u, key in keys.items():
+        found, hit = _recall(_VIEWS, key)
+        if found:
+            hits[u] = hit
+        else:
+            missing.append(u)
+    if missing:
+        lit = _lit_for(scene, tokens, skey, tkeys)
+        if len(missing) > 1 and scene.get("vision") == "dynamic":
+            _sweep_eyes(scene, tokens, missing)
+
+        def work(u: int):
+            view, seen = player_view(scene, tokens, u, lit)
+            wire_of(view.geom)                 # the refetch that follows sends it; made here, side by side
+            return u, (view.geom, view.sig, seen)
+        done = [work(missing[0])] if len(missing) == 1 else list(_POOL.map(work, missing))
+        for u, hit in done:
+            _remember(_VIEWS, keys[u], hit)
+            hits[u] = hit
+    return {u: (View(hits[u][0], hits[u][1]), hits[u][2], keys[u]) for u in keys}
 
 
 def to_json(g: BaseGeometry | None) -> dict | None:
@@ -215,6 +261,22 @@ def to_json(g: BaseGeometry | None) -> dict | None:
 
 
 WIRE_TOLERANCE = 0.02           # squares; what clients draw, as the explored memory is stored
+
+
+_WIRES: "OrderedDict[str, dict | None]" = OrderedDict()
+
+
+def wire_of(g: BaseGeometry | None) -> dict | None:
+    """`to_wire`, remembered by the shape's bytes: a view's wire form is made once, on the thread that
+    worked out the view, and the player's refetch reuses it (T5.9)."""
+    if g is None or g.is_empty:
+        return None
+    k = hashlib.sha1(g.wkb).hexdigest()
+    found, hit = _recall(_WIRES, k)
+    if not found:
+        hit = to_wire(g)
+        _remember(_WIRES, k, hit)
+    return hit
 
 
 def to_wire(g: BaseGeometry | None) -> dict | None:

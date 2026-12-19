@@ -22,6 +22,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from dmsuite.backup import daily as backup_daily
             daily = asyncio.get_running_loop().create_task(
                 backup_daily(settings, settings.backup_dir, settings.backup_keep))
+        # What's loaded at startup (the compendium, the routes, SQLAlchemy's mappings) lives as long as the
+        # server, so it's moved out of the collector's sight. Full collections walked all of it, and their
+        # 40-80 ms pauses were most of a move's slow tail (T5.9).
+        import gc
+        gc.collect()
+        gc.freeze()
+        # a move makes tens of thousands of short-lived objects (shapes, dicts, rows); collecting every 700
+        # allocations ran the full collection about once a move
+        if gc.get_threshold()[0] < 20_000:
+            gc.set_threshold(20_000, *gc.get_threshold()[1:])
         yield
         if daily is not None:                                           # review B9
             daily.cancel()

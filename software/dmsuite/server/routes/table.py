@@ -6,6 +6,7 @@ that scene uses. GMs can look at any scene of their campaign.
 import asyncio
 import json
 import math
+import threading
 import secrets
 from pathlib import Path
 from typing import Annotated, Literal
@@ -13,7 +14,7 @@ from typing import Annotated, Literal
 import yaml
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -400,6 +401,13 @@ def build(app) -> APIRouter:
             self.lits: dict[int, object] = {}
             self.scenes: dict[int, Scene | None] = {}
             self.keys: dict[tuple, str] = {}             # (scene, player): the view's cache key (T3.17)
+            self.who: dict[tuple, list[int]] = {}
+
+        def watchers(self, cid: int, sid: int) -> list[int]:
+            """`watchers`, once per request: the GM's table asked for it once per token (T5.9)."""
+            if (cid, sid) not in self.who:
+                self.who[(cid, sid)] = watchers(self.s, cid, sid)
+            return self.who[(cid, sid)]
 
         def scene(self, sid: int) -> Scene | None:
             if sid not in self.scenes:
@@ -427,6 +435,18 @@ def build(app) -> APIRouter:
         def get(self, sid: int, uid: int) -> PV.View:
             return self.full(sid, uid)[0]
 
+        def prefetch(self, sid: int, uids: list[int]) -> None:
+            """Work out several players' views of a scene at once, side by side (T5.9)."""
+            todo = [u for u in uids if (sid, u) not in self.memo]
+            sc = self.scene(sid)
+            if len(todo) < 2 or sc is None:
+                return
+            d = scene_dict(sc)
+            if d["vision"] != "dynamic":
+                return
+            for u, (view, own, key) in PV.cached_views(d, self.tokens(sid), todo).items():
+                self.memo[(sid, u)], self.keys[(sid, u)] = (view, own), key
+
     def watchers(s, cid: int, sid: int) -> list[int]:
         """Players (and spectators) shown this scene."""
         return [u for u in player_ids(s, cid) if shown_scene_id(s, cid, u) == sid]
@@ -436,7 +456,7 @@ def build(app) -> APIRouter:
         out = base_token(s, tok, looks)
         if tok.kind != "pc":                        # players always see their party; fog hides the rest
             views = views or Views(s, looks)
-            out["fogged"] = not any(views.get(tok.scene_id, u).token(out) for u in watchers(s, tok.campaign_id, tok.scene_id)) \
+            out["fogged"] = not any(views.get(tok.scene_id, u).token(out) for u in views.watchers(tok.campaign_id, tok.scene_id)) \
                 if (views.scene(tok.scene_id) and views.scene(tok.scene_id).vision == "dynamic") else \
                 not F.token_visible(views.scene(tok.scene_id).fog if views.scene(tok.scene_id) else None, tok.x, tok.y, tok.size)
         return out
@@ -463,21 +483,33 @@ def build(app) -> APIRouter:
         """For each player shown the scene: their view and the tokens they get, to compare after a change."""
         views = views or Views(s, looks)
         out = Snapshot()
-        for u in watchers(s, cid, sid):
+        who = watchers(s, cid, sid)
+        views.prefetch(sid, who)
+        for u in who:
             v = views.get(sid, u)
             toks = frozenset(json.dumps(p, sort_keys=True) for t in views.tokens(sid)
                              for p in [project_token(t, False, u, v)] if p is not None)
             sc = views.scene(sid)
-            doors = json.dumps(doors_for(sc, v.geom), sort_keys=True) if sc is not None else ""
+            vkey = views.keys.get((sid, u))
+            with DOORS_LOCK:
+                doors = DOORS.get(vkey) if vkey is not None else None
+            if doors is None:
+                doors = json.dumps(doors_for(sc, v.geom), sort_keys=True) if sc is not None else ""
+                if vkey is not None:          # the key covers the walls' rev and the view's inputs (T5.9)
+                    with DOORS_LOCK:
+                        DOORS[vkey] = doors
+                        while len(DOORS) > 512:
+                            DOORS.pop(next(iter(DOORS)))
             out[u] = (v.sig, toks, doors)          # door flags count too (review V4)
             out.keys[u] = views.keys.get((sid, u))
         return out
 
-    def scene_notices(s, cid: int, actor: int | None, sid: int, before: dict, looks: Looks) -> list:
+    def scene_notices(s, cid: int, actor: int | None, sid: int, before: dict, looks: Looks,
+                      views: "Views | None" = None) -> list:
         """A bare `table.changed` to each player whose view of the scene changed, and the explored areas
-        brought up to date (DECISIONS P3-D3)."""
+        brought up to date (DECISIONS P3-D3). `views`, if given, must be made after the change."""
         s.flush()
-        views = Views(s, looks)
+        views = views or Views(s, looks)
         after = snapshot(s, cid, sid, looks, views)
         evs = [as_dict(append(s, cid, actor, "table.changed", {}, f"u:{u}"))
                for u in sorted(set(before) | set(after)) if before.get(u) != after.get(u)]
@@ -485,6 +517,9 @@ def build(app) -> APIRouter:
         same = {u for u in after.keys if after.keys[u] is not None and after.keys[u] == getattr(before, "keys", {}).get(u)}
         remember_explored(s, cid, sid, looks, views, skip=same)
         return evs
+
+    DOORS: dict[str, str] = {}             # a view's doors, by the view's cache key
+    DOORS_LOCK = threading.Lock()
 
     class Snapshot(dict):
         """Each player's view of a scene, to compare; `keys` are their view cache keys."""
@@ -513,7 +548,7 @@ def build(app) -> APIRouter:
                 row.area = new
 
     def token_events(s, cid: int, actor: int, tid: int, scene: int, before: dict | None, after: dict | None,
-                     snap: dict | None = None) -> list:
+                     snap: dict | None = None, looks: "Looks | None" = None, views: "Views | None" = None) -> list:
         """The GM copy, and for players bare notices if what they could see changed. Players then fetch their
         own projected table, so nothing from a scene they aren't shown reaches them (review K1)."""
         evs = []
@@ -522,16 +557,17 @@ def build(app) -> APIRouter:
         else:
             evs.append(as_dict(append(s, cid, actor, "token.removed", {"id": tid, "scene": scene}, "gm")))
         if snap is not None:
-            return evs + scene_notices(s, cid, actor, scene, snap, Looks(cid))
+            # the request's own Looks keeps its sheets: a fresh one derived every PC again (T5.9)
+            return evs + scene_notices(s, cid, actor, scene, snap, looks or Looks(cid), views)
         viewers = {None, *(before or {}).get("controllers", []), *(after or {}).get("controllers", [])}
         if any((project_token(before, False, v) if before else None) != (project_token(after, False, v) if after else None)
                for v in viewers):
             evs.append(table_notice(s, cid, actor))
         return evs
 
-    def snap_if_dynamic(s, cid: int, sid: int, looks: Looks) -> dict | None:
+    def snap_if_dynamic(s, cid: int, sid: int, looks: Looks, views: "Views | None" = None) -> dict | None:
         sc = s.get(Scene, sid)
-        return snapshot(s, cid, sid, looks) if sc is not None and sc.vision == "dynamic" else None
+        return snapshot(s, cid, sid, looks, views) if sc is not None and sc.vision == "dynamic" else None
 
     def table_notice(s, cid: int, actor: int | None) -> dict:
         return as_dict(append(s, cid, actor, "table.changed", {}, "players"))
@@ -922,11 +958,11 @@ def build(app) -> APIRouter:
             raise HTTPException(404, "no such token")
         return tok
 
-    def visible_here(s, tok: Token, full: dict, uid: int) -> None:
+    def visible_here(s, tok: Token, full: dict, uid: int, views: "Views | None" = None) -> None:
         """For players: a token that's hidden, on the GM layer or on a scene they aren't shown answers like a
         missing one, so status codes don't tell them apart (review K2)."""
         if shown_scene_id(s, tok.campaign_id, uid) != tok.scene_id or \
-                seen(full, uid, Views(s, Looks(tok.campaign_id))) is None:
+                seen(full, uid, views or Views(s, Looks(tok.campaign_id))) is None:
             raise HTTPException(404, "no such token")
 
     def target_of(s, cid: int, uid: int, gm: bool, tid: int) -> dict | None:
@@ -1233,6 +1269,8 @@ def build(app) -> APIRouter:
             out["initiative"] = tracker_view(s, Tracker(st.initiative if st else None), gm, looks, uid, cid, views)
             if sc is not None:
                 if gm:
+                    if sc.vision == "dynamic":
+                        views.prefetch(sc.id, views.watchers(cid, sc.id))
                     tokens = [full_token(s, tok, looks, views) for tok in
                               s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id))]
                     drawings = list(sc.drawings or [])
@@ -1245,10 +1283,10 @@ def build(app) -> APIRouter:
                     if sc.vision == "dynamic":
                         geom, explored = known(s, sc, uid, view)
                         known_view = PV.View(geom)
-                        out["vision"] = {"visible": PV.to_wire(view.geom), "explored": PV.to_wire(explored)}
+                        out["vision"] = {"visible": PV.wire_of(view.geom), "explored": PV.wire_of(explored)}
                         out["doors"] = doors_for(sc, view.geom)     # only doors in sight now (review U11)
                         # the client's fog shows what the player knows: what they see and what they've seen
-                        out["fog"] = {"enabled": True, "revealed": PV.to_wire(known_view.geom)}
+                        out["fog"] = {"enabled": True, "revealed": PV.wire_of(known_view.geom)}
                     else:
                         fog = sc.fog or {}
                         out["fog"] = {"enabled": bool(fog.get("enabled")), "revealed": fog.get("revealed")}
@@ -1260,7 +1298,8 @@ def build(app) -> APIRouter:
                             for v in [save_view(s, cid, sv, None if gm else uid, mine)] if v is not None]
             out["templates"] = templates_for(sc, tokens, None if gm else uid, known_view if not gm else None) \
                 if sc is not None else []
-            return {**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals}
+            # plain JSON: FastAPI's encoder walked every point of every wall on each refetch (T5.9)
+            return JSONResponse({**out, "tokens": tokens, "drawings": drawings, "diagonals": diagonals})
 
     # --- tokens ---------------------------------------------------------------------------------------
     @r.post("/tokens")
@@ -1321,7 +1360,7 @@ def build(app) -> APIRouter:
             s.add(tok)
             s.flush()
             after = full_token(s, tok, looks)
-            return after, token_events(s, cid, user.id, tok.id, sc.id, None, after, snap)
+            return after, token_events(s, cid, user.id, tok.id, sc.id, None, after, snap, looks=looks)
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1348,9 +1387,10 @@ def build(app) -> APIRouter:
 
         def save(s):
             tok = token_of(s, cid, tid)
-            before = full_token(s, tok, looks)
+            pre = Views(s, looks)                  # one set of views before the change, for every check (T5.9)
+            before = full_token(s, tok, looks, pre)
             if not gm:
-                visible_here(s, tok, before, user.id)
+                visible_here(s, tok, before, user.id, pre)
                 if user.id not in before["controllers"]:
                     raise HTTPException(403, "you don't control that token")
             if tok.kind == "pc" and set(fields) & {"hp", "hp_max", "temp_hp", "ac", "conditions", "name"}:
@@ -1371,7 +1411,7 @@ def build(app) -> APIRouter:
                 check_art(s, cid, fields["art"])
             if "name" in fields:
                 fields["name"] = fields["name"].strip() or tok.name
-            snap = snap_if_dynamic(s, cid, tok.scene_id, looks)
+            snap = snap_if_dynamic(s, cid, tok.scene_id, looks, pre)
             if "vision" in fields:
                 patch = fields["vision"]
                 fields["vision"] = {} if patch is None else \
@@ -1384,9 +1424,11 @@ def build(app) -> APIRouter:
             logs = set_conditions(s, cid, user.id, tok, set(tok.conditions or []), tok.name, was=was) \
                 if "conditions" in fields else []
             s.flush()
-            after = full_token(s, tok, looks)
-            evs = logs + token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
-            return (after if gm else seen(after, user.id, Views(s, looks))), evs
+            post = Views(s, looks)                 # and one after it
+            after = full_token(s, tok, looks, post)
+            evs = logs + token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap, looks=looks,
+                                      views=post)
+            return (after if gm else seen(after, user.id, post)), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1472,7 +1514,7 @@ def build(app) -> APIRouter:
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
             s.delete(tok)
             s.flush()
-            evs = token_events(s, cid, user.id, tid, sid, before, None, snap)
+            evs = token_events(s, cid, user.id, tid, sid, before, None, snap, looks=looks)
             if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
                     tr.remove(e["id"])
@@ -1727,7 +1769,7 @@ def build(app) -> APIRouter:
             payload = {"expr": r.expr, "label": f"{before['name']}: death save", "total": r.total, "text": r.text,
                        "secret": False, "parts": r.parts, "card": card}
             evs.append(as_dict(append(s, cid, user.id, "roll", payload, "all")))
-            evs += token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap)
+            evs += token_events(s, cid, user.id, tok.id, tok.scene_id, before, after, snap, looks=looks)
             if not gm:
                 evs += initiative_events(s, cid, user.id, p_before, tr, looks, g_before)
             return {"result": result, "total": r.total, "death": ds.model_dump()}, evs

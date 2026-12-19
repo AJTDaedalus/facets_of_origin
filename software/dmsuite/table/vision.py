@@ -86,6 +86,7 @@ def _near_wall(o, segments) -> bool:
     return bool(len(segments)) and bool((distances(o, segments) < ON_WALL).any())
 
 
+_CACHE_LOCK = threading.Lock()
 _NODED: OrderedDict = OrderedDict()
 _NODED_LOCK = threading.Lock()
 
@@ -213,12 +214,14 @@ def visibility(origin, segments, bounds, radius: float | None = None, key: str |
     if key is None:
         return _compute(origin, segments, bounds, radius)
     k = (key, round(origin[0], 6), round(origin[1], 6), tuple(bounds), radius)
-    hit = _CACHE.get(k)
-    if hit is None:
-        hit = _compute(origin, segments, bounds, radius, key)
+    with _CACHE_LOCK:                  # players' views are worked out on several threads at once (T5.9)
+        hit = _CACHE.get(k)
+        if hit is not None:
+            _CACHE.move_to_end(k)
+            return hit
+    hit = _compute(origin, segments, bounds, radius, key)
+    with _CACHE_LOCK:
         _CACHE[k] = hit
-        if len(_CACHE) > CACHE_SIZE:
+        while len(_CACHE) > CACHE_SIZE:
             _CACHE.popitem(last=False)
-    else:
-        _CACHE.move_to_end(k)
     return hit

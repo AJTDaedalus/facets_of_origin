@@ -623,3 +623,48 @@ loads, the CLI's port race and unhandled browser errors, and a print tab without
 flow `test_phase5_print_a_handout` prints a handout and the GM version from the codex. T5.10's wording
 and P5-D7 were amended: reveals are campaign-wide, so the handout is the players' view, not one
 player's.
+
+## Phase 5: performance pass (T5.9), 2026-12-18
+
+`python -m dmsuite perf --rounds 9` on this WSL machine (12 cores), in ms. "Settled" is the action plus
+every refetch it caused, one after another, which is the number P5-D5 holds to 250. "Parallel" is the
+action plus the slowest refetch, closer to real browsers, which refetch at the same time.
+
+| player move | action (median) | refetch (median) | settled median | settled p95 | parallel p95 |
+|---|---|---|---|---|---|
+| before (feat/lean-facets after #69) | 212 | 40 | 338 | 439 | 340 |
+| after, seed 1 | 140 | 28 | 227 | 282 | 208 |
+| after, seed 2 | 146 | 29 | 224 | 318 | 214 |
+
+A DM moving a goblin went from 251/323 to 195/244 (median/p95), and a door from 347/497 to 258–269/
+317–350. The median target is met. The p95 isn't, after three rounds, so it goes to the owner with the
+options below.
+
+What changed, in order of what it bought:
+- **Players' views side by side.** After a torch moves, every player's view changes, and six of them one
+  after another were most of a move. `view.cached_views` works out the lit area once, then the views on
+  a small thread pool, since shapely lets go of the GIL. The line-of-sight sweeps run first, one after
+  another, because they're mostly Python and on threads they made a door slower (280 → 600 ms) before
+  that split. The sweep cache now takes a lock.
+- **One set of views per side of a move.** The move handler built views four times (the visibility
+  check, the snapshot before, the snapshot after, the reply), and the after-snapshot used a fresh rules
+  lookup that derived every PC's sheet again. Now there's one before the change and one after.
+- **The garbage collector.** Full collections walked everything loaded at startup and paused a move for
+  40–80 ms, about once a move. The server now freezes what's loaded at startup and collects gen 0 every
+  20,000 allocations instead of 700. GC time over a run went from 1066 to 215 ms.
+- **Smaller wins.** The GM's table answers as plain JSON (FastAPI's encoder walked every wall point on
+  each refetch) and works out the players' views for `fogged` together. `watchers` is looked up once a
+  request, not once a token. A view's door list and its wire shape are remembered by the view's key, and
+  the wire shape is made on the view's thread.
+
+Tests: `test_perf.py` gains a differential test of views on threads against views one at a time (random
+walls, lights, senses and blindness, dark and bright), the sweep cache under eight threads with a tiny
+cache, `wire_of` against `to_wire`, and the collector settings.
+
+**For the owner (P5-D5).** The p95 left over is moves that notify four players instead of three, plus
+the occasional slow action. Options:
+1. Accept it: the median is under 250, and the parallel p95, which is what a table feels, is about 210.
+2. Let the GM's browser apply `token.changed` in place instead of refetching the whole table, which
+   takes one refetch (the largest) out of every move.
+3. Keep going on the server: work out a player's sight only inside the lit area and their darkvision,
+   or move the sweep to a process pool. Both are bigger changes with more to test.
