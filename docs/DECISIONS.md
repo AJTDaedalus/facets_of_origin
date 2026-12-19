@@ -1782,3 +1782,12 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
 - **P6-D6. Initiative can be typed in.** The GM can set any entry's number. A player can type the number
   for a token they control, once and only while it's blank, for groups that roll physical dice; changing it
   afterwards goes through the GM, as a rolled number does (review N3).
+- **P6-D7. One visual system, "lantern and ink".** The suite stays dark, so the map is the brightest thing
+  on screen. It gets a warm palette whose text and control contrast meets WCAG AA (4.5:1 text, 3:1 control
+  borders and focus), checked by a test that reads `app.css`. Parchment with a serif is for things in the
+  world: stat blocks, spells, handouts, codex entries as players see them, print and the roll toast. Forms,
+  the log, numbers and rules text stay plain sans on dark, because they're read at speed mid-fight. No web
+  fonts are fetched: the serif is a system stack (Georgia, Palatino and their kin), so the app works offline
+  and the repo carries no font files. Each area has at most one gold primary button; tabs and tool toggles
+  have their own styles. On the Table tab the page uses the full width, with initiative and the log in a
+  right rail and the reference tools in a Screen drawer.

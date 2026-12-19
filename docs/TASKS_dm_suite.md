@@ -223,4 +223,19 @@ review. Slices after 6.1 get their task rows when they start.
 | T6.7 | Critical damage | P6-D4: `crit` on a damage card doubles the dice (tests: `1d8+3`, `2d6+1d4+2`, a flat number, a property test that a crit's minimum is twice the dice count plus the modifiers); an attack card carries its damage; a stat block's attack sends it; the log shows a Damage button under such an attack for its roller and the GM, rolled as a crit after a natural 20. Browser flow |
 
 ## 6.1 progress
-- T6.1–T6.7 on `feat/dmsuite-p6-fixes`, after review F1–F12.
+- T6.1–T6.7 merged as #73 after review F1–F12.
+
+## 6.2 Look and layout
+
+From the UX audit's "lantern and ink" direction (P6-D7). Two PRs: 6.2a (T6.8–T6.11) and 6.2b (T6.12–T6.15).
+
+| # | Task | Done when |
+|---|---|---|
+| T6.8 | Design tokens and components | `app.css` holds the palette, type scale, spacing and radii as variables, and button (primary, secondary, quiet, danger), tab, tool toggle, chip, input, textarea and focus-visible styles. Components drop their own copies of `.small` and `.tag`. A test reads the variables from `app.css` and checks the contrast of each text and control pair against WCAG (4.5:1 for text, 3:1 for control borders and focus) |
+| T6.9 | One primary per area, labelled fields | Tabs are tabs (`role="tab"`, an underline when selected), tools are toggles (`aria-pressed`), and each panel has at most one gold primary. Fields that had only a placeholder get a label (visible or `aria-label`). A browser check finds no input, select or textarea without an accessible name on the DM's and a player's table, sheet and encounter screens |
+| T6.10 | The table at full width | On the Table tab the page uses the full width. The map fills the height left by the header, the DM's tools sit in a rail that folds, and initiative (with HP, AC and conditions for the GM), the log and the dice sit in a right rail. Rules, tables, names, weather, audio and invites move to a Screen drawer. At 1440×900 the browser flow finds the map, the current initiative row, the last log line and the dice box all on screen during combat, with no page scroll |
+| T6.11 | Roll toast and turn banner | Every roll a user makes shows a toast with its total, label and breakdown on whatever tab they're on, with a natural 20 or 1 marked in words. When a player's character comes up in initiative, a banner says it's their turn, and the page title changes until the turn passes. Browser flow on a phone and a desktop |
+| T6.12 | Dialogs and confirms | The handout is a native `<dialog>` that Escape and a backdrop click close, shows the handout's text with the picture, and holds focus. End combat, delete scene, clear drawings, forget explored, remove token, grant a level and long rest use an in-app confirm. Browser flow |
+| T6.13 | Signals that aren't colour alone | Token health, hit and miss, crits, hidden tokens and GM-only log lines each carry a word, icon or pattern as well as a colour. The log shows character names for players with one character |
+| T6.14 | Phone layout | Below 600 px, tabs become a bottom bar, the map comes first on the Table tab and fits its own shape, and the DM's rail is a drawer. The phone flows check no horizontal overflow and that the map, the roll toast and the turn banner are visible |
+| T6.15 | Header, campaign list, empty states, small fixes | A brand mark and breadcrumb in the header, campaign cards, first-run guidance on an empty table, "No matches" in the compendium, codex links without slugs or ids, themed textareas. Before-and-after screenshots in the log |
