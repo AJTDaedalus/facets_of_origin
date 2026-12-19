@@ -2,7 +2,8 @@
 the folder; the codex names links, backlinks and secrets by their titles and first words rather than slugs
 and ids; session plans can show [[links]] as titles."""
 from dmsuite.codex.book import parse_entry
-from tests.dmsuite.conftest import auth
+from tests.dmsuite.conftest import auth, register
+from tests.dmsuite.test_events_ws import connect
 from tests.dmsuite.test_codex import codex  # noqa: F401  (the fixture)
 from tests.dmsuite.test_codex_print import printed, reveal
 from tests.dmsuite.test_session_plans import plan_world, put, get  # noqa: F401
@@ -79,12 +80,28 @@ def test_plan_body_links_resolve_to_titles(client, plan_world):
 
 def test_a_new_member_is_announced_to_the_gms(client, world):
     """The DM's page learns of a player who joins through an invite, so its member list and the first-run
-    card stay current (T6.15). Only GMs get the line."""
+    card stay current (T6.15). Only GMs' sockets get the notice, and it isn't stored as an event."""
     t, cid = world["tokens"], world["cid"]
-    gm = client.get(f"/api/campaigns/{cid}/events", headers=auth(t["dm"])).json()
-    joins = [e for e in gm if e["type"] == "member.joined"]
-    assert [(e["payload"]["username"], e["payload"]["role"]) for e in joins] == \
-        [("codm_user", "codm"), ("player_user", "player"), ("spectator_user", "spectator")]
-    assert all(e["actor"] == e["payload"]["user_id"] for e in joins)
-    mine = client.get(f"/api/campaigns/{cid}/events", headers=auth(t["player"])).json()
-    assert not [e for e in mine if e["type"] == "member.joined"]
+    dm_ws, dm, _ = connect(client, t["dm"], cid)
+    pl_ws, pl, _ = connect(client, t["player"], cid)
+    code = client.post(f"/api/campaigns/{cid}/invites", json={"role": "player"}, headers=auth(t["dm"])).json()["code"]
+    register(client, code, "latecomer")
+    got = dm.receive_json()
+    assert got["type"] == "member" and (got["username"], got["role"]) == ("latecomer", "player")
+    pl.send_json({"type": "ping"})
+    assert pl.receive_json()["type"] == "pong"         # the player's socket got nothing before its pong
+    events = client.get(f"/api/campaigns/{cid}/events", headers=auth(t["dm"])).json()
+    assert not [e for e in events if "member" in e["type"]]
+    dm_ws.__exit__(None, None, None)
+    pl_ws.__exit__(None, None, None)
+
+
+def test_accepting_an_invite_announces_the_member_too(client, world):
+    t, cid = world["tokens"], world["cid"]
+    dm_ws, dm, _ = connect(client, t["dm"], cid)
+    code = client.post(f"/api/campaigns/{cid}/invites", json={"role": "spectator"}, headers=auth(t["dm"])).json()["code"]
+    assert client.post(f"/api/invites/{code}/accept", headers=auth(t["outsider"])).status_code == 200
+    got = dm.receive_json()
+    assert got["type"] == "member" and (got["username"], got["role"]) == ("outsider", "spectator")
+    dm_ws.__exit__(None, None, None)
+

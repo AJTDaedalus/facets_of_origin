@@ -123,7 +123,10 @@
                           if (s === "open" && detail) { role = detail; myId = t.userId; tableChanges += 1; }
                           if (s === "closed" && detail) { error = detail; ended = true; }
                         });
-    t.onTransient = (m) => { if (m.type === "point") lastPoint = { ...m, at: performance.now() }; };
+    t.onTransient = (m) => {
+      if (m.type === "point") lastPoint = { ...m, at: performance.now() };
+      if (m.type === "member") refreshMembers();      // someone joined through an invite (T6.15)
+    };
     t.start();
     table = t;
     return () => t.stop();

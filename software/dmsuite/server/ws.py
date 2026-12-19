@@ -19,6 +19,8 @@ or {"type": "error", "cid", "message"}:
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
+GMs' sockets also get {"type": "member", "user_id", "username", "role"} when someone joins through an
+invite. It isn't stored either.
 
 Every connection has its own bounded outgoing queue and sender task, so one slow client can't hold up
 the rest of the table; a client that falls too far behind is disconnected and resyncs on reconnect.
@@ -259,6 +261,14 @@ class Hub:
     def drop_user(self, user_id: int, reason: str) -> None:
         for conn in self.conns_of(user_id):
             self.close_with(conn, reason)
+
+    def tell_gms(self, campaign_id: int, msg: dict | None) -> None:
+        """Pass a notice that isn't a stored event (a new member, T6.15) to the GMs' open sockets."""
+        if msg is None:
+            return
+        for conn in list(self.rooms.get(campaign_id, ())):
+            if conn.viewer.is_gm:
+                self.push(conn, msg)
 
     # --- events -----------------------------------------------------------------------------
     async def broadcast(self, campaign_id: int, event: dict) -> None:

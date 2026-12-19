@@ -10,7 +10,6 @@ from sqlalchemy import func, select
 from dmsuite.server.auth import (DUMMY_HASH, RateLimiter, check_password, client_key, current_user,
                                  hash_password, make_token)
 from dmsuite.storage.models import Invite, Membership, User
-from dmsuite.table.events import append, as_dict
 
 USERNAME = r"^[A-Za-z0-9_\-]{3,32}$"
 
@@ -58,8 +57,9 @@ def check_invite(s, code: str) -> Invite:
 
 def use_invite(s, code: str, user_id: int) -> tuple[Membership, dict]:
     """Inside a write: check the invite, mark it used, add the membership. An existing member keeps
-    their role; an invite never changes it. Returns the membership and a `member.joined` event for the GMs,
-    so the DM's page can show who has arrived (T6.15)."""
+    their role; an invite never changes it. Returns the membership and, for a new one, a `member` notice for
+    the GMs' sockets so the DM's page can show who has arrived (T6.15). The notice isn't stored: joining
+    isn't something that happened at the table."""
     inv = check_invite(s, code)
     m = s.scalar(select(Membership).where(Membership.user_id == user_id, Membership.campaign_id == inv.campaign_id))
     if m is not None:
@@ -67,11 +67,8 @@ def use_invite(s, code: str, user_id: int) -> tuple[Membership, dict]:
     inv.used_by = user_id
     m = Membership(user_id=user_id, campaign_id=inv.campaign_id, role=inv.role)
     s.add(m)
-    s.flush()
     name = s.get(User, user_id).username
-    ev = as_dict(append(s, inv.campaign_id, user_id, "member.joined",
-                        {"user_id": user_id, "username": name, "role": inv.role}, "gm"))
-    return m, ev
+    return m, {"type": "member", "user_id": user_id, "username": name, "role": inv.role}
 
 
 def build(app) -> APIRouter:
@@ -124,7 +121,7 @@ def build(app) -> APIRouter:
             m, ev = use_invite(s, body.invite, u.id)
             return u, m.campaign_id, ev
         u, cid, ev = await db.write(create)
-        await app.state.hub.broadcast(cid, ev)
+        app.state.hub.tell_gms(cid, ev)
         return token_for(u)
 
     @r.post("/auth/login")
@@ -155,7 +152,7 @@ def build(app) -> APIRouter:
     @r.post("/invites/{code}/accept")
     async def accept(code: str, user: User = Depends(current_user)):
         m, ev = await db.write(lambda s: use_invite(s, code, user.id))
-        await app.state.hub.broadcast(m.campaign_id, ev)
+        app.state.hub.tell_gms(m.campaign_id, ev)
         return {"campaign_id": m.campaign_id, "role": m.role}
 
     return r
