@@ -18,6 +18,8 @@ export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "
 export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[];
                           /** the monster token a GM rolls for (T6.26): players' copies drop its numbers */
                           by?: number;
+                          /** the stat block's action a monster's attack comes from: the server spends it (T6.46) */
+                          action?: string;
                           /** the attacking token, for "within 5 ft" against a prone or paralyzed target (T6.29) */
                           from?: number;
                           /** the target's cover, added to its AC (T6.29) */

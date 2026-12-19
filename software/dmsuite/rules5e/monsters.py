@@ -7,7 +7,8 @@ in its text), multiattack as a list of attacks, and spellcasting lists. Private 
 lacks: `lair_actions`, `legendary_actions_per_round`, `magical_attacks`, or a legendary action's `cost`.
 
 A token's state is a small dict: {"spent": [recharge actions used], "used": {name: uses today},
-"legendary": legendary actions used this round}. `use`, `undo` and `turn_start` return a new one.
+"legendary": legendary actions used this round, "lair": {"n": the lair action used, "round": when},
+"lair_was": the lair pick before it, for an undo}. `use`, `undo` and `turn_start` return a new one.
 """
 import re
 
@@ -253,6 +254,10 @@ def _copy(st: dict | None) -> dict:
         out["legendary"] = int(st["legendary"])
     if st.get("exhaustion"):
         out["exhaustion"] = int(st["exhaustion"])
+    if isinstance(st.get("lair"), dict):
+        out["lair"] = dict(st["lair"])
+    if isinstance(st.get("lair_was"), dict):
+        out["lair_was"] = dict(st["lair_was"])
     return out
 
 
@@ -265,6 +270,14 @@ def end_of_combat(st: dict | None) -> dict:
     out = _copy(st)
     out.pop("spent", None)
     out.pop("legendary", None)
+    return forget_lair(out)
+
+
+def forget_lair(st: dict | None) -> dict:
+    """A new fight (review H1): no lair action used yet."""
+    out = _copy(st)
+    out.pop("lair", None)
+    out.pop("lair_was", None)
     return out
 
 
@@ -280,7 +293,8 @@ def reset(st: dict | None) -> dict:
     return {"exhaustion": level} if level else {}
 
 
-def _find(f: dict, key: str) -> dict:
+def find(f: dict, key: str) -> dict:
+    """An action, spell ("spell:<name>") or legendary action ("legendary:<name>") of a stat block's features."""
     got = f["spells"].get(key) if key.startswith("spell:") else f["actions"].get(key)
     if got is None:
         raise Unknown(f"there's no {_name(key)} on this stat block")
@@ -290,7 +304,7 @@ def _find(f: dict, key: str) -> dict:
 def use(st: dict | None, f: dict, key: str) -> dict:
     """Spend an action: a recharge action is marked spent, a counted one uses one, a legendary action spends
     its cost from the round's pool. Raises Refused when it can't be used."""
-    a, out = _find(f, key), _copy(st)
+    a, out = find(f, key), _copy(st)
     name = _name(key)
     if a.get("section") == "legendary":
         left = f["legendary"] - out.get("legendary", 0)
@@ -315,7 +329,7 @@ def use(st: dict | None, f: dict, key: str) -> dict:
 def undo(st: dict | None, f: dict, key: str) -> dict:
     """Give a use back: a spent action is ready again, a counted one has one more, a legendary action's cost
     returns to the pool."""
-    a, out = _find(f, key), _copy(st)
+    a, out = find(f, key), _copy(st)
     name = _name(key)
     if a.get("section") == "legendary":
         out["legendary"] = max(0, out.get("legendary", 0) - a["cost"])
@@ -344,3 +358,68 @@ def turn_start(st: dict | None, f: dict, roll_d6) -> tuple[dict, list[str]]:
         out.pop("legendary")
         lines.append(f"legendary actions back to {f['legendary']}")
     return _copy(out), lines
+
+
+def lair_name(f: dict, n: int) -> str:
+    """A lair action's name for the log: its own, or "lair action n" for one without."""
+    a = f["lair"][n - 1]
+    return a["name"] or f"lair action {n}"
+
+
+def use_lair(st: dict | None, f: dict, n: int, rnd: int) -> dict:
+    """Use lair action `n` (counted from 1) in round `rnd` (T6.45): one a round, and not the one used last round
+    when there's more than one to pick from (a single block of text can't be told apart, so it isn't refused)."""
+    if not 1 <= n <= len(f["lair"]):
+        raise Unknown(f"there's no lair action {n} on this stat block")
+    out = _copy(st)
+    last = out.get("lair") or {}
+    if last.get("round") == rnd:
+        raise Refused("a lair action has been used this round already")
+    if len(f["lair"]) > 1 and last.get("n") == n and last.get("round") == rnd - 1:
+        raise Refused(f"{lair_name(f, n)} was used last round; the same lair action can't be used two rounds running")
+    out.pop("lair_was", None)
+    if last:
+        out["lair_was"] = dict(last)              # what an undo puts back (review H5)
+    out["lair"] = {"n": n, "round": rnd}
+    return out
+
+
+def undo_lair(st: dict | None, rnd: int) -> dict:
+    """Take back the lair action used in round `rnd` (review H5): the pick before it comes back, so last round's
+    rule still holds. Only this round's can be taken back."""
+    out = _copy(st)
+    if (out.get("lair") or {}).get("round") != rnd:
+        raise Refused("no lair action has been used this round")
+    was = out.pop("lair_was", None)
+    out.pop("lair")
+    if was:
+        out["lair"] = was
+    return out
+
+
+# --- sneaking (T6.47) --------------------------------------------------------------------------------------
+def _skill(data: dict, skill: str) -> int | None:
+    for p in (data or {}).get("proficiencies") or []:
+        if isinstance(p, dict) and str((p.get("proficiency") or {}).get("name", "")).lower() == f"skill: {skill}":
+            return _int(p.get("value"))
+    return None
+
+
+def _mod(data: dict, ability: str) -> int:
+    v = _int((data or {}).get(ability))
+    return (v - 10) // 2 if v is not None else 0
+
+
+def stealth(data: dict) -> int:
+    """A monster's Stealth bonus: its Stealth skill, or its Dexterity modifier."""
+    got = _skill(data, "stealth")
+    return got if got is not None else _mod(data, "dexterity")
+
+
+def passive_perception(data: dict) -> int:
+    """A monster's passive Perception: the stat block's, or 10 plus its Perception skill or Wisdom modifier."""
+    v = _int(((data or {}).get("senses") or {}).get("passive_perception")) if isinstance((data or {}).get("senses"), dict) else None
+    if v is not None:
+        return v
+    got = _skill(data, "perception")
+    return 10 + (got if got is not None else _mod(data, "wisdom"))

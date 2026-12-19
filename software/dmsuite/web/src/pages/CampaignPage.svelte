@@ -184,7 +184,15 @@
   let mult = $state<Record<number, string>>({});
   let ko = $state<Record<number, boolean>>({});               // knock out instead of killing (T6.30)
   // keyed by the card's id, shared by every audience's copy of the roll (review C1); players get no amount
-  const applied = $derived(new Map(events.filter((e) => e.type === "damage.applied").map((e) => [e.payload.card_id, e.payload])));
+  // an undone application (T6.48) makes the card applicable again
+  const applied = $derived.by(() => {
+    const m = new Map<string, any>();
+    for (const e of events) {
+      if (e.type === "damage.applied") m.set(e.payload.card_id, e.payload);
+      else if (e.type === "damage.undone") m.delete(e.payload.card_id);
+    }
+    return m;
+  });
   async function applyCard(seq: number, tid: number) {
     error = "";
     const m = mult[seq];

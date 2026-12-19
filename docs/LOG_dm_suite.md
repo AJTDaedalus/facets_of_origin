@@ -1405,6 +1405,95 @@ regrid, member clean-up on removal, accessible names and alerts, badge colours f
 whispers from spectators. The review's Outcomes section lists the ones left and why. The earlier entry said
 36 tests in `test_p6_maps.py` when there were 35. There are now 56, with 5 more in the migration file.
 
+## Phase 6.8: combat loose ends (T6.45–T6.49), 2026-12-19
+
+On `feat/dmsuite-p6-combat-open`. This slice closes what 6.3a and 6.3b left open, and adds an undo for
+damage, which the table needs whenever someone clicks Apply on the wrong card.
+
+What changed:
+
+- T6.45: SRD 5.1 has no lair actions in the bundled data (334 monsters, none with a `lair_actions` field, and
+  the word "lair" turns up only in other text), so lair actions come from a private pack's `lair_actions`, in the
+  shapes `rules5e.monsters` reads. Adding such a creature to the initiative, by token or by spawning,
+  adds one entry named "Lair (Fixture Lair Beast)" at 20, one for each kind of creature. The tracker's sort key
+  has a new place for it after the count, so it loses ties to every other 20, and a combatant that delays to
+  just after it stays behind it. When the turn comes to the lair, the GM gets a note listing the actions and
+  the rule, with last round's pick, and the tracker shows the actions with a use button. The server refuses a
+  second lair action in a round, and last round's action again when there's more than one to choose from.
+  The GM can add a lair by hand for any monster or NPC token. A lair leaves with its creature, whether it's
+  removed or falls. Players see a row named "Lair" while they can see the creature, and nothing else of it.
+- T6.46: an attack sent from a stat block now names its action, and the server spends it before the roll is
+  recorded. A recharge action is marked spent and a spent one is refused with the reason, a counted one uses
+  one, and a plain attack changes nothing. The action never goes on the card. The stat block's attack button
+  is disabled while its action can't be used, and the token panel shows each recharge action as spent or
+  ready and each per-day action's count. The recharge roll at the start of the turn existed before and was
+  checked, not rebuilt.
+- T6.47: Start combat takes a sneaking side and a group or individual check. The server rolls each sneaker's
+  Stealth: a PC's skill from the sheet, with the mode its conditions give and disadvantage for armour that
+  carries it, or a monster's Stealth skill or Dex modifier. It compares each total with every opposing
+  creature's passive Perception, from the sheet or the stat block (or 10 plus Perception or Wisdom). A
+  creature that notices none of the sneakers is surprised, and with a group check the group hides from a
+  creature when at least half of it does. The rolls replace the side toggles from 6.3b. The GM's log gets one
+  line with every total and score, and each surprised PC gets a line for the table ("Aria is caught by
+  surprise"). Players get no monster's roll, score or mark.
+- T6.48: every damage or healing applied through `POST /tokens/{id}/damage`, cards included, is recorded
+  with what it touched before and after: HP, temporary HP, conditions, concentration and a PC's death saves.
+  `POST /tokens/{id}/hp-undo` puts the last one back and drops a concentration save it asked for that no one
+  has rolled. It's refused once anything else has changed those fields, and only the last change can be
+  undone, back through the five kept per token. The GM can undo anything, and a player only what they applied
+  to their own PC. A card's undo sends `damage.undone`, so every log shows its Apply button again and the card
+  can be applied once more. Each undo goes in the log, to the GMs for a monster. The token panel shows the last
+  change with an Undo button when it can be undone.
+- T6.49: the browser flow `test_phase6_combat_open`.
+
+Design calls:
+
+- One lair for each kind of creature, tied to the first token of that kind. Two lair beasts from one pack get
+  one lair entry, since a lair belongs to a place. If that token falls, the lair goes with it, and the GM can
+  add it back by hand.
+- A Stealth total that meets the passive score goes unnoticed, as a check meeting its DC succeeds.
+- Players learn when their PC is surprised as the fight starts, because the result is settled by then. The
+  toggles from 6.3b still keep their marks for the GM until the lost turn (review N3), since a toggle is the
+  GM's call and can change before the start.
+- The lair's row follows its creature's visibility for players. Otherwise a lair row would announce a hidden
+  creature.
+- The undo history lives in a `KeyValue` row per campaign, so there's no migration. Removing a token or its
+  scene drops its history.
+- Damage from a group save's Apply isn't recorded, but it counts as a newer change, so an older damage
+  undo is refused after one. A fallen monster that left the initiative doesn't come back to it on undo. The
+  token panel's To initiative button does that.
+
+Tests: `tests/dmsuite/test_p6_combat_open.py` has 36, each written to fail first. The pure ones cover the
+tracker's order with a lair, a delay past it, the lair use rules and the surprise rule. The API ones cover lair
+entries from adding and spawning, the players' row, the turn note and the refusals, a lair by hand and a lair
+leaving with its creature, then actions spent from the attack button with their refusals, then surprise for
+each side, group and individual checks, armour disadvantage, a pack monster's Dex, replaced toggles and
+refusals. For undo they cover damage, a kill, a knock-out, a PC falling and being healed, temporary HP,
+concentration and its save, a card applied again, the refusals, the five kept, and who may undo. The leak
+tests read REST `/events`, the socket's welcome and backlog pages, and `/table` for a player and a spectator.
+No existing assertion changed.
+
+What I looked at: the sneak form under the tracker, the lair's turn with Rumble used and Fog disabled, the
+fixture beast's block with Lash spent and its attack button greyed, the token panel's "Lash:
+spent" chip, the undo row, and the GM's and player's whole tables after the round. The first run of the undo
+note read "dungeonmaster undid…" under a log line that already names the actor, so it now reads "undid the
+last damage to Aria". The stat block's lair actions ran the name into the text ("Rumble.The ground"), which
+was older than this slice and is fixed. The flow passed five runs in a row alone, with different dice.
+
+Review fixes, 2026-12-19. `docs/REVIEW_dmsuite_p6_combat_open.md` found three Important issues and eight
+nits, and its Outcomes section has the detail. Lair state is now cleared for every monster in the campaign
+when a fight starts or ends, so a creature that left early no longer blocks the next fight's first lair
+action. Removing a creature's row takes its lair with it, or hands the lair (and this round's pick) to
+another creature of the same kind that's still fighting. An automatic lair doesn't count against the
+60-combatant cap, so a lair creature can take the 60th seat. On the nits: a change that changes nothing
+isn't kept for undo, a lair action can be taken back during its round, a creature that's dead or down
+doesn't sneak or count in a group check, a monster's passive Perception moves by 5 with its conditions,
+the GM's surprise line explains ties and lost reactions, and a player can't undo their own PC's death. The
+undo history moved to one `KeyValue` row per token, with no migration because the old row never left this
+branch. Feral Instinct and "can't be surprised" features are left, as is a time limit on a player's undo.
+`test_p6_combat_open.py` has 13 more tests, each seen failing first, and the browser flow now takes a lair
+action back and uses it again. The gate (`python -m dmsuite check`) passed on the committed tree.
+
 ## Phase 6.9: timers, packs and importer loose ends (T6.55–T6.60), 2026-12-19
 
 On `feat/dmsuite-p6-loose-ends`, under P6-D12. These are the nits the 6.4 and 6.7 reviews left open, and two
