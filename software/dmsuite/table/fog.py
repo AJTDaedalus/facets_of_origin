@@ -8,6 +8,7 @@ lies outside the revealed area, or drawings with no point inside it. The map ima
 """
 from collections import OrderedDict
 import json
+import threading
 import math
 import uuid
 
@@ -28,6 +29,7 @@ def empty() -> dict:
 
 # Parsed geometry by revision: each edit stores a fresh "rev", so a lookup never re-reads the GeoJSON (F7).
 _CACHE: OrderedDict = OrderedDict()
+_LOCK = threading.Lock()               # players' views are worked out on several threads (T5.9, review T6)
 
 
 def _parsed(fog: dict):
@@ -35,13 +37,15 @@ def _parsed(fog: dict):
     if not raw:
         return None, None
     key = fog.get("rev") or json.dumps(raw, sort_keys=True)
-    hit = _CACHE.get(key)
+    with _LOCK:
+        hit = _CACHE.get(key)
     if hit is None:
         g = shape(raw)
-        hit = (g, prepared.prep(g))
-        _CACHE[key] = hit
-        if len(_CACHE) > 256:
-            _CACHE.popitem(last=False)
+        hit = (g, prepared.prep(g))    # prepared here, before any other thread can see it (review T1)
+        with _LOCK:
+            hit = _CACHE.setdefault(key, hit)
+            while len(_CACHE) > 256:
+                _CACHE.popitem(last=False)
     return hit
 
 

@@ -352,7 +352,40 @@ def test_wire_of_is_to_wire_remembered():
     assert PV.wire_of(None) is None and PV.wire_of(Polygon()) is None
 
 
-def test_the_server_freezes_startup_objects_and_collects_less_often(client):
-    """T5.9: full collections walked everything loaded at startup and paused moves for 40-80 ms."""
+def test_serving_freezes_startup_objects_and_collects_less_often(monkeypatch, tmp_path):
+    """T5.9: full collections walked everything loaded at startup and paused moves for 40-80 ms. `serve`
+    tunes the collector; making an app doesn't, since frozen objects are never freed (review T2)."""
     import gc
-    assert gc.get_freeze_count() > 0 and gc.get_threshold()[0] >= 20_000
+    from dmsuite import __main__ as M
+    from dmsuite.server import main as SM
+    calls = []
+    monkeypatch.setenv("DMSUITE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DMSUITE_CAMPAIGN_ROOTS", json.dumps([str(tmp_path)]))
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: calls.append(("run", gc.get_threshold()[0])))
+    before = (gc.get_freeze_count(), gc.get_threshold())
+    try:
+        assert M.main(["serve", "--port", "1"]) == 0
+        assert calls == [("run", 20_000)] and gc.get_freeze_count() >= before[0]
+    finally:
+        gc.unfreeze()
+        gc.set_threshold(*before[1])
+
+
+def test_making_an_app_leaves_the_collector_alone(app):
+    import gc
+    assert gc.get_threshold()[0] < 20_000
+
+
+def test_t1_shared_shapes_are_prepared_before_other_threads_see_them():
+    """Two threads preparing one cached shape at once crashed the process (review T1). Every shape the view
+    and fog caches hand out is prepared already, so a `View` made from it on any thread only reads."""
+    import shapely
+    from dmsuite.table import fog as F
+    rng = random.Random(11)
+    segs = [{"id": i + 1, "a": a, "b": b, "kind": "wall"} for i, (a, b) in enumerate(random_walls(rng, 20))]
+    sc = scene({"segments": segs, "rev": "t59-t1", "lights": []}, light="bright", id=990)
+    toks = random_party(rng)
+    for u, (view, own, key) in PV.cached_views(sc, toks, [100 + u for u in range(6)]).items():
+        assert view.geom is None or view.geom.is_empty or shapely.is_prepared(view.geom)
+    g, _ = F._parsed({"revealed": PV.to_json(box(0, 0, 2, 2)), "rev": "t59-fog"})
+    assert shapely.is_prepared(g)

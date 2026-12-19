@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
 from shapely import clip_by_rect, make_valid, prepared, set_precision
+from shapely import prepare as shapely_prepare
 from shapely.geometry import LineString, Point, Polygon, mapping, shape  # noqa: F401
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -172,11 +173,11 @@ def _digest(parts) -> str:
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _remember(cache: OrderedDict, key: str, value) -> None:
+def _remember(cache: OrderedDict, key: str, value, size: int | None = None) -> None:
     with _LOCK:
         cache[key] = value
         cache.move_to_end(key)
-        while len(cache) > CACHE_SIZE:
+        while len(cache) > (size or CACHE_SIZE):
             cache.popitem(last=False)
 
 
@@ -225,6 +226,14 @@ def _sweep_eyes(scene: dict, tokens: list[dict], uids: list[int]) -> None:
             V.visibility(centre(t), segs, bounds, key=walls.get("rev"))
 
 
+def _publishable(g: BaseGeometry | None) -> None:
+    """Prepare a shape before it goes into a cache other threads read. Preparing changes the shape in place,
+    and two threads preparing one shared shape at once crashed the process (review T1); once it's prepared,
+    `View` preparing it again only reads."""
+    if g is not None and not g.is_empty:
+        shapely_prepare(g)
+
+
 def cached_views(scene: dict, tokens: list[dict], uids: list[int]) -> dict[int, tuple[View, BaseGeometry, str]]:
     """`cached_view` for several players at once: the lit area is worked out once, and the views not
     already remembered are worked out in parallel."""
@@ -245,7 +254,11 @@ def cached_views(scene: dict, tokens: list[dict], uids: list[int]) -> dict[int, 
 
         def work(u: int):
             view, seen = player_view(scene, tokens, u, lit)
-            wire_of(view.geom)                 # the refetch that follows sends it; made here, side by side
+            _publishable(view.geom)
+            try:
+                wire_of(view.geom)             # the refetch that follows sends it; made here, side by side
+            except Exception:                  # the refetch makes it (or reports it) itself (review T3)
+                pass
             return u, (view.geom, view.sig, seen)
         done = [work(missing[0])] if len(missing) == 1 else list(_POOL.map(work, missing))
         for u, hit in done:
@@ -264,6 +277,7 @@ WIRE_TOLERANCE = 0.02           # squares; what clients draw, as the explored me
 
 
 _WIRES: "OrderedDict[str, dict | None]" = OrderedDict()
+WIRE_CACHE_SIZE = 64                   # a wire shape can be tens of KB (review T4)
 
 
 def wire_of(g: BaseGeometry | None) -> dict | None:
@@ -275,7 +289,7 @@ def wire_of(g: BaseGeometry | None) -> dict | None:
     found, hit = _recall(_WIRES, k)
     if not found:
         hit = to_wire(g)
-        _remember(_WIRES, k, hit)
+        _remember(_WIRES, k, hit, WIRE_CACHE_SIZE)
     return hit
 
 

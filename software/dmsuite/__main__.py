@@ -70,13 +70,15 @@ def main(argv=None) -> int:
     if args.cmd == "serve":
         import uvicorn
         from dmsuite.server.config import Settings
-        from dmsuite.server.main import create_app
+        from dmsuite.server.main import create_app, tune_gc
         settings = Settings()
         if args.host:
             settings.host = args.host
         if args.port:
             settings.port = args.port
-        uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
+        app = create_app(settings)
+        tune_gc()
+        uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning",
                     ws_max_size=256 * 1024)
         return 0
     from dmsuite.check import run_checks

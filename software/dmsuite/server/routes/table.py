@@ -483,7 +483,7 @@ def build(app) -> APIRouter:
         """For each player shown the scene: their view and the tokens they get, to compare after a change."""
         views = views or Views(s, looks)
         out = Snapshot()
-        who = watchers(s, cid, sid)
+        who = views.watchers(cid, sid)
         views.prefetch(sid, who)
         for u in who:
             v = views.get(sid, u)
