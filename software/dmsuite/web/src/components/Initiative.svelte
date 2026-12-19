@@ -74,9 +74,9 @@
     return () => { live = false; };
   });
   const lastLair = $derived<{ n: number; round: number } | undefined>(lairTok != null ? tokenOf(lairTok)?.monster_state?.lair : undefined);
-  async function useLair(tid: number, n: number) {
+  async function useLair(tid: number, n: number, op: "use" | "undo" = "use") {
     error = "";
-    try { await api("POST", `/api/campaigns/${campaign}/tokens/${tid}/monster`, { op: "use", action: `lair:${n}` }); changed(); }
+    try { await api("POST", `/api/campaigns/${campaign}/tokens/${tid}/monster`, { op, action: `lair:${n}` }); changed(); }
     catch (e) { error = (e as Error).message; }
   }
   const lairless = $derived(tokens.filter((t) => t.kind !== "pc" && !(tr?.entries ?? []).some((e: any) => e.lair === t.id)));
@@ -145,6 +145,10 @@
             <button class="small" disabled={usedNow || wasLast} onclick={() => useLair(e.lair, i + 1)} data-testid="lair-use"
                     title={wasLast ? "Used last round" : usedNow ? "A lair action has been used this round" : "Use it now"}>
               {usedNow && lastLair?.n === i + 1 ? "used" : wasLast ? "last round" : "use"}</button>
+            {#if usedNow && lastLair?.n === i + 1}
+              <button class="small ghost" onclick={() => useLair(e.lair, i + 1, "undo")} data-testid="lair-undo"
+                      title="Take back this round's lair action">undo</button>
+            {/if}
           </div>
         {:else}<p class="muted">No lair actions in this creature's data: run them from your notes.</p>{/each}
         <p class="muted">One lair action a round, and not the same one two rounds running.</p>
@@ -215,7 +219,7 @@
         <label class="row">sneaking <select bind:value={sneak} data-testid="init-sneak-side"
                 title="Rolls Stealth against passive Perception when combat starts, in place of the toggles">
           <option value="">no one</option><option value="monsters">monsters</option><option value="party">party</option></select></label>
-        {#if sneak}<label class="row" title="The group hides from a creature when at least half of it does">
+        {#if sneak}<label class="row" title="The group hides from a creature when at least half of it does. Each creature is judged against its own passive Perception, so the group can hide from one and not another. Ties go to the sneakers.">
           <input type="checkbox" bind:checked={groupCheck} data-testid="init-sneak-group" /> group check</label>{/if}
       </div>
     {/if}

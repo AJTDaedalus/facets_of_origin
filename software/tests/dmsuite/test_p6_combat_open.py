@@ -629,7 +629,7 @@ def test_t648_the_history_goes_with_the_token(table, client, party):
 
 def test_t648_a_players_undo_on_their_pc_is_told_to_the_table(table, client, party):
     p = party["pc"]["id"]
-    hurt(client, table, p, role="player", amount=-1)          # at full: heals nothing, still a change
+    hurt(client, table, p, role="player", amount=-1)          # at full: heals nothing, so not kept (review H4)
     hurt(client, table, p, role="player", amount=3)
     undo(client, table, p, role="player")
     assert any("undid" in n and "Aria" in n for n in notes(client, table, "spectator"))
@@ -642,3 +642,166 @@ def test_t648_a_second_player_cant_undo_anothers_pc(table, client, party):
     hurt(client, table, party["pc"]["id"], role="player", amount=2)
     assert undo(client, table, party["pc"]["id"], role="player2").status_code == 403
     assert history(client, table, party["pc"]["id"], role="player2").status_code == 403
+
+
+# === review fixes (docs/REVIEW_dmsuite_p6_combat_open.md) ================================================
+def to_lair(client, tb, lair):
+    """Start the fight and pass the turn on to the lair (Aria 20, then the lair)."""
+    ini(client, tb, "dm", "start")
+    assert ini(client, tb, "dm", "next").json()["current"] == lair["lair"]
+
+
+def lair_entry(client, tb):
+    return next((e for e in entries(client, tb) if e.get("lair")), None)
+
+
+def test_h1_lair_state_is_cleared_when_combat_ends_without_its_creature(table, client, lair):
+    beast = lair["beast"]["id"]
+    to_lair(client, table, lair)
+    assert mop(client, table, beast, op="use", action="lair:1").status_code == 200
+    ini(client, table, "dm", "remove", {"entry": lair["ids"][beast]})
+    ini(client, table, "dm", "end")
+    assert "lair" not in (tok(client, table, beast)["monster_state"] or {})
+    # the next fight's first lair action works
+    tr = ini(client, table, "dm", "add", {"tokens": [lair["pc"]["id"], beast]}).json()
+    for e in tr["entries"]:
+        if e.get("lair") is None:
+            ini(client, table, "dm", "set", {"entry": e["id"], "init": 21 if e["token"] == lair["pc"]["id"] else 5})
+    ini(client, table, "dm", "start")
+    ini(client, table, "dm", "next")
+    r = mop(client, table, beast, op="use", action="lair:1")
+    assert r.status_code == 200, r.text
+
+
+def test_h1_starting_a_fight_clears_an_old_lair_use(table, client, lair):
+    beast = lair["beast"]["id"]
+    to_lair(client, table, lair)
+    assert mop(client, table, beast, op="use", action="lair:1").status_code == 200
+    to_lair(client, table, lair)                   # started over: round 1 again
+    r = mop(client, table, beast, op="use", action="lair:1")
+    assert r.status_code == 200, r.text
+
+
+def test_h2_removing_a_creatures_row_removes_its_lair(table, client, lair):
+    ini(client, table, "dm", "remove", {"entry": lair["ids"][lair["beast"]["id"]]})
+    assert [e["name"] for e in entries(client, table)] == ["Aria", "Goblin"]
+
+
+def test_h2_the_lair_moves_to_another_of_its_kind_with_its_round(table, client, lair):
+    beast = lair["beast"]["id"]
+    two = add(client, table, kind="monster", monster="fixture-lair-beast", x=7, y=5).json()
+    tr = ini(client, table, "dm", "add", {"tokens": [two["id"]]}).json()
+    ini(client, table, "dm", "set", {"entry": next(e["id"] for e in tr["entries"] if e.get("token") == two["id"]),
+                                     "init": 8})
+    to_lair(client, table, lair)
+    assert mop(client, table, beast, op="use", action="lair:1").status_code == 200
+    ini(client, table, "dm", "remove", {"entry": lair["ids"][beast]})
+    got = lair_entry(client, table)
+    assert got is not None and got["lair"] == two["id"] and got["name"] == f"Lair ({two['name']})"
+    assert sum(1 for e in entries(client, table) if e.get("lair")) == 1
+    r = mop(client, table, two["id"], op="use", action="lair:2")   # the round's lair action is spent already
+    assert r.status_code == 409 and "this round" in r.json()["detail"]
+
+
+def test_h3_a_lair_creature_takes_the_60th_seat(table, client, pack):
+    gobs = [add(client, table, kind="monster", monster="goblin", x=1 + i % 9, y=1 + i // 9).json()["id"]
+            for i in range(59)]
+    assert ini(client, table, "dm", "add", {"tokens": gobs[:50]}).status_code == 200
+    assert ini(client, table, "dm", "add", {"tokens": gobs[50:]}).status_code == 200
+    beast = add(client, table, kind="monster", monster="fixture-lair-beast", x=5, y=5).json()
+    r = ini(client, table, "dm", "add", {"tokens": [beast["id"]]})
+    assert r.status_code == 200, r.text
+    got = r.json()["entries"]
+    assert any(e.get("token") == beast["id"] for e in got) and any(e.get("lair") == beast["id"] for e in got)
+    one_more = add(client, table, kind="monster", monster="goblin", x=9, y=7).json()
+    r = ini(client, table, "dm", "add", {"tokens": [one_more["id"]]})
+    assert r.status_code == 422 and "60" in r.json()["detail"]
+
+
+def test_h4_a_change_that_changes_nothing_isnt_kept(table, client, party):
+    g = party["gob"]["id"]
+    hurt(client, table, g, amount=3)
+    hurt(client, table, g, amount=-100)
+    hurt(client, table, g, amount=-1)                                         # at full: nothing to heal
+    assert [c["amount"] for c in history(client, table, g).json()["changes"]] == [-100, 3]
+    assert undo(client, table, g).status_code == 200
+    assert tok(client, table, g)["hp"] == 4
+
+
+def test_h5_a_lair_action_used_this_round_can_be_taken_back(table, client, lair):
+    beast = lair["beast"]["id"]
+    to_lair(client, table, lair)
+    assert mop(client, table, beast, op="use", action="lair:2").status_code == 200
+    for _ in range(4):
+        ini(client, table, "dm", "next")
+    # round 2: Rumble by mistake, taken back, and last round's Fog is still barred
+    assert mop(client, table, beast, op="use", action="lair:1").status_code == 200
+    r = mop(client, table, beast, op="undo", action="lair:1")
+    assert r.status_code == 200, r.text
+    assert r.json()["state"]["lair"] == {"n": 2, "round": 1}
+    assert mop(client, table, beast, op="use", action="lair:2").status_code == 409
+    assert mop(client, table, beast, op="undo", action="lair:1").status_code == 409   # nothing used this round
+    assert mop(client, table, beast, op="use", action="lair:1").status_code == 200
+    assert mop(client, table, beast, op="undo", action="lair:1", role="player").status_code == 403
+    assert "lair_was" not in MO.end_of_combat({"lair": {"n": 1, "round": 1}, "lair_was": {"n": 2, "round": 0}})
+
+
+def test_h6_a_creature_that_is_down_doesnt_sneak(table, client, ambush, faces):
+    hurt(client, table, ambush["a"]["id"], amount=500)                     # Aria is dead
+    faces(10, 1, 1)                     # Bram 12 beats the goblins' 9; Aria, rolling, would have failed
+    r = ini(client, table, "dm", "start", {"sneak": "party", "check": "individual"})
+    assert r.status_code == 200, r.text
+    gm = next(n for n in notes(client, table, "dm") if n.startswith("Surprise"))
+    assert "Aria Stealth" not in gm and "Bram Stealth 12" in gm and "Aria can't sneak" in gm
+    assert "Goblin (passive Perception 9): surprised" in gm
+
+
+def test_h6_no_one_left_to_sneak_is_refused(table, client, ambush):
+    for g in (ambush["g1"]["id"], ambush["g2"]["id"]):
+        hurt(client, table, g, amount=50, ko=True)
+    r = ini(client, table, "dm", "start", {"sneak": "monsters"})
+    assert r.status_code == 422 and "sneak" in r.json()["detail"]
+
+
+def test_h8_a_poisoned_monster_observers_passive_perception_drops_by_5(table, client, ambush, faces):
+    client.patch(f"{table['base']}/tokens/{ambush['g1']['id']}", json={"conditions": ["poisoned"]},
+                 headers=h(table, "dm"))
+    faces(1, 1, 1)
+    ini(client, table, "dm", "start", {"sneak": "party"})
+    gm = next(n for n in notes(client, table, "dm") if n.startswith("Surprise"))
+    assert "Goblin (passive Perception 4)" in gm and "Goblin 2 (passive Perception 9)" in gm
+
+
+def test_h9_the_surprise_line_says_how_ties_and_surprise_work(table, client, ambush, faces):
+    faces(10, 10)
+    ini(client, table, "dm", "start", {"sneak": "monsters"})
+    gm = next(n for n in notes(client, table, "dm") if n.startswith("Surprise"))
+    assert "ties go to the sneakers" in gm and "no reactions" in gm
+
+
+def test_h10_a_player_cant_undo_their_pcs_death_but_the_gm_can(table, client, party):
+    p = party["pc"]["id"]
+    assert hurt(client, table, p, role="player", amount=500).status_code == 200
+    assert tok(client, table, p)["death"]["dead"] is True
+    r = undo(client, table, p, role="player")
+    assert r.status_code == 409 and "GM's call" in r.json()["detail"]
+    assert tok(client, table, p)["death"]["dead"] is True
+    assert undo(client, table, p).status_code == 200
+    assert tok(client, table, p)["death"]["dead"] is False
+
+
+def test_h11_the_undo_history_is_kept_per_token(table, client, party, app):
+    from dmsuite.storage.models import KeyValue
+    p, g = party["pc"]["id"], party["gob"]["id"]
+    hurt(client, table, p, amount=1)
+    hurt(client, table, g, amount=1)
+    cid = table["cid"]
+    with app.state.db.session() as s:
+        assert s.get(KeyValue, f"hp-undo:{cid}") is None
+        assert len(json.loads(s.get(KeyValue, f"hp-undo:{cid}:{p}").value)) == 1
+        assert len(json.loads(s.get(KeyValue, f"hp-undo:{cid}:{g}").value)) == 1
+    undo(client, table, g)
+    client.delete(f"{table['base']}/tokens/{p}", headers=h(table, "dm"))
+    with app.state.db.session() as s:
+        assert s.get(KeyValue, f"hp-undo:{cid}:{g}") is None              # emptied by the undo
+        assert s.get(KeyValue, f"hp-undo:{cid}:{p}") is None              # gone with its token

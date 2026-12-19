@@ -7,7 +7,8 @@ in its text), multiattack as a list of attacks, and spellcasting lists. Private 
 lacks: `lair_actions`, `legendary_actions_per_round`, `magical_attacks`, or a legendary action's `cost`.
 
 A token's state is a small dict: {"spent": [recharge actions used], "used": {name: uses today},
-"legendary": legendary actions used this round, "lair": {"n": the lair action used, "round": when}}. `use`, `undo` and `turn_start` return a new one.
+"legendary": legendary actions used this round, "lair": {"n": the lair action used, "round": when},
+"lair_was": the lair pick before it, for an undo}. `use`, `undo` and `turn_start` return a new one.
 """
 import re
 
@@ -255,6 +256,8 @@ def _copy(st: dict | None) -> dict:
         out["exhaustion"] = int(st["exhaustion"])
     if isinstance(st.get("lair"), dict):
         out["lair"] = dict(st["lair"])
+    if isinstance(st.get("lair_was"), dict):
+        out["lair_was"] = dict(st["lair_was"])
     return out
 
 
@@ -267,7 +270,14 @@ def end_of_combat(st: dict | None) -> dict:
     out = _copy(st)
     out.pop("spent", None)
     out.pop("legendary", None)
+    return forget_lair(out)
+
+
+def forget_lair(st: dict | None) -> dict:
+    """A new fight (review H1): no lair action used yet."""
+    out = _copy(st)
     out.pop("lair", None)
+    out.pop("lair_was", None)
     return out
 
 
@@ -367,7 +377,23 @@ def use_lair(st: dict | None, f: dict, n: int, rnd: int) -> dict:
         raise Refused("a lair action has been used this round already")
     if len(f["lair"]) > 1 and last.get("n") == n and last.get("round") == rnd - 1:
         raise Refused(f"{lair_name(f, n)} was used last round; the same lair action can't be used two rounds running")
+    out.pop("lair_was", None)
+    if last:
+        out["lair_was"] = dict(last)              # what an undo puts back (review H5)
     out["lair"] = {"n": n, "round": rnd}
+    return out
+
+
+def undo_lair(st: dict | None, rnd: int) -> dict:
+    """Take back the lair action used in round `rnd` (review H5): the pick before it comes back, so last round's
+    rule still holds. Only this round's can be taken back."""
+    out = _copy(st)
+    if (out.get("lair") or {}).get("round") != rnd:
+        raise Refused("no lair action has been used this round")
+    was = out.pop("lair_was", None)
+    out.pop("lair")
+    if was:
+        out["lair"] = was
     return out
 
 

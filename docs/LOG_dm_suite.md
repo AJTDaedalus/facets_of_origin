@@ -1479,3 +1479,17 @@ spent" chip, the undo row, and the GM's and player's whole tables after the roun
 note read "dungeonmaster undid…" under a log line that already names the actor, so it now reads "undid the
 last damage to Aria". The stat block's lair actions ran the name into the text ("Rumble.The ground"), which
 was older than this slice and is fixed. The flow passed five runs in a row alone, with different dice.
+
+Review fixes, 2026-12-19. `docs/REVIEW_dmsuite_p6_combat_open.md` found three Important issues and eight
+nits, and its Outcomes section has the detail. Lair state is now cleared for every monster in the campaign
+when a fight starts or ends, so a creature that left early no longer blocks the next fight's first lair
+action. Removing a creature's row takes its lair with it, or hands the lair (and this round's pick) to
+another creature of the same kind that's still fighting. An automatic lair doesn't count against the
+60-combatant cap, so a lair creature can take the 60th seat. On the nits: a change that changes nothing
+isn't kept for undo, a lair action can be taken back during its round, a creature that's dead or down
+doesn't sneak or count in a group check, a monster's passive Perception moves by 5 with its conditions,
+the GM's surprise line explains ties and lost reactions, and a player can't undo their own PC's death. The
+undo history moved to one `KeyValue` row per token, with no migration because the old row never left this
+branch. Feral Instinct and "can't be surprised" features are left, as is a time limit on a player's undo.
+`test_p6_combat_open.py` has 13 more tests, each seen failing first, and the browser flow now takes a lair
+action back and uses it again. The gate (`python -m dmsuite check`) passed on the committed tree.

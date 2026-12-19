@@ -3443,6 +3443,13 @@ def test_phase6_combat_open(server):
         expect(dm.get_by_test_id("log-note").filter(has_text="Lair (Fixture Lair Beast): Rumble")).to_have_count(1)
         shot_of(dm.get_by_test_id("initiative"), "combat_open_lair_turn")
         expect(p1.get_by_test_id("lair-turn")).to_have_count(0)
+        # review H5: a lair action used by mistake is taken back, then used again
+        turn.get_by_test_id("lair-undo").click()
+        expect(turn.get_by_test_id("lair-use").first).to_have_text("use")
+        expect(turn.get_by_test_id("lair-use").last).to_be_enabled()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Rumble taken back")).to_have_count(1)
+        turn.get_by_test_id("lair-use").first.click()
+        expect(turn.get_by_test_id("lair-use").first).to_have_text("used")
 
         # T6.46: the beast's Lash, from its stat block, is spent by the attack and can't be sent again
         token(dm, "Aria").click()
