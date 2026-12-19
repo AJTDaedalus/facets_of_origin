@@ -19,6 +19,10 @@ An entry may carry "group" (monsters of one kind sharing one initiative roll, T6
 number, Dexterity and tiebreak, so they sit together under the usual order. An entry marked "surprised" loses
 its first turn: when the turn comes to it, the turn passes on (its turn still starts and ends, for timers) and
 the mark goes; `take_skipped()` lists who was passed over.
+
+A lair entry (T6.45) is {"name", "lair": the creature's token id, "kind": its monster slug, "init": 20}, with no
+"token". It loses ties: "late" sorts it after every other entry on its count, and a combatant that delays to just
+after it takes "late" too, so it stays behind it.
 """
 import random
 
@@ -128,7 +132,9 @@ class Tracker:
 
     @staticmethod
     def key(e: dict):
-        return (e.get("init") is None, -(e.get("init") or 0), -(e.get("dex") or 0), -(e.get("tie") or 0), e.get("sub") or 0)
+        late = 1 if e.get("lair") is not None or e.get("late") else 0
+        return (e.get("init") is None, -(e.get("init") or 0), late, -(e.get("dex") or 0), -(e.get("tie") or 0),
+                e.get("sub") or 0)
 
     def order(self) -> list[dict]:
         return sorted(self.entries, key=self.key)
@@ -204,6 +210,10 @@ class Tracker:
         for k, x in enumerate(order):
             self.find(x["id"])["tie"] = float(len(order) - k)
         e["init"], e["dex"], e["tie"] = after.get("init"), after.get("dex", 0), self.find(after["id"])["tie"] - 0.5
+        if after.get("lair") is not None or after.get("late"):      # behind a lair, which loses ties (T6.45)
+            e["late"] = True
+        else:
+            e.pop("late", None)
         if self.cur == eid:                         # the turn passes on without ending (P3-D10)
             self.cur = nxt["id"]
             self._boundary("start", self.cur)
@@ -234,6 +244,20 @@ class Tracker:
         elif self.active and self.cur is not None and self.cur != eid and i_held:
             self._boundary("start", self.cur)
             self._skip_surprised()
+
+
+def surprised_by(sneaks: list[tuple], observers: list[tuple], group: bool) -> set:
+    """Who is surprised (SRD 5.1, Surprise; T6.47): `sneaks` are (id, Stealth total) and `observers` (id, passive
+    Perception). A creature that notices no threat is surprised. A Stealth total that meets the passive score goes
+    unnoticed. With a group check the sneakers hide from an observer when at least half of them do."""
+    if not sneaks:
+        return set()
+    out = set()
+    for oid, passive in observers:
+        hid = sum(1 for _, total in sneaks if total >= passive)
+        if (hid * 2 >= len(sneaks)) if group else hid == len(sneaks):
+            out.add(oid)
+    return out
 
 
 def describe(ef: dict, anchor: str | None, gm: bool = True) -> str:

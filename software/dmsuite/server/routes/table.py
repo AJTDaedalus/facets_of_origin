@@ -26,6 +26,7 @@ from dmsuite.rules5e import damage as DMG
 from dmsuite.rules5e import monsters as MO
 from dmsuite.rules5e import saves as SV
 from dmsuite.rules5e.core import CONDITIONS, INCAPACITATING
+from dmsuite.rules5e.play import roll_modes
 from dmsuite.rules5e.sheet import HP, DeathSaves, Lookup, Sheet, derive
 from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, KeyValue, Membership, Scene,
                                     TableState, Token, User)
@@ -293,6 +294,21 @@ class NewDrawing(BaseModel):
 class InitAdd(BaseModel):
     tokens: list[int] = Field(default=[], max_length=50)
     names: list[str] = Field(default=[], max_length=10)
+    lair: list[int] = Field(default=[], max_length=10)        # a lair entry for these tokens, by hand (T6.45)
+
+
+class InitStart(BaseModel):
+    """Start the fight (T6.47): `sneak` names the side trying to surprise the other, and the server rolls its
+    Stealth against the other side's passive Perception, as a group or one by one."""
+    model_config = {"extra": "forbid"}
+    sneak: Literal["monsters", "party"] | None = None
+    check: Literal["group", "individual"] = "individual"
+
+
+class HpUndo(BaseModel):
+    """Undo the last change to a token's hit points (T6.48); `id`, when sent, must be that change."""
+    model_config = {"extra": "forbid"}
+    id: str | None = Field(None, max_length=20)
 
 
 class InitRoll(BaseModel):
@@ -339,6 +355,8 @@ MAX_SAVE_TOKENS = 50
 KEEP_SAVES = 20
 MAX_TEMPLATES_EACH = 10
 MAX_COMBATANTS = 60
+KEEP_HP_CHANGES = 5
+LAIR_COUNT = 20
 MAX_SPAWN = 60
 MAX_SEGMENTS = 5000
 MAX_LIGHTS = 200
@@ -715,6 +733,14 @@ def build(app) -> APIRouter:
         views = views or Views(s, looks)
         shown = []
         for e in tr.order():
+            if e.get("lair") is not None:
+                # a lair row (T6.45): "Lair" at 20, while its creature is in sight, and nothing of the creature
+                tok = s.get(Token, e["lair"])
+                if tok is None or tok.scene_id != scene or seen(base_token(s, tok, looks), uid, views) is None:
+                    continue
+                shown.append({"id": e["id"], "name": "Lair", "init": e.get("init"), "rolled": True, "pc": False,
+                              "token": None, "death_rolled": False})
+                continue
             if e.get("token") is not None:
                 tok = s.get(Token, e["token"])
                 if tok is None or tok.scene_id != scene or seen(base_token(s, tok, looks), uid, views) is None:
@@ -1102,6 +1128,9 @@ def build(app) -> APIRouter:
         evs = []
         for kind, eid, _ in list(tr.fired):
             e = tr.find(eid) if kind == "start" else None
+            if e is not None and e.get("lair") is not None:
+                evs.append(lair_turn(s, cid, actor, e, tr, looks))
+                continue
             tok = campaign_token(s, cid, e.get("token")) if e else None
             if tok is None or tok.kind != "monster" or not tok.monster_state:
                 continue
@@ -1115,6 +1144,35 @@ def build(app) -> APIRouter:
                 return [note(s, cid, actor, f"{name}: {line}", tok) for line in lines]
             evs += changing(s, cid, actor, tok, looks, fn)
         return evs
+
+    # --- lair actions (T6.45) -----------------------------------------------------------------------------
+    def lair_features(s, cid: int, tok: Token | None, looks) -> dict:
+        return MO.features(monster_data(cid, tok.monster, looks)) if tok is not None and tok.monster else {"lair": []}
+
+    def lair_turn(s, cid: int, actor: int, e: dict, tr: Tracker, looks) -> dict:
+        """The GM's reminder when the turn comes to a lair: its actions, the rule, and last round's pick."""
+        tok = campaign_token(s, cid, e["lair"])
+        f = lair_features(s, cid, tok, looks)
+        names = [MO.lair_name(f, i + 1) for i in range(len(f["lair"]))]
+        text = f"{e['name']}: lair actions on initiative 20" + (f" ({', '.join(names)})" if names else "") + \
+            ". The same one can't be used two rounds running"
+        last = ((tok.monster_state or {}).get("lair") or {}) if tok is not None else {}
+        if last.get("round") == tr.round - 1 and 1 <= int(last.get("n") or 0) <= len(names):
+            text += f"; last round: {names[last['n'] - 1]}"
+        return note(s, cid, actor, text + ".", None)
+
+    def add_lair(s, cid: int, tr: Tracker, tok: Token, looks, by_hand: bool = False) -> dict | None:
+        """A lair entry at 20 for a creature (T6.45): one for each kind of creature whose data has lair actions,
+        or, by hand, one for any monster or NPC token. Returns the entry, or None when there's one already."""
+        if any(e.get("lair") == tok.id for e in tr.entries):
+            return None
+        if not by_hand and (tok.kind != "monster" or not lair_features(s, cid, tok, looks)["lair"] or
+                            any(e.get("lair") is not None and e.get("kind") == tok.monster for e in tr.entries)):
+            return None
+        if len(tr.entries) >= MAX_COMBATANTS:
+            raise HTTPException(422, f"at most {MAX_COMBATANTS} combatants")
+        name = full_token(s, tok, looks)["name"]
+        return tr.add({"name": f"Lair ({name})"[:90], "lair": tok.id, "kind": tok.monster, "init": LAIR_COUNT, "dex": 0})
 
     def settle(s, cid: int, actor: int, sv: dict, looks, tr: Tracker | None = None) -> list:
         """What a linked one-token save does once rolled (P3-D11): a success ends a save-ends condition, a
@@ -1545,10 +1603,11 @@ def build(app) -> APIRouter:
                                                  {"scene": st.scene_id, "user": int(u)}, f"gm+{u}")))
             gone = set(s.scalars(select(Token.id).where(Token.scene_id == sid)))
             tr = Tracker(st.initiative)
-            if gone and any(e.get("token") in gone for e in tr.entries):    # its combatants leave the tracker (N9)
+            forget_hp_changes(s, cid, gone)
+            if gone and any(e.get("token") in gone or e.get("lair") in gone for e in tr.entries):   # (N9, T6.45)
                 looks = Looks(cid)
                 before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
-                for e in [e for e in tr.order() if e.get("token") in gone]:
+                for e in [e for e in tr.order() if e.get("token") in gone or e.get("lair") in gone]:
                     tr.remove(e["id"])
                 events += skipped_notes(s, cid, user.id, tr)               # review N8
                 s.delete(sc)
@@ -1841,6 +1900,8 @@ def build(app) -> APIRouter:
                     if body.group:               # a group waits for its roll together, in the order it was made
                         first = firsts.setdefault(slug, e)
                         e["tie"], e["sub"] = first["tie"], sum(1 for t, g, _ in made if g == slug and t.id < tok.id)
+                for tok, _, _ in made:
+                    add_lair(s, cid, tr, tok, looks)
                 st.initiative = tr.to_dict()
                 evs += initiative_events(s, cid, user.id, before, tr, looks, before_gm)
             out = [{"id": t.id, "name": t.name, "hp": t.hp, **({"roll": how} if how else {})} for t, _, how in made]
@@ -1956,9 +2017,12 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "that card is aimed at another token")
             # every audience's copy of one roll shares the card's id, so it's applied once in all (review C1)
             key = card.get("id") or str(body.card)
-            done = s.scalar(select(Event.seq).where(Event.campaign_id == cid, Event.type == "damage.applied",
-                                                    Event.payload["card_id"].as_string() == key))
-            if done is not None:
+            # applied, unless the last word on it is an undo (T6.48)
+            done = s.scalar(select(Event.type).where(Event.campaign_id == cid,
+                                                     Event.type.in_(("damage.applied", "damage.undone")),
+                                                     Event.payload["card_id"].as_string() == key)
+                            .order_by(Event.seq.desc()).limit(1))
+            if done == "damage.applied":
                 raise HTTPException(409, "that card has been applied")
             return int(ev.payload["total"]), card.get("type"), bool(card.get("magical")), key
 
@@ -1975,8 +2039,13 @@ def build(app) -> APIRouter:
                 (body.amount, body.type, body.magical, None)
             if amount < 0 and not gm and (before.get("death") or {}).get("dead"):
                 raise HTTPException(409, "that character is dead; bringing them back is the GM's call")
+            was, had = hp_state(s, tok), {x.get("id") for x in (state(s, cid).saves or [])}
             after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier,
                                                    looks, crit=body.crit, ko=body.ko)
+            asked = [x["id"] for x in (state(s, cid).saves or []) if x.get("id") not in had
+                     and (x.get("link") or {}).get("concentration") == tok.id]
+            remember_hp_change(s, cid, tok, {"by": user.id, "amount": amount, "before": was, "after": hp_state(s, tok),
+                                             **({"card": key} if key else {}), **({"saves": asked} if asked else {})})
             applied = {"amount": amount, "multiplier": mult, "notes": notes if gm else []}
             if body.card is not None:
                 # GMs get the amount; everyone else only that the card is spent, so every log drops its
@@ -1986,6 +2055,134 @@ def build(app) -> APIRouter:
                                            "multiplier": mult}, "gm")))
                 evs.append(as_dict(append(s, cid, user.id, "damage.applied", {"card_id": key}, "players")))
             return {**(after if gm else seen(after, user.id, Views(s, looks))), "applied": applied}, evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    # --- undoing a change to hit points (T6.48) ------------------------------------------------------------
+    # Stored per campaign as {"<token id>": [{"id", "by", "amount", "before", "after", "card"?, "saves"?}, ...]},
+    # oldest first and at most KEEP_HP_CHANGES a token. "before" and "after" are what the change touched: HP,
+    # temporary HP, conditions, concentration and, for a PC, death saves.
+    def hp_changes(s, cid: int) -> dict:
+        kv = s.get(KeyValue, f"hp-undo:{cid}")
+        try:
+            got = json.loads(kv.value) if kv else {}
+        except ValueError:
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def put_hp_changes(s, cid: int, d: dict) -> None:
+        key = f"hp-undo:{cid}"
+        kv = s.get(KeyValue, key)
+        d = {k: v for k, v in d.items() if v}
+        if kv is None:
+            if d:
+                s.add(KeyValue(key=key, value=json.dumps(d)))
+        else:
+            kv.value = json.dumps(d)
+
+    def forget_hp_changes(s, cid: int, tids) -> None:
+        d = hp_changes(s, cid)
+        if any(str(t) in d for t in tids):
+            put_hp_changes(s, cid, {k: v for k, v in d.items() if int(k) not in set(tids)})
+
+    def hp_state(s, tok: Token) -> dict:
+        got = pc_sheet(s, tok)
+        if got:
+            sh = got[1]
+            return {"hp": sh.hp.current, "temp": sh.hp.temp, "death": sh.death_saves.model_dump(),
+                    "conditions": sorted(sh.conditions), "concentration": sh.concentration}
+        return {"hp": tok.hp, "temp": tok.temp_hp or 0, "conditions": sorted(tok.conditions or []),
+                "concentration": tok.concentration}
+
+    def remember_hp_change(s, cid: int, tok: Token, change: dict) -> None:
+        d = hp_changes(s, cid)
+        mine = [*d.get(str(tok.id), []), {"id": secrets.token_hex(4), **change}]
+        d[str(tok.id)] = mine[-KEEP_HP_CHANGES:]
+        put_hp_changes(s, cid, d)
+
+    def own_hp_token(s, cid: int, tid: int, user: User, gm: bool, looks) -> Token:
+        """The token whose HP history the caller may read or undo: any for a GM, their own PC for a player."""
+        tok = token_of(s, cid, tid)
+        if not gm:
+            full = full_token(s, tok, looks)
+            visible_here(s, tok, full, user.id)
+            if tok.kind != "pc" or user.id not in full["controllers"]:
+                raise HTTPException(403, "players undo changes to their own character's HP only")
+        return tok
+
+    @r.get("/tokens/{tid}/hp-history")
+    def hp_history(cid: int, tid: int, user: User = Depends(current_user)):
+        """The last changes to a token's HP, newest first: all of them for GMs, a player's own on their PC.
+        `undoable` marks the one an undo would take back now."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+        with db.session() as s:
+            tok = own_hp_token(s, cid, tid, user, gm, looks)
+            hist = hp_changes(s, cid).get(str(tid), [])
+            now = hp_state(s, tok)
+            out = []
+            for i, x in enumerate(reversed(hist)):
+                if not gm and x["by"] != user.id:
+                    continue
+                out.append({"id": x["id"], "amount": x["amount"], "card": "card" in x,
+                            "undoable": i == 0 and x["after"] == now})
+            return {"changes": out}
+
+    @r.post("/tokens/{tid}/hp-undo")
+    async def hp_undo(cid: int, tid: int, body: HpUndo | None = None, user: User = Depends(current_user)):
+        """Undo the last damage or healing applied to a token (T6.48): HP, temporary HP, death saves, and the
+        conditions and concentration the change caused come back, and a concentration save it asked that hasn't
+        been rolled is dropped. Refused after a newer change to the token. A card it came from can be applied
+        again."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def save(s):
+            tok = own_hp_token(s, cid, tid, user, gm, looks)
+            d = hp_changes(s, cid)
+            hist = d.get(str(tid), [])
+            if not hist:
+                raise HTTPException(409, "there's nothing to undo on this token")
+            last = hist[-1]
+            if body is not None and body.id is not None and body.id != last["id"]:
+                raise HTTPException(409, "only the last change to a token's HP can be undone")
+            if not gm and last["by"] != user.id:
+                raise HTTPException(403, "you can undo only a change you made")
+            if last["after"] != hp_state(s, tok):
+                raise HTTPException(409, "the token has changed since; only an unchanged token's last change can be undone")
+            b = last["before"]
+
+            def fn(name):
+                set_conditions(s, cid, user.id, tok, set(b["conditions"]), name)
+                got = pc_sheet(s, tok)
+                if got:
+                    put_sheet(*got, hp=HP(current=b["hp"], temp=b["temp"]), death_saves=DeathSaves(**b["death"]),
+                              concentration=b["concentration"])
+                else:
+                    tok.hp, tok.temp_hp, tok.concentration = b["hp"], b["temp"], b["concentration"]
+                what = "damage to" if last["amount"] > 0 else "healing of"
+                back = f" (HP back to {b['hp']})" if tok.kind != "pc" else ""
+                return [note(s, cid, user.id, f"undid the last {what} {name}{back}", tok)]     # the log names who
+            evs = changing(s, cid, user.id, tok, looks, fn)
+            st = state(s, cid)
+            for sid in last.get("saves", []):
+                sv = next((x for x in st.saves or [] if x.get("id") == sid), None)
+                if sv is not None and all(e["roll"] is None for e in sv["entries"]):
+                    st.saves = [x for x in st.saves if x.get("id") != sid]
+                    evs += save_events(s, cid, user.id, sv, removed=True)
+            if last.get("card"):
+                # the card can be applied again; players learn only that, as with damage.applied
+                evs.append(as_dict(append(s, cid, user.id, "damage.undone",
+                                          {"card_id": last["card"], "token": tok.id, "amount": last["amount"]}, "gm")))
+                evs.append(as_dict(append(s, cid, user.id, "damage.undone", {"card_id": last["card"]}, "players")))
+            d[str(tid)] = hist[:-1]
+            put_hp_changes(s, cid, d)
+            s.flush()
+            after = full_token(s, tok, looks)
+            return (after if gm else seen(after, user.id, Views(s, looks))), evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -2013,6 +2210,27 @@ def build(app) -> APIRouter:
             return []
         return changing(s, cid, actor, tok, looks, fn)
 
+    def use_lair(s, cid: int, actor: int, tok: Token, f: dict, action: str, looks) -> list:
+        """A lair action (T6.45): on the lair's own turn, one a round, not last round's again. GM-only note."""
+        n = action.removeprefix("lair:")
+        if not n.isdigit():
+            raise HTTPException(422, "a lair action is lair:<number>, counted from 1")
+        st = s.get(TableState, cid)
+        tr = Tracker(st.initiative if st is not None else None)
+        cur = tr.current()
+        if not tr.active or cur is None or cur.get("lair") != tok.id:
+            raise HTTPException(409, "lair actions are taken on initiative 20, on the lair's own turn")
+
+        def fn(_name):
+            try:
+                tok.monster_state = MO.use_lair(tok.monster_state, f, int(n), tr.round)
+            except MO.Unknown as e:
+                raise HTTPException(422, str(e))
+            except MO.Refused as e:
+                raise HTTPException(409, str(e))
+            return [note(s, cid, actor, f"{cur['name']}: {MO.lair_name(f, int(n))}", None)]
+        return changing(s, cid, actor, tok, looks, fn)
+
     def legendary_allowed(s, cid: int, tok: Token, name: str) -> None:
         """SRD 5.1, Legendary Actions: one at a time, at the end of another creature's turn, and none while
         incapacitated (review M8). Refused with the rule."""
@@ -2036,6 +2254,24 @@ def build(app) -> APIRouter:
             if new != tok.monster_state:
                 evs += changing(s, cid, actor, tok, looks, lambda _n, tok=tok, new=new: setattr(tok, "monster_state", new))
         return evs
+
+    async def spend_action(cid: int, actor: int, tid: int, action: str) -> None:
+        """A monster's attack from its stat block (T6.46): spend the action it comes from, if it's counted at all
+        (a recharge, uses a day or a legendary action); a plain attack changes nothing. Raises HTTPException."""
+        looks = Looks(cid)
+
+        def save(s):
+            tok, _, f = monster_token(s, cid, tid, looks)
+            try:
+                a = MO.find(f, action)
+            except MO.Unknown as e:
+                raise HTTPException(422, str(e))
+            if not (a.get("recharge") or a.get("uses") or a.get("section") == "legendary"):
+                return []
+            return spend(s, cid, actor, tok, f, "use", action, looks)
+        await emit(cid, await db.write(save))
+
+    app.state.spend_action = spend_action
 
     # a long rest gives monsters their day back too (review M9)
     app.state.monsters_long_rest = lambda s, cid, actor: monsters_rest(s, cid, actor, MO.long_rest)
@@ -2067,6 +2303,8 @@ def build(app) -> APIRouter:
                     st_ = {k: v for k, v in (tok.monster_state or {}).items() if k != "exhaustion"}
                     tok.monster_state = {**st_, **({"exhaustion": level} if level else {})}
                 evs = changing(s, cid, user.id, tok, looks, fn)
+            elif body.op == "use" and body.action.startswith("lair:"):
+                evs = use_lair(s, cid, user.id, tok, f, body.action, looks)
             else:
                 evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks)
             return {"state": dict(tok.monster_state or {}), "token": full_token(s, tok, looks)}, evs
@@ -2086,17 +2324,18 @@ def build(app) -> APIRouter:
             snap = snap_if_dynamic(s, cid, sid, looks)
             st = s.get(TableState, cid)
             tr = Tracker(st.initiative) if st is not None else None
-            fighting = tr is not None and any(e.get("token") == tid for e in tr.entries)
+            fighting = tr is not None and any(e.get("token") == tid or e.get("lair") == tid for e in tr.entries)
             if fighting:                       # what players saw of the tracker, while the token was there
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
             s.delete(tok)
             s.flush()
             drop_clock_timers(s, cid, lambda x: x.get("token") == tid)                # review G11
+            forget_hp_changes(s, cid, {tid})                                          # T6.48
             forget_applications(s, cid, tid, {k.split(":", 1)[1] for k in applications(s, cid)
                                                if k.split(":", 1)[0] == str(tid)})
             evs = token_events(s, cid, user.id, tid, sid, before, None, snap, looks=looks)
             if fighting:
-                for e in [e for e in tr.entries if e.get("token") == tid]:
+                for e in [e for e in tr.entries if e.get("token") == tid or e.get("lair") == tid]:   # and its lair
                     tr.remove(e["id"])
                 evs += skipped_notes(s, cid, user.id, tr)                    # review N8
                 evs += run_timers(s, cid, user.id, tr, looks)
@@ -2138,6 +2377,13 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, f"at most {MAX_COMBATANTS} combatants")
                 tr.add({"name": full_token(s, tok, looks)["name"], "token": tid, "dex": dex_mod(s, tok, looks)})
                 have.add(tid)
+            for tid in body.tokens:                       # a creature with lair actions brings its lair (T6.45)
+                add_lair(s, cid, tr, token_of(s, cid, tid), looks)
+            for tid in body.lair:
+                tok = token_of(s, cid, tid)
+                if tok.kind == "pc":
+                    raise HTTPException(422, "a lair belongs to a monster or an NPC, not a player character")
+                add_lair(s, cid, tr, tok, looks, by_hand=True)
             for name in body.names:
                 name = name.strip()[:80]
                 if name:
@@ -2237,9 +2483,70 @@ def build(app) -> APIRouter:
             tr.remove(body.entry)
         return await change_initiative(cid, user, True, fn)
 
+    def sneak_roll(s, tok: Token, looks) -> tuple[int, str | None]:
+        """A creature's Stealth check (T6.47): a PC's from its sheet, with its check mode and its armour's
+        disadvantage; a monster's Stealth skill or Dex modifier, with the mode its conditions give."""
+        if tok.kind == "pc" and tok.character_id is not None:
+            ch = s.get(Character, tok.character_id)
+            try:
+                sheet, d = looks.derived(ch)
+            except Exception:
+                return roll_dice("d20").total, None
+            modes = [d["roll_modes"]["check"]["mode"]]
+            armor = looks.get().get("equipment", sheet.armor) if sheet.armor else None
+            if (armor or {}).get("stealth_disadvantage"):
+                modes.append("dis")
+            bonus, mode = d["skills"]["stealth"], A.net(modes)
+        else:
+            data = monster_data(tok.campaign_id, tok.monster, looks)
+            bonus = MO.stealth(data)
+            mode = roll_modes(conditions_of(s, tok), int((tok.monster_state or {}).get("exhaustion") or 0))["check"]["mode"]
+        return roll_dice(with_mode(f"d20{bonus:+d}", mode)).total, mode
+
+    def passive_of(s, tok: Token, looks) -> int:
+        if tok.kind == "pc" and tok.character_id is not None:
+            try:
+                return looks.derived(s.get(Character, tok.character_id))[1]["passive_perception"]
+            except Exception:
+                return 10
+        return MO.passive_perception(monster_data(tok.campaign_id, tok.monster, looks))
+
+    def roll_surprise(s, cid: int, actor: int, tr: Tracker, sneak: str, group: bool, looks) -> list:
+        """Surprise from Stealth against passive Perception (SRD 5.1, Surprise; T6.47). The rolls replace the
+        side toggles. The GM's log gets every roll and score; a surprised PC is told, to the table."""
+        sides = {"party": [], "monsters": []}
+        for e in tr.order():
+            tok = campaign_token(s, cid, e.get("token"))
+            if tok is not None and tok.kind in ("pc", "monster"):
+                e.pop("surprised", None)
+                sides["party" if tok.kind == "pc" else "monsters"].append((e, tok))
+        sneakers, observers = sides[sneak], sides["monsters" if sneak == "party" else "party"]
+        if not sneakers:
+            raise HTTPException(422, f"no one on the {'party' if sneak == 'party' else 'monsters'}' side is in the initiative to sneak")
+        if not observers:
+            raise HTTPException(422, "there's no one on the other side in the initiative to surprise")
+        rolls = [(e, *sneak_roll(s, tok, looks)) for e, tok in sneakers]
+        passives = [(e, tok, passive_of(s, tok, looks)) for e, tok in observers]
+        caught = IN.surprised_by([(e["id"], total) for e, total, _ in rolls],
+                                 [(e["id"], p) for e, _, p in passives], group)
+        words = {"adv": "advantage", "dis": "disadvantage"}
+        who = "the party sneaks" if sneak == "party" else "the monsters sneak"
+        text = f"Surprise ({who}, {'a group check' if group else 'individual checks'}): " + \
+            ", ".join(f"{e['name']} Stealth {t}{f' ({words[m]})' if m else ''}" for e, t, m in rolls) + ". " + \
+            "; ".join(f"{e['name']} (passive Perception {p}): {'surprised' if e['id'] in caught else 'notices them'}"
+                      for e, _, p in passives) + "."
+        evs = [note(s, cid, actor, text, None)]
+        for e, tok, _ in passives:
+            if e["id"] in caught:
+                e["surprised"] = True
+                if tok.kind == "pc":                  # the party learns its own; nothing of the monsters' (N3)
+                    evs.append(note(s, cid, actor, f"{e['name']} is caught by surprise", tok))
+        return evs
+
     @r.post("/initiative/start")
-    async def init_start(cid: int, user: User = Depends(current_user)):
+    async def init_start(cid: int, body: InitStart | None = None, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
+        looks = Looks(cid)
 
         def fn(s, tr):
             if not tr.entries:
@@ -2247,7 +2554,13 @@ def build(app) -> APIRouter:
             waiting = [e["name"] for e in tr.entries if e.get("init") is None]
             if waiting:
                 raise HTTPException(422, f"still to roll initiative: {', '.join(waiting[:6])}")      # N8
+            evs = []
+            if body is not None and body.sneak is not None:
+                if tr.active:
+                    raise HTTPException(409, "combat has started; surprise is settled before the first turn")
+                evs = roll_surprise(s, cid, user.id, tr, body.sneak, body.check == "group", looks)
             tr.start()
+            return evs
         return await change_initiative(cid, user, True, fn)
 
     @r.post("/initiative/next")
@@ -2267,6 +2580,8 @@ def build(app) -> APIRouter:
             # a monster at 0 HP leaves when the turn it fell in ends, so it never gets one again (T6.30)
             fallen = [e for e in tr.entries if (t := campaign_token(s, cid, e.get("token"))) is not None
                       and t.kind != "pc" and t.hp is not None and t.hp_max and t.hp <= 0]
+            gone = {e["token"] for e in fallen}
+            fallen += [e for e in tr.entries if e.get("lair") is not None and e["lair"] in gone]   # its lair too (T6.45)
             was = tr.cur
             for e in fallen:
                 if e["id"] != was:

@@ -59,6 +59,35 @@
   }
   let tTok = $state(""), tCond = $state("poisoned"), tKind = $state("rounds"), tAnchor = $state(""),
       tTurns = $state(1), tAbility = $state("con"), tDc = $state(12);
+  // lair actions (T6.45): on the lair's turn the GM sees its creature's lair actions and uses one; one a round,
+  // and not the same one two rounds running
+  let lairActs = $state<{ name: string; desc: string }[]>([]);
+  const lairTok = $derived<number | null>(isGm && tr?.active && current?.lair != null ? current.lair : null);
+  $effect(() => {
+    const tid = lairTok;
+    lairActs = [];
+    if (tid == null) return;
+    let live = true;
+    api("GET", `/api/campaigns/${campaign}/tokens/${tid}/monster`)
+      .then((r: any) => { if (live) lairActs = r.features?.lair ?? []; })
+      .catch(() => {});                       // an NPC's hand-made lair has no stat block to read
+    return () => { live = false; };
+  });
+  const lastLair = $derived<{ n: number; round: number } | undefined>(lairTok != null ? tokenOf(lairTok)?.monster_state?.lair : undefined);
+  async function useLair(tid: number, n: number) {
+    error = "";
+    try { await api("POST", `/api/campaigns/${campaign}/tokens/${tid}/monster`, { op: "use", action: `lair:${n}` }); changed(); }
+    catch (e) { error = (e as Error).message; }
+  }
+  const lairless = $derived(tokens.filter((t) => t.kind !== "pc" && !(tr?.entries ?? []).some((e: any) => e.lair === t.id)));
+  let lairPick = $state("");
+  // surprise from Stealth (T6.47): the side that's sneaking, picked as combat starts
+  let sneak = $state<"" | "monsters" | "party">("");
+  let groupCheck = $state(false);
+  async function start() {
+    await post("start", sneak ? { sneak, check: groupCheck ? "group" : "individual" } : {});
+    if (!error) sneak = "";
+  }
   function addTimer() {
     const body: any = { token: Number(tTok), condition: tCond };
     if (tKind === "rounds") Object.assign(body, { kind: "end", turns: Number(tTurns) || 1 });
@@ -106,6 +135,21 @@
     {#if tk && ((tk.conditions ?? []).length || tk.concentration)}
       <div class="row conds" data-testid="init-conds">{#each tk.conditions ?? [] as c}<span class="chip">{c}</span>{/each}
         {#if tk.concentration}<span class="chip gm" title="Concentrating">◆ {tk.concentration}</span>{/if}</div>{/if}
+    {#if isGm && e.lair != null && tr.active && e.id === tr.current}
+      <div class="stack lair small-text" data-testid="lair-turn">
+        {#each lairActs as l, i (i)}
+          {@const usedNow = lastLair?.round === tr.round}
+          {@const wasLast = lairActs.length > 1 && lastLair?.n === i + 1 && lastLair?.round === tr.round - 1}
+          <div class="row lair-act" data-testid="lair-action">
+            <span class="grow"><b>{l.name || `Lair action ${i + 1}`}.</b> {l.desc}</span>
+            <button class="small" disabled={usedNow || wasLast} onclick={() => useLair(e.lair, i + 1)} data-testid="lair-use"
+                    title={wasLast ? "Used last round" : usedNow ? "A lair action has been used this round" : "Use it now"}>
+              {usedNow && lastLair?.n === i + 1 ? "used" : wasLast ? "last round" : "use"}</button>
+          </div>
+        {:else}<p class="muted">No lair actions in this creature's data: run them from your notes.</p>{/each}
+        <p class="muted">One lair action a round, and not the same one two rounds running.</p>
+      </div>
+    {/if}
     {#each effects.filter((f) => f.token === e.token) as f (f.id)}{@render timer(f)}{/each}
   {/each}
   {#each loose as f (f.id)}<div class="small-text muted">{tokenOf(f.token)?.name ?? "a token"}</div>{@render timer(f)}{/each}
@@ -148,6 +192,12 @@
     {/if}
     <div class="row"><input class="grow" placeholder="Other entry" aria-label="Add another entry by name" bind:value={extra} />
       <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }} aria-label="Add the entry">+</button></div>
+    {#if lairless.length}
+      <div class="row"><select class="grow" bind:value={lairPick} aria-label="A lair for" data-testid="init-lair-pick">
+          <option value="">lair for…</option>{#each lairless as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select>
+        <button class="small ghost" disabled={!lairPick} title="An entry at initiative 20 that loses ties"
+                onclick={() => { post("add", { lair: [Number(lairPick)] }); lairPick = ""; }} data-testid="init-lair-add">Add lair</button></div>
+    {/if}
     {#if !tr?.active && (tr?.entries ?? []).length}
       <!-- surprise is settled before the first turn (T6.31): a surprised side loses it -->
       <div class="row small-text" role="group" aria-label="Surprise" data-testid="init-surprise">
@@ -159,8 +209,18 @@
         {/each}
       </div>
     {/if}
+    {#if !tr?.active && (tr?.entries ?? []).length}
+      <!-- or roll it (T6.47): the sneaking side's Stealth against the other side's passive Perception, at the start -->
+      <div class="row small-text" data-testid="init-sneak">
+        <label class="row">sneaking <select bind:value={sneak} data-testid="init-sneak-side"
+                title="Rolls Stealth against passive Perception when combat starts, in place of the toggles">
+          <option value="">no one</option><option value="monsters">monsters</option><option value="party">party</option></select></label>
+        {#if sneak}<label class="row" title="The group hides from a creature when at least half of it does">
+          <input type="checkbox" bind:checked={groupCheck} data-testid="init-sneak-group" /> group check</label>{/if}
+      </div>
+    {/if}
     <div class="row">
-      {#if !tr?.active}<button class="small primary" disabled={!(tr?.entries ?? []).length} onclick={() => post("start")} data-testid="init-start">Start combat</button>
+      {#if !tr?.active}<button class="small primary" disabled={!(tr?.entries ?? []).length} onclick={start} data-testid="init-start">{sneak ? "Roll surprise, start" : "Start combat"}</button>
       {:else}<button class="small danger" onclick={async () => { if (await ask({ title: "End combat?", body: "The tracker is cleared for everyone.", ok: "End combat", danger: true })) post("end"); }} data-testid="init-end">End combat</button>{/if}
     </div>
   {/if}
@@ -184,4 +244,7 @@
   .stat.low::after { content: " ▼"; font-size: 0.7em; }
   .conds { padding-left: 2.6rem; gap: var(--s1); margin-top: -0.2rem; }
   .eff { padding-left: 2.2rem; }
+  .lair { padding: var(--s1) var(--s2) var(--s1) 2.2rem; gap: var(--s1); }
+  .lair p { margin: 0; }
+  .lair-act { align-items: baseline; gap: var(--s2); }
 </style>

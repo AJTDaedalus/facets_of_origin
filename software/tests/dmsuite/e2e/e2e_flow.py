@@ -3346,3 +3346,164 @@ def test_phase6_maps(server, tmp_path):
         if shots:
             dm.screenshot(path=str(Path(shots) / "maps_dm_table.png"))
         browser.close()
+
+
+# an invented lair creature for the browser (P6-D2; SRD 5.1 has no lair actions), in the shapes rules5e reads
+LAIR_PACK = {"pack": "fixture-lair", "audience": "all", "entries": [
+    {"kind": "monster", "slug": "fixture-lair-beast", "name": "Fixture Lair Beast", "data": {
+        "name": "Fixture Lair Beast", "size": "Large", "type": "monstrosity", "alignment": "unaligned",
+        "armor_class": [{"type": "natural", "value": 14}], "hit_points": 40, "hit_dice": "6d10",
+        "speed": {"walk": "30 ft."}, "strength": 16, "dexterity": 14, "constitution": 14, "intelligence": 3,
+        "wisdom": 12, "charisma": 6, "challenge_rating": 3, "xp": 700,
+        "proficiencies": [{"value": 4, "proficiency": {"index": "skill-stealth", "name": "Skill: Stealth"}}],
+        "senses": {"passive_perception": 11},
+        "actions": [{"name": "Lash", "desc": "Melee weapon attack: one target. Hit: acid damage.", "attack_bonus": 5,
+                     "usage": {"type": "recharge on roll", "dice": "1d6", "min_value": 5},
+                     "damage": [{"damage_dice": "2d6", "damage_type": {"index": "acid", "name": "Acid"}}]}],
+        "lair_actions": [{"name": "Rumble", "desc": "The ground shakes; each creature on it must hold on."},
+                         {"name": "Fog", "desc": "Mist fills the cave until the next initiative 20."}]}}]}
+
+
+def test_phase6_combat_open(server):
+    """T6.45-T6.49: a lair creature brings its lair to initiative 20, and the GM uses a lair action on it; the
+    monsters sneak and the suite rolls surprise from Stealth against passive Perception, with the numbers for
+    the GM alone; the creature's recharge attack, sent from its stat block, is spent and rolls to recharge at
+    its turn; and damage applied from a card is undone from the token panel, so the card can be applied
+    again. Players never see the lair's actions, a Stealth roll or a passive Perception."""
+    import yaml
+    packs = server.campaigns / "lantern_road" / "packs"
+    packs.mkdir(exist_ok=True)
+    (packs / "fixture-lair.yaml").write_text(yaml.safe_dump(LAIR_PACK, sort_keys=False))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        base = f"/api/campaigns/{cid}"
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+        dm.get_by_test_id("add-monster-q").fill("fixture lair")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Fixture Lair Beast$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        # the beast gets room of its own, a few squares from Aria
+        tb = call(dm, "GET", f"{base}/table")[1]
+        at = {t["name"]: t for t in tb["tokens"]}
+        x = at["Aria"]["x"] - 4 if at["Aria"]["x"] >= 4 else at["Aria"]["x"] + 3
+        assert call(dm, "PATCH", f"{base}/tokens/{at['Fixture Lair Beast']['id']}",
+                    {"x": x, "y": min(at["Aria"]["y"], tb["scene"]["rows"] - 2)})[0] == 200
+
+        # T6.45: adding the tokens brings the beast's lair at 20; players see a row named "Lair"
+        dm.get_by_test_id("init-add-all").click()
+        rows = dm.get_by_test_id("init-entry")
+        expect(rows).to_have_count(4)
+        expect(rows.filter(has_text="Lair (Fixture Lair Beast)")).to_have_count(1)
+        # a player sees the lair while they see its creature, by the name "Lair" and nothing of the creature
+        expect(p1.get_by_test_id("init-entry").filter(has_text="Aria")).to_have_count(1)
+        expect(p1.get_by_test_id("init-entry").locator(".who").filter(has_text=re.compile(r"^\s*Lair\s*$"))).to_have_count(
+            1 if token(p1, "Fixture Lair Beast").count() else 0)
+        expect(p1.get_by_test_id("initiative")).not_to_contain_text("Lair (")
+        tr = call(dm, "GET", f"{base}/table")[1]["initiative"]
+        for e in tr["entries"]:
+            if e.get("token") is not None:
+                n = {"Aria": 15, "Fixture Lair Beast": 12, "Goblin": 8}[e["name"]]
+                assert call(dm, "POST", f"{base}/initiative/set", {"entry": e["id"], "init": n})[0] == 200
+        expect(rows.first).to_contain_text("Lair (Fixture Lair Beast)")       # 20 goes first
+
+        # T6.47: the monsters sneak; the suite rolls their Stealth against Aria's passive Perception
+        dm.get_by_test_id("init-sneak-side").select_option("monsters")
+        dm.get_by_test_id("init-sneak-group").check()
+        expect(dm.get_by_test_id("init-start")).to_have_text("Roll surprise, start")
+        shot_of(dm.get_by_test_id("initiative"), "combat_open_sneak_form")
+        dm.get_by_test_id("init-start").click()
+        surprise = dm.get_by_test_id("log-note").filter(has_text="Surprise (the monsters sneak, a group check)")
+        expect(surprise).to_have_count(1)
+        text = surprise.inner_text()
+        assert "Goblin Stealth" in text and "Fixture Lair Beast Stealth" in text and "Aria (passive Perception" in text
+        expect(dm.get_by_test_id("log-turn").filter(has_text="round 1:")).to_have_count(1)
+        expect(p1.get_by_test_id("log-turn").filter(has_text="round 1:")).to_have_count(1)
+        caught = p1.get_by_test_id("log-note").filter(has_text="Aria is caught by surprise")
+        expect(caught).to_have_count(1 if re.search(r"Aria \(passive Perception \d+\): surprised", text) else 0)
+        for pg in (p1, p2):
+            expect(pg.get_by_test_id("log")).not_to_contain_text("passive Perception")
+            expect(pg.get_by_test_id("log")).not_to_contain_text("Stealth")
+            expect(pg.get_by_test_id("init-surprised")).to_have_count(0)
+
+        # T6.45: the lair holds the turn at 20; the GM sees its actions and the rule, and uses one
+        turn = dm.get_by_test_id("lair-turn")
+        expect(turn.get_by_test_id("lair-action")).to_have_count(2)
+        expect(turn).to_contain_text("not the same one two rounds running")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Lair (Fixture Lair Beast): lair actions on initiative 20")).to_have_count(1)
+        turn.get_by_test_id("lair-use").first.click()
+        expect(turn.get_by_test_id("lair-use").first).to_have_text("used")
+        expect(turn.get_by_test_id("lair-use").last).to_be_disabled()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Lair (Fixture Lair Beast): Rumble")).to_have_count(1)
+        shot_of(dm.get_by_test_id("initiative"), "combat_open_lair_turn")
+        expect(p1.get_by_test_id("lair-turn")).to_have_count(0)
+
+        # T6.46: the beast's Lash, from its stat block, is spent by the attack and can't be sent again
+        token(dm, "Aria").click()
+        token(dm, "Fixture Lair Beast").click()
+        mon = dm.get_by_test_id("tp-monster")
+        expect(mon.get_by_test_id("tp-recharge")).to_have_text("Lash: ready")
+        mon.get_by_test_id("tp-statblock").click()
+        block = dm.get_by_test_id("tp-block")
+        expect(mon.get_by_test_id("tp-target").locator("option:checked")).to_have_text("Aria")
+        expect(block.get_by_test_id("recharge-Lash")).to_have_text("ready")
+        block.get_by_test_id("attack-Lash").click()
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Fixture Lair Beast: Lash attack vs Aria")).to_have_count(1)
+        expect(block.get_by_test_id("recharge-Lash")).to_have_text("spent")
+        expect(block.get_by_test_id("attack-Lash")).to_be_disabled()
+        expect(mon.get_by_test_id("tp-recharge")).to_have_text("Lash: spent")
+        shot_of(block, "combat_open_block_spent")
+        shot_of(mon, "combat_open_panel_spent")
+
+        # T6.48: the Lash's acid, rolled at Aria and applied from the card, then undone from her token
+        block.locator("[data-testid=sb-action][data-name='Lash']").get_by_role("button", name=re.compile("2d6")).click()
+        dcard = dm.get_by_test_id("roll-card").filter(has_text="Fixture Lair Beast: Lash Acid damage vs Aria").last
+        expect(dcard).to_contain_text("acid")
+        hp = next(t["hp"] for t in call(dm, "GET", f"{base}/table")[1]["tokens"] if t["name"] == "Aria")
+        dcard.get_by_test_id("card-apply").click()
+        expect(dcard.get_by_test_id("card-applied")).to_have_count(1)
+        pcard = p1.get_by_test_id("roll-card").filter(has_text="Lash Acid damage vs Aria").last
+        expect(pcard.get_by_test_id("card-applied")).to_have_count(1)
+        took = hp - next(t["hp"] for t in call(dm, "GET", f"{base}/table")[1]["tokens"] if t["name"] == "Aria")
+        assert took > 0
+        block.get_by_test_id("tp-block-close").click()
+        token(dm, "Aria").click()
+        row = dm.get_by_test_id("tp-undo-row")
+        expect(row).to_contain_text(f"last: {took} damage")
+        shot_of(row, "combat_open_undo_row")
+        row.get_by_test_id("tp-undo").click()
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text(f"HP {hp}")
+        expect(dcard.get_by_test_id("card-applied")).to_have_count(0)
+        expect(dcard.get_by_test_id("card-apply")).to_have_count(1)
+        expect(pcard.get_by_test_id("card-applied")).to_have_count(0)
+        expect(dm.get_by_test_id("log-note").filter(has_text="undid the last damage to Aria")).to_have_count(1)
+        expect(p1.get_by_test_id("log-note").filter(has_text="undid the last damage to Aria")).to_have_count(1)
+        expect(dm.get_by_test_id("tp-undo-row")).to_have_count(0)
+
+        # T6.46: the beast's turn rolls a d6 for the spent Lash, in the GM's log only
+        recharge = dm.get_by_test_id("log-note").filter(has_text="Fixture Lair Beast: Lash: recharge roll")
+        for _ in range(3):
+            if recharge.count():
+                break
+            n = dm.get_by_test_id("log-turn").count()
+            dm.get_by_test_id("init-next").click()
+            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+        expect(recharge).to_have_count(1)
+        expect(p1.get_by_test_id("log-turn")).to_have_count(dm.get_by_test_id("log-turn").count())
+        rolled = int(re.search(r"recharge roll (\d)", recharge.inner_text()).group(1))
+        token(dm, "Fixture Lair Beast").click()
+        expect(dm.get_by_test_id("tp-monster").get_by_test_id("tp-recharge")).to_have_text(
+            "Lash: ready" if rolled >= 5 else "Lash: spent")
+        for pg in (p1, p2):
+            log = pg.get_by_test_id("log")
+            for secret in ("recharge", "Rumble", "lair actions", "passive Perception", "Stealth"):
+                expect(log).not_to_contain_text(secret)
+        shot(dm, "combat_open_dm_table")
+        shot(p1, "combat_open_player_table")
+        browser.close()
