@@ -55,9 +55,11 @@ def check_invite(s, code: str) -> Invite:
     return inv
 
 
-def use_invite(s, code: str, user_id: int) -> Membership:
+def use_invite(s, code: str, user_id: int) -> tuple[Membership, dict]:
     """Inside a write: check the invite, mark it used, add the membership. An existing member keeps
-    their role; an invite never changes it."""
+    their role; an invite never changes it. Returns the membership and, for a new one, a `member` notice for
+    the GMs' sockets so the DM's page can show who has arrived (T6.15). The notice isn't stored: joining
+    isn't something that happened at the table."""
     inv = check_invite(s, code)
     m = s.scalar(select(Membership).where(Membership.user_id == user_id, Membership.campaign_id == inv.campaign_id))
     if m is not None:
@@ -65,7 +67,8 @@ def use_invite(s, code: str, user_id: int) -> Membership:
     inv.used_by = user_id
     m = Membership(user_id=user_id, campaign_id=inv.campaign_id, role=inv.role)
     s.add(m)
-    return m
+    name = s.get(User, user_id).username
+    return m, {"type": "member", "user_id": user_id, "username": name, "role": inv.role}
 
 
 def build(app) -> APIRouter:
@@ -115,9 +118,11 @@ def build(app) -> APIRouter:
             u = User(username=body.username, password_hash=hashed)
             s.add(u)
             s.flush()
-            use_invite(s, body.invite, u.id)
-            return u
-        return token_for(await db.write(create))
+            m, ev = use_invite(s, body.invite, u.id)
+            return u, m.campaign_id, ev
+        u, cid, ev = await db.write(create)
+        app.state.hub.tell_gms(cid, ev)
+        return token_for(u)
 
     @r.post("/auth/login")
     def login(body: Login, request: Request):
@@ -146,7 +151,8 @@ def build(app) -> APIRouter:
 
     @r.post("/invites/{code}/accept")
     async def accept(code: str, user: User = Depends(current_user)):
-        m = await db.write(lambda s: use_invite(s, code, user.id))
+        m, ev = await db.write(lambda s: use_invite(s, code, user.id))
+        app.state.hub.tell_gms(m.campaign_id, ev)
         return {"campaign_id": m.campaign_id, "role": m.role}
 
     return r

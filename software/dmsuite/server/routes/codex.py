@@ -1,5 +1,6 @@
 """Codex routes (TASKS T1.9, T1.10). The book is read in place; reveals are live state. Players get only
 revealed entries, with unrevealed secret blocks cut out on the server (DESIGN D-S4, D-S12)."""
+import re
 import threading
 from pathlib import Path
 
@@ -25,6 +26,22 @@ GM = ("dm", "codm")
 
 class RevealBody(BaseModel):
     secret: str | None = Field(None, max_length=60)
+
+
+def first_words(text: str, n: int = 6) -> str:
+    """A secret's first few words, so a button can name it without its id (T6.15)."""
+    # [[target|label]] reads as its label, [[target]] as its target; emphasis and quote marks go (review P7)
+    text = re.sub(r"\[\[([^\]|]*)\|([^\]]*)\]\]", r"\2", text)
+    text = re.sub(r"\[\[([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)|^\s*>+\s*", "", text, flags=re.M)
+    words = text.split()
+    return " ".join(words[:n]) + ("…" if len(words) > n else "")
+
+
+def titled(snap, link: dict) -> dict:
+    """A link the viewer may follow also carries its entry's title, so it shows as that rather than a slug."""
+    e = snap.entries.get(link["resolved"]) if link["resolved"] else None
+    return {**link, "title": e.title} if e is not None else link
 
 
 def build(app) -> APIRouter:
@@ -150,12 +167,14 @@ def build(app) -> APIRouter:
             p = b.resolve(t, snap)
             return p if p and (gm or p in vis) else None
 
+        back = [p for p in b.backlinks(path, snap) if gm or (p in vis and _links_visibly(b, snap, p, path, vis))]
         out = {**summary(e), "text": e.render(mine, gm=gm),
-               "links": [{"target": l.target, "label": l.label, "resolved": target(l.target)}
+               "links": [titled(snap, {"target": l.target, "label": l.label, "resolved": target(l.target)})
                          for l in e.visible_links(mine, gm)],
-               "backlinks": [p for p in b.backlinks(path, snap)
-                             if gm or (p in vis and _links_visibly(b, snap, p, path, vis))],
-               "secrets": [{"id": s.id, "revealed": s.id in mine} for s in e.secrets] if gm else []}
+               "backlinks": back,
+               "backlink_titles": [{"path": p, "title": snap.entries[p].title} for p in back if p in snap.entries],
+               "secrets": [{"id": s.id, "revealed": s.id in mine, "first": first_words(s.text)}
+                           for s in e.secrets] if gm else []}
         out["image"] = image_path(b, e) is not None
         if gm:
             out["revealed"] = path in vis
@@ -201,7 +220,7 @@ def build(app) -> APIRouter:
         for e in shown:
             mine = vis.get(e.path, set())
             out.append({**summary(e), "text": e.render(mine, gm=as_gm), "image": image_path(b, e) is not None,
-                        "links": [{"target": l.target, "label": l.label, "resolved": target(l.target)}
+                        "links": [titled(snap, {"target": l.target, "label": l.label, "resolved": target(l.target)})
                                   for l in e.visible_links(mine, as_gm)]})
         res = {"title": campaign_meta(cid).get("title") or "Codex", "version": version, "entries": out,
                "more": more}

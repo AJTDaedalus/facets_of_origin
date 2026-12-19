@@ -794,3 +794,91 @@ A new token test refuses literal colours outside the palette. It found thirteen,
 now marks only GM-only lines, and the Table tab counts news that arrives while you're elsewhere.
 `test_phase6_look_review` covers the browser fixes.
 
+
+
+## Phase 6.2b: dialogs, phones and polish (T6.12–T6.15), 2026-12-18
+
+The rest of the "lantern and ink" work (P6-D7), with the 6.2a review's leftovers L3, L9, L10 and L11, on
+`feat/dmsuite-p6-polish`.
+
+- **T6.12:** the handout opens in a native `<dialog>` on parchment, with the entry's text under its picture
+  (fetched from the codex, links shown as words). Escape and a click on the backdrop close it, the Close
+  button has the focus while it's open, and the focus goes back where it was. One confirm dialog
+  (`ConfirmHost`, `lib/confirm.svelte.ts`) replaces `window.confirm()` for End combat, deleting a scene,
+  Clear all drawings and Forget explored, and now also asks before Remove token, Grant a level and Long
+  rest. A harmful action's dialog starts with the focus on Cancel and fills only its own button red. Undo
+  for the last damage or healing isn't in: the damage route also rolls concentration, counts death saves
+  and changes PC sheets, so putting the old HP back would leave those behind. It needs a server-side undo
+  and is left for later.
+- **T6.13:** a bloodied HP bar is hatched and carries a blood drop, a downed token gets a cross, and the
+  players' health ring is solid, long-dashed or short-dashed as well as green, yellow or red. Each token
+  has `data-health`. A hidden token has a dashed edge and a struck-through eye as well as the fade.
+  Conditions show a count in their dot. Hit and miss get a tick or a cross, and natural 20 and 1 a star
+  or a skull. The GM badge on GM-only log lines and the character names in the log were already in from
+  6.2a.
+- **T6.14:** on a phone (600 px and under) the campaign tabs are a bar along the bottom with short names
+  (Sheets, Fights, Lookup), the header is one line (the lantern, the campaign's name in the crumb, the
+  account button), and the campaign row keeps only Normal/Adv/Dis, Screen and the status. The map comes
+  first on the Table tab at the full width and in the map's own shape. Between 601 and 1100 px the DM's
+  tools are a drawer over the page, shut at first, so the map keeps its height (L10); on a phone the same
+  drawer covers most of the screen. Roll toasts sit above the tab bar. The strip under the map shows a
+  brass shadow at an edge when there's more to scroll to (L9). Its height stays at 24% of the board, because a taller strip took the 1440×900 map under the 500 px that `test_phase6_look` asks for.
+- **T6.15:** a lantern drawn in inline SVG with the serif wordmark, a breadcrumb (Campaigns / the
+  campaign), and an account menu holding Log out. The campaign list is cards: title, your role in words,
+  the players, and for GMs the folder in small type. An empty table gives a DM a three-step card (import
+  a map, invite players, make characters) with buttons that open the DM's tools, the invite form or the
+  Characters tab, and each step ticks itself off. A player whose map is all fog reads "The DM hasn't
+  revealed any of this map yet." The compendium and the codex search say "No matches". The codex names
+  secrets "Reveal secret 1: “She knows the wagon driver…”" instead of by their hash, the GM's text heads
+  them "Secret 1", links and "Linked from" show entry titles, session plans show [[links]] as titles, and
+  print shows titles or plain words in place of slugs. Textareas were already themed in 6.2a; the raw plan
+  editor keeps its monospace on purpose. The map library shows file names with the path on hover and a
+  running render as a brass chip with a spinner and the time it has taken. Level-up's Apply reads "Apply
+  anyway (GM's say-so)" when the level isn't due (the server allows it, and the first browser flow relies
+  on that). Codex, sessions, compendium, characters, party, encounters and the campaign list say they're
+  loading while they fetch.
+- **L3:** a log line from someone whose one character the page doesn't know yet reloads the character
+  list, at most every three seconds.
+- **L11:** campaign tabs, the codex and session views and the Screen's panes take arrow keys, Home and
+  End, with a roving tabindex, and each has a `tabpanel` named by its tab.
+
+Server changes, each with a test in `tests/dmsuite/test_p6_polish.py` written first and seen failing:
+`GET /api/campaigns` lists each campaign's players and gives GMs the folder; codex entries give each
+secret its first six words (`first`), resolved links their entry's `title`, and `backlink_titles`;
+`Entry.render` numbers secrets whose id is a generated hash; print links carry titles when that version
+may name them; session plans return `body_links`; and joining through an invite sends the GMs' open sockets
+a `member` notice, so the DM's member list and the first-run card notice a new player without a reload.
+The notice isn't stored. A first try logged it as a `member.joined` event, but that shifted every
+campaign's sequence numbers and failed the R3 backlog test, and joining isn't something that happened at
+the table anyway.
+
+Existing flows: five steps now press the confirm's button after End combat, Grant a level and Long rest.
+In the Phase 4 exit flow the old browser confirm on End combat was dismissed by Playwright, so combat went
+on and the next check expects that; the flow now presses Cancel, which keeps the same path. No check was
+changed or removed. One unit assertion in `test_codex.py` now also expects the secret's `first` words.
+
+`test_phase6_polish` is new. On a desktop it checks the brand, crumb and account menu, the first-run card
+(the invite step ticked, the map step not, its button opening the invite form), the fog note for a
+player, arrow keys and Home and End on the tabs with the tabpanel's name, "No matches", L3 with a
+character made mid-session, file names in the map library, the hidden mark, bloodied for the DM and a
+player, the hit or miss mark, Remove token's confirm (Escape gives the focus back, then it removes), Clear
+all's confirm, the handout dialog (its text, focus in and back, Escape and the backdrop), the codex's
+secret, link and backlink names, a plan's [[link]] as a title, the recap textarea's colours and font, the
+level-up label, and the campaign cards for a player and the DM. On a 900×1100 tablet the DM's map is at
+least 450 px tall with no page scroll and the drawer opens and shuts. On a phone the DM's drawer opens and
+shuts with nothing wider than the screen, and a player's phone has a header 56 px or less, the tabs along
+the bottom, the map above the log at the map's own shape and on screen, and in combat the turn banner, the
+map and a roll toast all on screen with the toast above the tab bar.
+
+What I looked at: before and after Playwright screenshots of the campaign list, the DM's empty table, the
+handout, a confirm, the codex entry, the compendium's empty search, the map library, the DM's table with
+tokens, a fogged player's map, the phone table and sheet, the phone DM's drawer and the 900×1100 tablet.
+
+Gate: `python -m dmsuite check` passed on this commit: svelte-check and the build clean, 1246 unit tests and 20 browser flows. The first gate run failed on the R3 backlog test (the stored `member.joined` event above) and was fixed by making the notice transient.
+
+**6.2b review (P1–P10).** `docs/REVIEW_dmsuite_p6_polish.md`. The one Important finding was that a handout opened on a
+co-DM's screen in the GM's version, secret blocks and all. It now loads the players' version for everyone, and
+`test_phase6_polish_review` checks it with a co-DM. Nits fixed: the character reload no longer runs on GM lines,
+the confirm dialog refocuses a replacing question and ignores the tail of a double click, secret buttons read as
+text, and Escape closes a dialog before the Screen drawer. P5, P6, P8 and P10 are noted in the review.
+

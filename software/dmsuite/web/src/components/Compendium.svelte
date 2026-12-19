@@ -10,6 +10,8 @@
   let hits = $state<Hit[]>([]);
   let entry = $state<any>(null);
   let licence = $state("");
+  let loading = $state(true);
+  let searched = $state("");                         // the words the list on screen answers
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   let latest = 0;
@@ -17,8 +19,13 @@
     const mine = ++latest;                            // only the newest search's answer is shown
     const params = new URLSearchParams({ q, limit: "60" });
     if (kind) params.set("kind", kind);
-    const result = await api("GET", `/api/campaigns/${campaign}/compendium?${params}`);
-    if (mine === latest) hits = result;
+    try {
+      const result = await api("GET", `/api/campaigns/${campaign}/compendium?${params}`);
+      if (mine !== latest) return;
+      // a new search clears the entry beside it unless that entry is still in the list (review audit #21)
+      if (entry && !result.some((h: Hit) => h.kind === entry.kind && h.slug === entry.slug)) entry = null;
+      hits = result; searched = q.trim();
+    } finally { if (mine === latest) loading = false; }
   }
   function later() {
     clearTimeout(timer);
@@ -42,6 +49,8 @@
         {/each}
       </select>
     </div>
+    {#if loading}<p class="muted" data-testid="loading">Searching…</p>
+    {:else if !hits.length}<p class="muted" data-testid="comp-no-matches">No matches{searched ? ` for “${searched}”` : ""}{kind ? ` among ${kind}s` : ""}.</p>{/if}
     <ul class="hits">
       {#each hits as h (h.kind + h.slug)}
         <li><button class="ghost hit" onclick={() => open(h)} data-testid="comp-hit">
@@ -52,7 +61,7 @@
     </ul>
   </section>
   <section>
-    {#if entry}<EntryCard {entry} {roll} />{:else}<p class="muted">Pick an entry.</p>{/if}
+    {#if entry}<EntryCard {entry} {roll} />{:else if hits.length}<p class="muted">Pick an entry.</p>{/if}
   </section>
 </div>
 <p class="licence">{licence}</p>

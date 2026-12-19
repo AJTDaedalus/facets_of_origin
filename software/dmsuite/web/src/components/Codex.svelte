@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
+  import { tabKeys } from "../lib/tabs";
   import { onDestroy } from "svelte";
 
   let { campaign, isGm, changes }: { campaign: number; isGm: boolean; changes: number } = $props();
@@ -15,6 +16,7 @@
   let quests = $state<any[]>([]);
   let timeline = $state<any[]>([]);
   let imageUrl = $state("");
+  let loading = $state(true);
 
   // Each part loads on its own, so one failure doesn't stop the rest (review Q4).
   async function load() {
@@ -26,6 +28,7 @@
     if (qs.status === "fulfilled") quests = qs.value;
     if (tl.status === "fulfilled") timeline = tl.value;
     if (st.status === "fulfilled") status = st.value;
+    loading = false;
     if (entry) await open(entry.path, false);
   }
   $effect(() => { changes; load(); });
@@ -91,11 +94,14 @@
 
 <div class="codex">
   <aside class="stack">
-    <div class="row" role="tablist" aria-label="Codex view">
+    <div class="row" role="tablist" aria-label="Codex view" tabindex="-1" onkeydown={tabKeys}>
       {#each ["entries", "quests", "timeline"] as v}
-        <button role="tab" aria-selected={view === v} onclick={() => (view = v as any)} data-testid={`codex-view-${v}`}>{v}</button>
+        <button role="tab" id={`codex-tab-${v}`} aria-selected={view === v} aria-controls="codex-list" tabindex={view === v ? 0 : -1}
+                onclick={() => (view = v as any)} data-testid={`codex-view-${v}`}>{v}</button>
       {/each}
     </div>
+    <div class="stack" id="codex-list" role="tabpanel" aria-labelledby={`codex-tab-${view}`}>
+    {#if loading}<p class="muted loading" data-testid="loading">Loading the codex…</p>{/if}
     {#if view === "quests"}
       {#each quests as qu (qu.path)}
         <div class="panel quest" data-testid="quest">
@@ -117,8 +123,10 @@
         <span class="muted">{row.kind}{isGm && row.revealed !== undefined ? (row.revealed ? " · shown" : " · hidden") : ""}</span>
       </button>
     {/each}
-    {#if !rows.length}<p class="muted">{isGm ? "No entries in this campaign's book." : "Nothing revealed yet."}</p>{/if}
+    {#if hits && !hits.length}<p class="muted" data-testid="codex-no-matches">No matches.</p>{/if}
+    {#if !rows.length && !loading}<p class="muted">{isGm ? "No entries in this campaign's book." : "Nothing revealed yet."}</p>{/if}
     {/if}
+    </div>
     {#if isGm && status && (status.broken_links.length || status.cleared_reveals.length || status.problems.length)}
       <div class="panel warn">
         {#each status.broken_links as [src, t]}<p>Broken link in {src}: [[{t}]]</p>{/each}
@@ -144,9 +152,11 @@
           <div class="row gm">
             <span class="muted">{entry.revealed ? "Shown to players" : "Hidden from players"}</span>
             <button class="small" onclick={() => toggle(!entry.revealed)} data-testid="codex-toggle">{entry.revealed ? "Hide" : "Reveal"}</button>
-            {#each entry.secrets as s}
-              <button class="small ghost" disabled={!entry.revealed} onclick={() => toggle(!s.revealed, s.id)}
-                      data-testid={`codex-secret-${s.id}`}>{s.revealed ? "Hide" : "Reveal"} secret {s.id}</button>
+            <!-- a secret is named by its first words, not its id (T6.15) -->
+            {#each entry.secrets as s, i}
+              <button class="small ghost secret-btn" disabled={!entry.revealed} onclick={() => toggle(!s.revealed, s.id)}
+                      title={s.first ? `${s.revealed ? "Hide" : "Reveal"} the secret that starts “${s.first}”` : undefined}
+                      data-testid={`codex-secret-${s.id}`}>{s.revealed ? "Hide" : "Reveal"} secret {i + 1}{#if s.first}: <i>“{s.first}”</i>{/if}</button>
             {/each}
           </div>
         {/if}
@@ -158,10 +168,11 @@
             <button class="small" onclick={showToTable} data-testid="codex-show">Show to the table</button>{/if}
         {/if}
         {#if entry.backlinks.length}
-          <p class="muted">Linked from: {#each entry.backlinks as b, i}<a href={`#codex:${b}`} onclick={(e) => { e.preventDefault(); open(b); }}>{b}</a>{i < entry.backlinks.length - 1 ? ", " : ""}{/each}</p>
+          {@const back = entry.backlink_titles ?? entry.backlinks.map((b: string) => ({ path: b, title: b }))}
+          <p class="muted" data-testid="codex-backlinks">Linked from: {#each back as b, i}<a href={`#codex:${b.path}`} onclick={(e) => { e.preventDefault(); open(b.path); }}>{b.title}</a>{i < back.length - 1 ? ", " : ""}{/each}</p>
         {/if}
       </article>
-    {:else}
+    {:else if !loading}
       <p class="muted">Pick an entry.</p>
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
@@ -178,6 +189,8 @@
   .quest { padding: 0.4rem; }
   .clue { display: block; text-align: left; font-size: 0.85rem; padding: 0.1rem 0.5rem; }
   .handout { max-width: 100%; border-radius: 6px; margin-top: 0.5rem; }
-  .md :global(a) { color: var(--accent); }
+  .md :global(a), .entry a { color: var(--accent); }
+  .secret-btn { color: var(--arcane); border-color: var(--arcane); max-width: 100%; text-align: left; }
+  .secret-btn:disabled { color: var(--muted); border-color: var(--hairline); }
   .md :global(blockquote) { border-left: 3px solid var(--gm); margin: 0.5rem 0; padding-left: 0.75rem; color: var(--arcane); }
 </style>

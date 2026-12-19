@@ -9,14 +9,18 @@
   let rows = $state<Row[]>([]);
   let open = $state<number | null>(null);
   let creating = $state(false);
+  let loading = $state(true);
 
-  async function load() { rows = await api("GET", `/api/campaigns/${campaign}/characters`); }
+  async function load() {
+    try { rows = await api("GET", `/api/campaigns/${campaign}/characters`); } finally { loading = false; }
+  }
   load();
   const canOpen = (row: Row) => isGm || row.owner === me;
 </script>
 
 <div class="chars">
   <aside class="stack">
+    {#if loading}<p class="muted" data-testid="loading">Loading characters…</p>{/if}
     {#each rows as row (row.id)}
       <button class="ghost who" disabled={!canOpen(row)} onclick={() => { open = row.id; creating = false; }} data-testid="char-row">
         <b>{row.name}</b><span class="muted">{row.classes}</span>
@@ -29,8 +33,8 @@
       <NewCharacter {campaign} onCreated={(id) => { creating = false; open = id; load(); }} />
     {:else if open}
       <CharacterSheet {campaign} id={open} {roll} onChanged={load} />
-    {:else}
-      <p class="muted">Pick a character, or make a new one.</p>
+    {:else if !loading}
+      <p class="muted">{rows.length ? "Pick a character, or make a new one." : "No characters yet. Make one with New character."}</p>
     {/if}
   </section>
 </div>

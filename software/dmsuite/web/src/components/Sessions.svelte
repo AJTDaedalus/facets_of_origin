@@ -2,6 +2,7 @@
   // Sessions and session plans (T4.1–T4.3). GMs see the plan page; players see the list of sessions.
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
+  import { tabKeys } from "../lib/tabs";
   import SessionRecord from "./SessionRecord.svelte";
 
   let { campaign, isGm, changes = 0, record = 0 }: { campaign: number; isGm: boolean; changes?: number; record?: number } = $props();
@@ -15,6 +16,7 @@
   let newTitle = $state("");
   let error = $state("");
   let busy = $state("");
+  let loading = $state(true);
   // what the session page shows: GMs default to the plan, players to their journal (T4.13)
   // (the role arrives with the socket, so the default is derived rather than fixed at load)
   let chosenView = $state<"plan" | "timeline" | "recap" | "journal" | null>(null);
@@ -34,6 +36,7 @@ Notes for the night.
   async function load() {
     try { rows = await api("GET", `/api/campaigns/${campaign}/sessions`); }
     catch (err) { error = (err as Error).message; return; }
+    finally { loading = false; }
     // coming back to the tab opens the running session, or else the next one planned
     if (current === null && rows.length) {
       const pick = rows.find((r) => r.status === "running") ?? rows.find((r) => r.status === "planned");
@@ -137,13 +140,16 @@ Notes for the night.
   }
 
   const TASK = /^\s*[-*+]\s+\[[ xX]\]\s+/;
-  const notes = $derived(plan ? renderCodex(plan.body.split("\n").filter((l: string) => !TASK.test(l)).join("\n"), []) : "");
+  // [[links]] in the notes show their entries' titles (T6.15); they aren't followed from the plan
+  const notes = $derived(plan ? renderCodex(plan.body.split("\n").filter((l: string) => !TASK.test(l)).join("\n"),
+                                            plan.body_links ?? []) : "");
   const row = $derived(rows.find((r) => r.number === current));
 </script>
 
 <div class="layout sessions">
   <section class="panel stack list">
     <h3>Sessions</h3>
+    {#if loading}<p class="muted" data-testid="loading">Loading sessions…</p>{/if}
     {#each rows as r (r.number)}
       <button class="ghost item" class:active={r.number === current} onclick={() => open(r.number)}
               data-testid="session-row">
@@ -151,7 +157,7 @@ Notes for the night.
         <span class="tag" data-testid="session-status">{r.status}</span>
       </button>
     {:else}
-      <p class="muted">No sessions yet.</p>
+      {#if !loading}<p class="muted">No sessions yet.</p>{/if}
     {/each}
     {#if isGm}
       <form class="row" onsubmit={(e) => { e.preventDefault(); create(); }}>
@@ -171,12 +177,14 @@ Notes for the night.
         {#if isGm && row.status === "running"}<button onclick={() => act("end")} data-testid="session-end">End session</button>{/if}
         {#if isGm && plan && !editing}<button class="ghost" onclick={() => { draft = plan.text; editing = true; }} data-testid="plan-edit">Edit plan</button>{/if}
       </div>
-      <div class="row views" role="tablist" aria-label="Session view">
+      <div class="row views" role="tablist" aria-label="Session view" tabindex="-1" onkeydown={tabKeys}>
         {#each (isGm ? ["plan", "timeline", "recap", "journal"] : ["journal", "timeline"]) as v}
-          <button role="tab" aria-selected={view === v} onclick={() => (chosenView = v as any)} data-testid={`view-${v}`}>
+          <button role="tab" id={`session-tab-${v}`} aria-selected={view === v} aria-controls="session-pane" tabindex={view === v ? 0 : -1}
+                  onclick={() => (chosenView = v as any)} data-testid={`view-${v}`}>
             {v[0].toUpperCase() + v.slice(1)}</button>
         {/each}
       </div>
+      <div class="stack" id="session-pane" role="tabpanel" aria-labelledby={`session-tab-${view}`}>
       {#if view !== "plan"}
         {#if !isGm && row.status === "planned"}<p class="muted">Coming up.</p>
         {:else}<SessionRecord {campaign} number={row.number} view={view} {isGm} changes={changes + record} />{/if}
@@ -249,8 +257,9 @@ Notes for the night.
         <!-- markdown-it with html off: the plan's text is escaped, never run -->
         <div class="md" data-testid="plan-notes">{@html notes}</div>
       {/if}
+      </div>
     {:else}
-      <p class="muted">Pick a session.</p>
+      {#if !loading}<p class="muted">Pick a session.</p>{/if}
     {/if}
   </section>
 </div>

@@ -82,6 +82,8 @@ button.primary:hover:not(:disabled) { background: var(--brass-hi); }
 button.quiet { border-color: transparent; background: transparent; color: var(--brass); padding-left: 0.4rem; padding-right: 0.4rem; }
 button.quiet:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 button.danger { color: var(--blood); border-color: var(--blood); }
+button.danger.fill { background: var(--blood); color: var(--on-brass); font-weight: 600; }   /* only in a confirm */
+button.danger.fill:hover:not(:disabled) { background: var(--blood); filter: brightness(1.08); }
 button:disabled, button.primary:disabled {
   background: var(--raised); color: var(--muted); border-color: var(--hairline); cursor: default;
 }

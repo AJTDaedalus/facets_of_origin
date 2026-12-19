@@ -146,7 +146,11 @@ class Entry:
             sid, text = self.secrets[k].id, seg[2]
             k += 1
             if gm:
-                label = f"> **Secret ({sid}{', revealed' if sid in revealed else ''})**\n>\n"
+                # an author's id names the secret; a generated hash doesn't, so those go by number (T6.15)
+                note = ", revealed" if sid in revealed else ""
+                name = f"Secret {k}{note}" if re.fullmatch(r"s[0-9a-f]{8}(-\d+)?", sid) and \
+                    sid.split("-")[0] == _secret_id(text) else f"Secret ({sid}{note})"
+                label = f"> **{name}**\n>\n"
                 out.append(label + "\n".join("> " + line for line in text.rstrip("\n").split("\n")) + "\n\n")
             elif sid in revealed:
                 out.append(text)

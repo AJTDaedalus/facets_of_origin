@@ -80,7 +80,15 @@ def build(app) -> APIRouter:
         with db.session() as s:
             rows = s.execute(select(Campaign, Membership.role).join(Membership, Membership.campaign_id == Campaign.id)
                              .where(Membership.user_id == user.id).order_by(Campaign.title)).all()
-        return [{"id": c.id, "slug": c.slug, "title": c.title, "role": role} for c, role in rows]
+            # campaign cards (T6.15): who plays, and for GMs the folder the campaign lives in
+            players: dict[int, list[str]] = {}
+            for cid, name in s.execute(select(Membership.campaign_id, User.username)
+                                       .join(User, User.id == Membership.user_id)
+                                       .where(Membership.campaign_id.in_([c.id for c, _ in rows]),
+                                              Membership.role == "player").order_by(User.username)):
+                players.setdefault(cid, []).append(name)
+        return [{"id": c.id, "slug": c.slug, "title": c.title, "role": role, "players": players.get(c.id, []),
+                 **({"folder": c.folder} if role in ("dm", "codm") else {})} for c, role in rows]
 
     @r.get("/campaigns/available")
     def available(user: User = Depends(admin_user)):

@@ -87,7 +87,7 @@ def test_reveal_entry_then_secret(codex, client):
     e = client.get(f"/api/campaigns/{cid}/codex/inn", headers=auth(t["player"])).json()
     assert "tunnel" in e["text"]
     gm = client.get(f"/api/campaigns/{cid}/codex/inn", headers=auth(t["dm"])).json()
-    assert gm["secrets"] == [{"id": "cellar", "revealed": True}] and gm["revealed"] is True
+    assert gm["secrets"] == [{"id": "cellar", "revealed": True, "first": "A tunnel under the cellar."}] and gm["revealed"] is True
 
 
 def test_hide_again(codex, client):

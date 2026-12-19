@@ -24,7 +24,7 @@ export class Table {
   private counter = 0;
   role = "";
   userId = 0;
-  /** Messages that aren't stored events, such as map pings. */
+  /** Messages that aren't stored events: map pings, and new members for the GMs. */
   onTransient: ((msg: any) => void) | null = null;
 
   constructor(private campaign: number, private token: string, private onEvent: Listener,
@@ -73,7 +73,7 @@ export class Table {
       for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
       this.accept(msg.event, true);
-    } else if (msg.type === "point") {
+    } else if (msg.type === "point" || msg.type === "member") {
       this.onTransient?.(msg);
     } else if (msg.type === "closed") {
       this.stopped = true;                        // removed, logged out or expired: don't reconnect

@@ -2,6 +2,7 @@
   // The DM screen (T4.6): rules for everyone; roll tables, name lists, and the date, time and weather for GMs.
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
+  import { tabKeys } from "../lib/tabs";
 
   let { campaign, isGm, today = null, weather = null, weatherTable = null }:
     { campaign: number; isGm: boolean; today?: any; weather?: string | null; weatherTable?: string | null } = $props();
@@ -71,16 +72,21 @@
 </script>
 
 <div class="panel stack screen" data-testid="dm-screen">
-  <div class="row panes" role="tablist" aria-label="Screen">
-    <button role="tab" aria-selected={pane === "rules"} onclick={() => (pane = "rules")} data-testid="screen-rules">Rules</button>
+  <div class="row panes" role="tablist" aria-label="Screen" tabindex="-1" onkeydown={tabKeys}>
+    <button role="tab" id="screen-tab-rules" aria-selected={pane === "rules"} aria-controls="screen-pane" tabindex={pane === "rules" ? 0 : -1}
+            onclick={() => (pane = "rules")} data-testid="screen-rules">Rules</button>
     {#if isGm}
-      <button role="tab" aria-selected={pane === "tables"} onclick={() => (pane = "tables")} data-testid="screen-tables">Tables</button>
-      <button role="tab" aria-selected={pane === "names"} onclick={() => (pane = "names")} data-testid="screen-names">Names</button>
-      <button role="tab" aria-selected={pane === "today"} onclick={() => (pane = "today")} data-testid="screen-today">Today</button>
+      <button role="tab" id="screen-tab-tables" aria-selected={pane === "tables"} aria-controls="screen-pane" tabindex={pane === "tables" ? 0 : -1}
+            onclick={() => (pane = "tables")} data-testid="screen-tables">Tables</button>
+      <button role="tab" id="screen-tab-names" aria-selected={pane === "names"} aria-controls="screen-pane" tabindex={pane === "names" ? 0 : -1}
+            onclick={() => (pane = "names")} data-testid="screen-names">Names</button>
+      <button role="tab" id="screen-tab-today" aria-selected={pane === "today"} aria-controls="screen-pane" tabindex={pane === "today" ? 0 : -1}
+            onclick={() => (pane = "today")} data-testid="screen-today">Today</button>
     {/if}
   </div>
   {#if error}<p class="error">{error}</p>{/if}
 
+  <div class="stack" id="screen-pane" role="tabpanel" aria-labelledby={`screen-tab-${pane}`}>
   {#if pane === "rules"}
     {#if open}
       <div class="row"><strong>{open.name}</strong><button class="ghost small" onclick={() => (open = null)}>Back</button></div>
@@ -137,6 +143,7 @@
       <button class="small ghost" onclick={() => setWeather({ clear: true })}>Clear</button>
     </div>
   {/if}
+  </div>
 
   {#if isGm && last}
     <div class="result" data-testid="table-result">

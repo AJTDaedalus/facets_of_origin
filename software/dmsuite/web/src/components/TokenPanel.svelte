@@ -2,6 +2,7 @@
   // The selected token (TASKS T2.8): HP, conditions and damage for those allowed; a health word otherwise.
   import { untrack } from "svelte";
   import { api } from "../lib/api";
+  import { ask } from "../lib/confirm.svelte";
   import { signed, type Roller } from "../lib/fmt";
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
@@ -117,7 +118,9 @@
     <div class="row">
       <button class="small ghost" onclick={() => patch({ hidden: !token.hidden })} data-testid="tp-hide">{token.hidden ? "Reveal" : "Hide"}</button>
       <button class="small ghost" onclick={() => patch({ layer: token.layer === "gm" ? "token" : "gm" })}>{token.layer === "gm" ? "To token layer" : "To GM layer"}</button>
-      <button class="small danger" onclick={() => run(() => api("DELETE", url))} data-testid="tp-delete">Remove</button>
+      <button class="small danger" data-testid="tp-delete"
+              onclick={async () => { if (await ask({ title: `Remove ${token.name}?`, body: "The token leaves the map and initiative. There's no undo.",
+                                                     ok: "Remove", danger: true })) run(() => api("DELETE", url)); }}>Remove</button>
       <button class="small ghost" onclick={() => run(() => api("POST", `/api/campaigns/${campaign}/initiative/add`, { tokens: [token.id] }))}
               data-testid="tp-init">To initiative</button>
     </div>

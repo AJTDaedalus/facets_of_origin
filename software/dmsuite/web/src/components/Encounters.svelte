@@ -18,9 +18,12 @@
   let result = $state<any>(null);
   let error = $state("");
 
+  let loading = $state(true);
   async function load() {
-    rows = await api("GET", `/api/campaigns/${campaign}/encounters`);
-    codex = await api("GET", `/api/campaigns/${campaign}/codex`);
+    try {
+      rows = await api("GET", `/api/campaigns/${campaign}/encounters`);
+      codex = await api("GET", `/api/campaigns/${campaign}/codex`);
+    } finally { loading = false; }
   }
   load();
 
@@ -64,6 +67,7 @@
 
 <div class="enc">
   <aside class="stack">
+    {#if loading}<p class="muted" data-testid="loading">Loading encounters…</p>{/if}
     {#each rows as r (r.slug)}
       <button class="ghost row-btn" onclick={() => open(r.slug)} data-testid="enc-row">
         <span>{r.name}</span><span class="muted">{r.error ? "can't read" : `${r.total_xp} XP · ${r.rating}`}</span>

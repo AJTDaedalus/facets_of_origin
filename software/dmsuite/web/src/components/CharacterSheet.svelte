@@ -226,7 +226,11 @@
             {#each preview.subclass_options as o}<option value={o.slug}>{o.name}</option>{/each}</select>
         {/if}
         <div class="row">
-          <button class="small" onclick={applyLevel} data-testid="lvl-apply">Apply</button>
+          <!-- when the level isn't due, Apply says it's the GM's call (T6.15); the server allows it either way -->
+          {#if preview.advancement && !preview.advancement.ready}
+            <button class="small" onclick={applyLevel} title="The level isn't due yet; take it only if your GM says so"
+                    data-testid="lvl-apply">Apply anyway (GM's say-so)</button>
+          {:else}<button class="small primary" onclick={applyLevel} data-testid="lvl-apply">Apply</button>{/if}
           <button class="small ghost" onclick={() => (preview = null)}>Cancel</button>
         </div>
       {/if}
