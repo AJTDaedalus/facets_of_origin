@@ -8,7 +8,8 @@ import re
 KINDS = ("pc", "npc", "monster", "marker")
 LAYERS = ("token", "gm")
 SIZES = {"tiny": 0.5, "small": 1, "medium": 1, "large": 2, "huge": 3, "gargantuan": 4}
-HIDDEN_FROM_PLAYERS = ("hp", "hp_max", "temp_hp", "ac", "monster", "notes", "senses", "vision", "concentration")
+HIDDEN_FROM_PLAYERS = ("hp", "hp_max", "temp_hp", "ac", "monster", "notes", "senses", "vision", "concentration",
+                      "monster_state")
 COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 

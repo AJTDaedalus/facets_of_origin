@@ -1054,3 +1054,82 @@ The review in `docs/REVIEW_dmsuite_p6_packs.md` found five Important gaps and se
 
 Gate after the review: `python -m dmsuite check` passed on c3d2df2: svelte-check and the build clean (0 errors,
 0 warnings), 1433 unit tests and 24 browser flows.
+
+## Phase 6.3a: monsters in combat (T6.26–T6.28), 2026-12-19
+
+On `feat/dmsuite-p6-monsters`. A monster's turn now runs from its token, through the same server paths the PCs
+already had (hit against AC, damage through defences, group saves).
+
+- **Rules:** a new `rules5e/monsters.py` reads what a stat block offers from its data: recharge ranges (the SRD
+  `usage` or a pack's "Recharge 5-6" name), per-day uses (including "recharge after rest" as one use, and each
+  innate spell's), legendary action costs and the round's pool (three, or a pack's
+  `legendary_actions_per_round`), Legendary Resistance, multiattack as its attacks in order, whether weapon
+  attacks are magical, lair actions from a pack, spell lists, and the group save an action with a DC calls for.
+  The same module holds a token's state changes (`use`, `undo`, `turn_start`) and a monster's save mode.
+- **T6.26:** a GM's monster token panel has a Stat block button and a target pick. The block opens over the
+  map's right side (in the flow on a phone), with the token's HP and conditions in its header, and is the
+  Compendium's `StatBlock` with live controls. Attack and damage buttons aim at the target, carry the damage type
+  and the magical flag, and Multiattack is one button that rolls each attack in turn. The target defaults to
+  the token selected before this one. A roll card can carry `by`, a monster token's id, which only a GM may
+  send; players' copies of those rolls lose the expression, dice and text, and an attack card's total, so the
+  goblin's +4 doesn't show. A damage card keeps its total, so a player can still apply it to their own PC.
+- **T6.27:** an action with a DC has a save button that fills the group save form: ability, DC, damage dice and
+  type, half on a success, and a condition read from the text ("or be knocked prone"). The server rolls dice
+  damage once when the save is asked. A save can carry a condition, which Apply puts on each token that
+  failed, except immune ones (the entry says "immune"); a condition-only save applies too. Monsters roll with
+  disadvantage from their conditions (restrained on Dex), fail Str and Dex saves on their own when paralyzed,
+  petrified, stunned or unconscious, and the GM can tick advantage per token; for a PC the tick is the default
+  when the player rolls. Condition immunities refuse a condition on a token from the panel or a timer with
+  "Skeleton is immune to poisoned".
+- **T6.28:** `Token.monster_state` (migration 0012) holds spent recharge actions, uses today and legendary
+  actions this round; it's in `HIDDEN_FROM_PLAYERS`. `GET/POST /tokens/{id}/monster` give GMs the block and
+  change the state (use, undo, reset). A save asked from an action spends it, or is refused with the reason
+  ("Fire Breath is spent; it recharges on a 5–6 at the start of the monster's turn"). At the start of a
+  monster's turn the server rolls a d6 for each spent recharge action and refills the legendary pool, with a
+  GM-only note per line. When a monster with Legendary Resistance uses left fails a save, the GM's copy of the
+  entry offers "Use Legendary Resistance (n left)", which `POST /saves/{id}/legendary` turns into a success and
+  spends a use, with a GM note. Lair actions show when a pack's entry has them. Spells in a spellcasting trait
+  open their spell card in the block, and per-day innate spells have counters.
+
+Design calls:
+
+- The SRD's `success_type` says "none" for some breath weapons whose text says half, such as the adult red
+  dragon's Fire Breath, so half on a success comes from the data or the text.
+- The condition prefill is the first condition named after "saving throw" in the action's text. It's a
+  prefill, so the GM can change it in the form.
+- Legendary Resistance isn't offered on a linked save (concentration, save-ends), because those settle when
+  rolled. Auto-fail and condition modes apply to monsters, which roll on the server; PCs still roll their own.
+- The block sits over the map, not in the band under it, because that band is a short scroll area shared with
+  the save form; a GM closes it to reach a token it covers.
+- A save from a legendary action spends its cost from the pool; using a recharge attack by its attack button
+  doesn't mark it spent, so the GM ticks its ready/spent button.
+
+Tests: `tests/dmsuite/test_p6_monsters.py` (48): the reading rules on SRD 5.1 monsters (goblin, adult red dragon,
+lich, cloud giant, skeleton) and invented shapes, and the API: the block for GMs only, state hidden from
+players, a goblin's attack judged against a PC's AC with the players' copy stripped, only a GM rolling `by`,
+resisted damage applied by the player, dice damage on a save, conditions and immunities, condition-driven
+modes and auto-fail, a PC's advantage tick, a save spending its action, uses, recharge at the turn start with
+GM-only notes, Legendary Resistance, and a fixture pack monster's lair actions. New browser flow
+`test_phase6_monsters` does the round described in the task. Unit suite before the gate: 1471 passed, 3
+skipped. The new flow failed twice in about twenty runs while I
+was writing it. One failure's output I kept: a natural 20 labels the damage "Scimitar damage (critical)", so the
+filter for the damage card found nothing; it now takes either label. Reading the loop for the other, the
+recharge check could count before the start-of-combat turn line had landed and press Next twice, so the flow
+now waits for the round 1 line first.
+
+What I looked at: the goblin's block over the map on desktop, the target pick, the dragon's actions with the
+ready/spent button and save buttons, the legendary pool, the Wing Attack save form, the Legendary Resistance
+choice, and the token panel with the dragon's block on a 375 px phone. The first version put the block inside
+the token panel, in the short band under the map, where only its first lines showed; I moved it over the
+map. The save form in that band is narrow at 1280 px, as before this change.
+
+Left for 6.3b or later: effects on the target on attack cards (T6.29), 0 HP and stabilising (T6.30), spawning
+encounters (T6.31). Lair actions are shown, not put in the initiative at 20. A monster's spell slots aren't
+counted, only per-day innate spells.
+
+Gate: `python -m dmsuite check` on b473a9c passed: frontend check and build clean, 1481 unit tests passed,
+25 browser flows passed.
+
+### 6.3a review (M1–M14), 2026-12-19
+
+The review (docs/REVIEW_dmsuite_p6_monsters.md) found three leaks and a bad prefill. Players' copies of a monster attack no longer carry the natural d20, a save's damage reaches players as an amount without dice or roll text, and a condition refused for immunity stays on the GM's copy. The condition prefill now skips negated mentions, so the Pit Fiend's Fear Aura gives frightened and the Basilisk's and Medusa's gazes give restrained. Among the nits, legendary actions have their own key, a monster's exhaustion level is kept GM-only and counts at level 3, and a legendary action on the monster's own turn or while it's incapacitated is refused with the SRD rule (we chose refusal over a confirm, because the rule has no exception the GM would need). Ending combat readies recharge actions and refills legendary pools, and a long rest gives monsters their day back. The GM's resistance count is fresh on each read, the stat block clears while it loads, and the flow's player-log check now waits for the player's copy of the turn lines first. M13 is the P3-D6 design and M14 is left for 6.3b. Twenty new tests in test_p6_monsters.py, one strengthened check in the flow.

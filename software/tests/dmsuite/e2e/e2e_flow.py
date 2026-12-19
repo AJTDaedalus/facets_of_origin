@@ -2692,3 +2692,203 @@ def test_phase6_packs(server):
         expect(p2.get_by_test_id("owed-test-warden-3")).to_have_count(0)
         expect(p2.get_by_test_id("sheet-feats")).to_contain_text("Fixture Sturdy")
         browser.close()
+
+
+def shot_of(loc, name):
+    """A screenshot of one element (a panel that scrolls inside the page) when DMSUITE_SHOTS names a folder."""
+    folder = os.environ.get("DMSUITE_SHOTS")
+    if folder:
+        loc.scroll_into_view_if_needed()
+        loc.page.evaluate("() => document.querySelectorAll('[data-testid=roll-toasts]').forEach(e => e.style.visibility = 'hidden')")
+        loc.screenshot(path=str(Path(folder) / f"{name}.png"))
+        loc.page.evaluate("() => document.querySelectorAll('[data-testid=roll-toasts]').forEach(e => e.style.visibility = '')")
+
+
+def test_phase6_monsters(server):
+    """T6.26-T6.28: the GM opens a goblin's stat block from its token and attacks a PC with it, judged against
+    her AC, and the damage applies with her resistance; players see the verdict, not the goblin's bonus. An
+    adult red dragon's Wing Attack fills a group save that knocks a paralyzed goblin prone (it fails on its
+    own), and spends two legendary actions. Its Fire Breath is marked spent and rolls to recharge at the start
+    of its turn, a line in the GM's log. A failed save offers Legendary Resistance. All SRD 5.1 monsters."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        # Aria fights unarmoured (AC 12, so the goblin's +4 usually hits) and resists slashing
+        aria = next(c for c in call(dm, "GET", f"/api/campaigns/{cid}/characters")[1] if c["name"] == "Aria")
+        full = call(dm, "GET", f"/api/campaigns/{cid}/characters/{aria['id']}")[1]
+        sheet = {**full["sheet"], "armor": None, "shield": False, "resistances": ["slashing"]}
+        status, _ = call(dm, "PUT", f"/api/campaigns/{cid}/characters/{aria['id']}", {"version": full["version"], "sheet": sheet})
+        assert status == 200
+
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+        dm.get_by_test_id("add-monster-q").fill("adult red dragon")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Adult Red Dragon$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+        # the huge dragon gets room of its own, so it doesn't cover the others
+        status, tb = call(dm, "GET", f"/api/campaigns/{cid}/table")
+        at = {t["name"]: t for t in tb["tokens"]}
+        was = token(dm, "Adult Red Dragon").get_attribute("transform")
+        x = at["Aria"]["x"] - 5 if at["Aria"]["x"] >= 5 else at["Aria"]["x"] + 4
+        assert call(dm, "PATCH", f"/api/campaigns/{cid}/tokens/{at['Adult Red Dragon']['id']}",
+                    {"x": x, "y": min(at["Aria"]["y"], tb["scene"]["rows"] - 3)})[0] == 200
+        expect(token(dm, "Adult Red Dragon")).not_to_have_attribute("transform", was)
+
+        # T6.26: Aria, then the goblin: its panel opens the stat block, aimed at Aria by default
+        token(dm, "Aria").click()
+        token(dm, "Goblin").click()
+        mon = dm.get_by_test_id("tp-monster")
+        mon.get_by_test_id("tp-statblock").click()
+        block = dm.get_by_test_id("tp-block")                            # over the map, beside the panel
+        expect(block.get_by_test_id("statblock")).to_contain_text("Nimble Escape")
+        expect(block).to_contain_text("HP 7 / 7")
+        shot(dm, "monsters_token_statblock_page")
+        expect(mon.get_by_test_id("tp-target").locator("option:checked")).to_have_text("Aria")
+        shot(dm, "monsters_token_statblock_page")
+        block.get_by_test_id("attack-Scimitar").scroll_into_view_if_needed()
+        shot_of(block, "monsters_token_statblock")
+        shot_of(mon.locator(".row").first, "monsters_target_pick")
+        cards = dm.get_by_test_id("roll-card").filter(has_text="Goblin: Scimitar attack vs Aria")
+        for n in range(1, 13):
+            block.get_by_test_id("attack-Scimitar").click()
+            expect(cards).to_have_count(n)
+            expect(cards.last.get_by_test_id("card-ac")).to_have_text("AC 12")
+            if cards.last.get_by_test_id("card-verdict").inner_text() == "hit":
+                break
+        else:
+            raise AssertionError("twelve misses in a row against AC 12")
+        # the player sees hit or miss, and nothing of the goblin's +4: no expression, total or AC
+        pcard = p1.get_by_test_id("roll-card").filter(has_text="Goblin: Scimitar attack vs Aria").last
+        expect(pcard.get_by_test_id("card-verdict")).to_have_text("hit")
+        expect(pcard).not_to_contain_text("d20")
+        expect(pcard).not_to_contain_text("+4")
+        expect(pcard.get_by_test_id("card-ac")).to_have_count(0)
+        expect(pcard.locator("strong")).to_have_count(0)
+        cards.last.get_by_test_id("card-damage").click()
+        # a natural 20 labels it critical damage (P6-D4)
+        scim = re.compile(r"Goblin: Scimitar damage( \(critical\))? vs Aria")
+        dcard = dm.get_by_test_id("roll-card").filter(has_text=scim).last
+        expect(dcard).to_contain_text("slashing")
+        dmg = int(dcard.locator("strong").inner_text())
+        expect(p1.get_by_test_id("roll-card").filter(has_text=scim).last).not_to_contain_text("1d6")
+        hp = next(t["hp"] for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"] if t["name"] == "Aria")
+        dcard.get_by_test_id("card-apply").click()
+        expect(dcard.get_by_test_id("card-applied")).to_have_text(f"applied {dmg // 2}")         # resisted
+        assert next(t["hp"] for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"]
+                    if t["name"] == "Aria") == hp - dmg // 2
+
+        # T6.27: the goblin is paralyzed; the dragon's Wing Attack fills the save form from its data
+        block.get_by_test_id("tp-block-close").click()
+        expect(block).to_have_count(0)
+        dm.get_by_test_id("token-panel").locator("details summary", has_text="Conditions").click()
+        dm.get_by_test_id("token-panel").locator("label", has_text="paralyzed").locator("input").check()
+        expect(dm.get_by_test_id("token-panel")).to_contain_text("paralyzed")
+        token(dm, "Adult Red Dragon").click()
+        mon.get_by_test_id("tp-statblock").click()
+        expect(block.get_by_test_id("legendary-pool")).to_have_text("3 of 3 left this round")
+        expect(block.get_by_test_id("uses-Legendary-Resistance")).to_have_text("3 of 3 left")
+        expect(block.get_by_test_id("recharge-Fire-Breath")).to_have_text("ready")
+        expect(block).to_contain_text("Fire Breath (Recharge 5–6).")
+        block.locator("[data-testid=sb-action][data-name='Fire Breath']").scroll_into_view_if_needed()
+        shot_of(block, "monsters_dragon_actions")
+        block.locator("[data-testid=sb-action][data-name='Tail Attack']").scroll_into_view_if_needed()
+        shot_of(block, "monsters_legendary_block")
+        block.get_by_test_id("save-Wing-Attack-(Costs-2-Actions)").click()
+        form = dm.get_by_test_id("save-form")
+        expect(form.get_by_test_id("save-ability")).to_have_value("dex")
+        expect(form.get_by_test_id("save-dc")).to_have_value("22")
+        expect(form.get_by_test_id("save-damage")).to_have_value("2d6+8")
+        expect(form.get_by_test_id("save-dtype")).to_have_value("bludgeoning")
+        expect(form.get_by_test_id("save-condition")).to_have_value("prone")
+        expect(form.get_by_test_id("save-half")).not_to_be_checked()
+        form.locator("[data-testid=save-pick][data-name='Goblin']").check()
+        shot_of(form, "monsters_save_from_action")
+        form.get_by_test_id("save-ask").click()
+        card = dm.get_by_test_id("save-card").filter(has_text="Adult Red Dragon: Wing Attack")
+        gob = card.locator("[data-testid=save-entry][data-name='Goblin']")
+        expect(gob.get_by_test_id("save-auto")).to_have_text("auto-fail (paralyzed)")
+        expect(block.get_by_test_id("legendary-pool")).to_have_text("1 of 3 left this round")
+        card.get_by_test_id("save-apply").click()
+        expect(gob.get_by_test_id("save-took")).to_have_text("prone")
+        expect(gob.get_by_test_id("save-applied")).to_have_text(re.compile(r"^−\d+$"))
+        gtok = next(t for t in call(dm, "GET", f"/api/campaigns/{cid}/table")[1]["tokens"] if t["name"] == "Goblin")
+        assert "prone" in gtok["conditions"] and gtok["hp"] < 7
+
+        # T6.28: Fire Breath is spent when its save is asked, and rolls to recharge at the dragon's turn
+        block.get_by_test_id("save-Fire-Breath").click()
+        expect(form.get_by_test_id("save-dc")).to_have_value("21")
+        expect(form.get_by_test_id("save-damage")).to_have_value("18d6")
+        expect(form.get_by_test_id("save-half")).to_be_checked()
+        form.locator("[data-testid=save-pick][data-name='Aria']").check()
+        form.get_by_test_id("save-ask").click()
+        expect(block.get_by_test_id("recharge-Fire-Breath")).to_have_text("spent")
+        expect(block.get_by_test_id("save-Fire-Breath")).to_be_disabled()
+        p1.get_by_test_id("save-card").filter(has_text="Fire Breath").get_by_test_id("save-roll").click()
+        dm.get_by_test_id("tp-init").click()
+        block.get_by_test_id("tp-block-close").click()                   # the block covers part of the map
+        token(dm, "Goblin").click()
+        dm.get_by_test_id("tp-init").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)
+        dm.get_by_test_id("init-roll-monsters").click()
+        expect(dm.get_by_test_id("init-roll")).to_have_count(0)
+        dm.get_by_test_id("init-start").click()
+        # the start's own turn line first, so the count below can't be taken before it lands (and a second
+        # Next start the dragon's turn twice)
+        expect(dm.get_by_test_id("log-turn").filter(has_text="round 1:")).to_have_count(1)
+        recharge = dm.get_by_test_id("log-note").filter(has_text="Adult Red Dragon: Fire Breath: recharge roll")
+        for _ in range(3):
+            if recharge.count():
+                break
+            n = dm.get_by_test_id("log-turn").count()
+            dm.get_by_test_id("init-next").click()
+            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+        expect(recharge).to_have_count(1)
+        expect(dm.get_by_test_id("log-note").filter(has_text="Adult Red Dragon: legendary actions back to 3")).to_have_count(1)
+        # the player's log has every turn line the GM's has, so the writes that made the recharge notes have
+        # reached p1 before the check (review M12), and p1 does see notes from those writes
+        expect(p1.get_by_test_id("log-turn")).to_have_count(dm.get_by_test_id("log-turn").count())
+        expect(p1.get_by_test_id("log-turn").last).to_contain_text("Adult Red Dragon")
+        expect(p1.get_by_test_id("log")).not_to_contain_text("recharge")
+        expect(p1.get_by_test_id("log")).not_to_contain_text("legendary actions back")
+        token(dm, "Adult Red Dragon").click()
+        mon.get_by_test_id("tp-statblock").click()
+        expect(block.get_by_test_id("legendary-pool")).to_have_text("3 of 3 left this round")
+        rolled = int(re.search(r"recharge roll (\d)", recharge.inner_text()).group(1))
+        expect(block.get_by_test_id("recharge-Fire-Breath")).to_have_text("ready" if rolled >= 5 else "spent")
+
+        # a failed save offers Legendary Resistance: Dex +6 never makes DC 30
+        dm.get_by_test_id("save-new").click()
+        form.get_by_test_id("save-ability").select_option("dex")
+        form.get_by_test_id("save-dc").fill("30")
+        form.get_by_test_id("save-label").fill("Earthquake")
+        form.locator("[data-testid=save-pick][data-name='Adult Red Dragon']").check()
+        form.get_by_test_id("save-ask").click()
+        lr = dm.get_by_test_id("save-card").filter(has_text="Earthquake").locator("[data-testid=save-entry][data-name='Adult Red Dragon']")
+        expect(lr.get_by_test_id("save-result")).to_have_text("failed")
+        expect(lr.get_by_test_id("save-lr")).to_have_text("Use Legendary Resistance (3 left)")
+        expect(p1.get_by_test_id("save-lr")).to_have_count(0)
+        shot_of(dm.get_by_test_id("save-card").filter(has_text="Earthquake"), "monsters_legendary_resistance")
+        lr.get_by_test_id("save-lr").click()
+        expect(lr.get_by_test_id("save-result")).to_have_text("saved")
+        expect(block.get_by_test_id("uses-Legendary-Resistance")).to_have_text("2 of 3 left")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Adult Red Dragon uses Legendary Resistance and succeeds (2 left)")).to_have_count(1)
+        expect(p1.get_by_test_id("save-card").filter(has_text="Earthquake")
+               .locator("[data-testid=save-entry][data-name='Adult Red Dragon']").get_by_test_id("save-result")).to_have_text("saved")
+
+        # the token panel with the dragon's block on a phone
+        ph = same_login(browser, dm, dm.url, **PHONE)
+        token(ph, "Adult Red Dragon").click()
+        ph.get_by_test_id("tp-monster").get_by_test_id("tp-statblock").click()
+        expect(ph.get_by_test_id("tp-block").get_by_test_id("legendary-pool")).to_have_text("3 of 3 left this round")
+        fits_a_phone(ph, "a monster's stat block in the token panel")
+        ph.get_by_test_id("tp-monster").scroll_into_view_if_needed()
+        shot(ph, "monsters_token_panel_phone")
+        shot_of(ph.get_by_test_id("token-panel"), "monsters_token_panel_phone_panel")
+        shot_of(ph.get_by_test_id("tp-block"), "monsters_block_phone")
+        browser.close()

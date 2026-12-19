@@ -175,6 +175,8 @@ def build(app) -> APIRouter:
                     evs += store(s, cid, user.id, ch, after, look)
                 notes.append({"id": ch.id, "name": ch.name, **note})
             evs += app.state.leave_combat(s, cid, user.id, {c.id for c in chars})
+            if body.kind == "long":
+                evs += app.state.monsters_long_rest(s, cid, user.id)
             # a new rest closes the last short rest; a short rest opens one for its PCs' hit dice
             set_rest(s, cid, {"kind": "short", "chars": [n["id"] for n in notes if n["benefit"]]}
                      if body.kind == "short" else None)

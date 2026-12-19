@@ -21,12 +21,13 @@ from sqlalchemy import select
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.rules5e import damage as DMG
+from dmsuite.rules5e import monsters as MO
 from dmsuite.rules5e import saves as SV
 from dmsuite.rules5e.core import CONDITIONS, INCAPACITATING
 from dmsuite.rules5e.sheet import HP, DeathSaves, Lookup, Sheet, derive
 from dmsuite.storage.models import (Asset, Campaign, Character, Event, Explored, Membership, Scene, TableState, Token,
                                     User)
-from dmsuite.rules5e.dice import roll as roll_dice
+from dmsuite.rules5e.dice import DiceError, parse as parse_dice, roll as roll_dice
 from dmsuite.table import fog as F
 from dmsuite.table import light as L
 from dmsuite.table import view as PV
@@ -165,6 +166,15 @@ class Damage(BaseModel):
     crit: bool = False                        # a critical hit at 0 HP is two death save failures (T3.15)
 
 
+class MonsterUse(BaseModel):
+    """A change to a monster token's state (T6.28): use or give back an action (a recharge action, a counted
+    use, a spell as "spell:<name>", a legendary action), or reset them all."""
+    model_config = {"extra": "forbid"}
+    op: Literal["use", "undo", "reset", "exhaustion"]
+    action: str | None = Field(None, min_length=1, max_length=120)
+    level: int | None = Field(None, ge=0, le=6)              # for "exhaustion" (review M7)
+
+
 class EffectAdd(BaseModel):
     """A condition with a timer (T3.14, P3-D10). `anchor` is the combatant whose turns count: by default the
     current one, or for a save-ends condition the token's own entry."""
@@ -204,10 +214,19 @@ class TemplateEdit(BaseModel):
 
 
 class SaveDamage(BaseModel):
+    """An amount, or dice the server rolls when the save is asked (T6.27)."""
     model_config = {"extra": "forbid"}
-    amount: int = Field(ge=0, le=10000)
+    amount: int | None = Field(None, ge=0, le=10000)
+    dice: str | None = Field(None, min_length=1, max_length=60)
     type: str | None = None
     magical: bool = False
+
+
+class SaveSource(BaseModel):
+    """The monster action a save comes from (T6.27): asking it spends the action (T6.28)."""
+    model_config = {"extra": "forbid"}
+    token: int = Field(ge=1, le=2**31 - 1)
+    action: str = Field(min_length=1, max_length=120)
 
 
 class SaveAsk(BaseModel):
@@ -221,6 +240,9 @@ class SaveAsk(BaseModel):
     scene: int | None = Field(None, ge=1, le=2**31 - 1)
     half: bool = True
     damage: SaveDamage | None = None
+    condition: str | None = Field(None, max_length=40)       # put on a token that fails (T6.27)
+    advantage: list[Annotated[int, Field(ge=1, le=2**31 - 1)]] = Field([], max_length=50)   # the GM's ticks
+    source: SaveSource | None = None
 
 
 class SaveRoll(BaseModel):
@@ -385,6 +407,7 @@ def build(app) -> APIRouter:
                 out["controllers"] = sorted(set(out["controllers"]) | {ch.owner_id})
         elif tok.kind == "monster":
             senses = L.senses_of_monster(monster_data(tok.campaign_id, tok.monster, looks))
+            out["monster_state"] = dict(tok.monster_state or {})          # GMs only (T6.28)
         for k in ("darkvision", "blindsight"):            # the GM's settings win over the defaults
             if isinstance(vis.get(k), int) and not isinstance(vis.get(k), bool):
                 senses[k] = vis[k]
@@ -878,13 +901,14 @@ def build(app) -> APIRouter:
 
     def run_timers(s, cid: int, actor: int, tr: Tracker, looks) -> list:
         """After the turn moves: take off conditions whose timers ran out, ask for save-ends saves that are
-        due, and tell the GM about timers dropped with a combatant or the fight (P3-D10, P3-D11)."""
+        due, and tell the GM about timers dropped with a combatant or the fight (P3-D10, P3-D11). A monster
+        whose turn starts rolls to recharge its spent actions and gets its legendary actions back (T6.28)."""
+        evs = monster_turns(s, cid, actor, tr, looks)
         for ef in list(tr.effects):                   # a condition taken off by hand drops its timer
             tok = campaign_token(s, cid, ef["token"])
             if tok is None or ef["condition"] not in conditions_of(s, tok):
                 tr.drop_effect(ef["id"])
         expired, due = tr.tick()
-        evs = []
         for ef in expired:
             tok = campaign_token(s, cid, ef["token"])
             if tok is not None and ef["condition"] in conditions_of(s, tok):
@@ -907,6 +931,26 @@ def build(app) -> APIRouter:
                 name = full_token(s, tok, looks)["name"]
                 evs.append(note(s, cid, actor, f"the timer on {name}'s {ef['condition']} condition was dropped; "
                                                "the condition stays", None))
+        return evs
+
+    def monster_turns(s, cid: int, actor: int, tr: Tracker, looks) -> list:
+        """The start of each monster's turn in the boundaries not yet ticked: recharge rolls and a full legendary
+        pool, with a line in the GM's log for each."""
+        evs = []
+        for kind, eid, _ in list(tr.fired):
+            e = tr.find(eid) if kind == "start" else None
+            tok = campaign_token(s, cid, e.get("token")) if e else None
+            if tok is None or tok.kind != "monster" or not tok.monster_state:
+                continue
+            f = MO.features(monster_data(cid, tok.monster, looks))
+            new, lines = MO.turn_start(tok.monster_state, f, lambda x: roll_dice(x).total)
+            if new == (tok.monster_state or {}) and not lines:
+                continue
+
+            def fn(name, tok=tok, new=new, lines=lines):
+                tok.monster_state = new
+                return [note(s, cid, actor, f"{name}: {line}", tok) for line in lines]
+            evs += changing(s, cid, actor, tok, looks, fn)
         return evs
 
     def settle(s, cid: int, actor: int, sv: dict, looks, tr: Tracker | None = None) -> list:
@@ -1002,6 +1046,11 @@ def build(app) -> APIRouter:
         view = views.get(sid, uid)
         return {p["id"]: p for t in views.tokens(sid) for p in [project_token(t, False, uid, view)] if p}
 
+    def is_monster(s, cid: int, tid: int) -> bool:
+        tok = s.get(Token, tid)
+        return tok is not None and tok.campaign_id == cid and tok.kind == "monster"
+
+    app.state.is_monster = is_monster
     app.state.target_of = target_of
     app.state.target_seers = target_seers
 
@@ -1405,6 +1454,9 @@ def build(app) -> APIRouter:
                     raise HTTPException(422, "a wall or a closed door is in the way")
             if "conditions" in fields:
                 fields["conditions"] = check_conditions(fields["conditions"])
+                for c in sorted(set(fields["conditions"]) - set(tok.conditions or [])):
+                    if immune(s, tok, c, looks):            # T6.27
+                        raise HTTPException(422, f"{tok.name} is immune to {c}")
             if "controllers" in fields:
                 fields["controllers"] = check_controllers(s, cid, fields["controllers"])
             if "art" in fields:
@@ -1493,6 +1545,90 @@ def build(app) -> APIRouter:
                                            "multiplier": mult}, "gm")))
                 evs.append(as_dict(append(s, cid, user.id, "damage.applied", {"card_id": key}, "players")))
             return {**(after if gm else seen(after, user.id, Views(s, looks))), "applied": applied}, evs
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    # --- a monster's stat block and its state (T6.26, T6.28) ------------------------------------------------
+    def monster_token(s, cid: int, tid: int, looks) -> tuple[Token, dict, dict]:
+        tok = token_of(s, cid, tid)
+        if tok.kind != "monster" or not tok.monster:
+            raise HTTPException(422, "that token isn't a monster")
+        data = monster_data(cid, tok.monster, looks)
+        return tok, data, MO.features(data)
+
+    def spend(s, cid: int, actor: int, tok: Token, f: dict, op: str, action: str | None, looks) -> list:
+        """Change a monster token's state inside a write; returns the token's events."""
+        def fn(name):
+            if op == "use" and action and action.startswith("legendary:"):
+                legendary_allowed(s, cid, tok, name)
+            try:
+                tok.monster_state = MO.reset(tok.monster_state) if op == "reset" else \
+                    (MO.use if op == "use" else MO.undo)(tok.monster_state, f, action)
+            except MO.Unknown as e:
+                raise HTTPException(422, str(e))
+            except MO.Refused as e:
+                raise HTTPException(409, str(e))
+            return []
+        return changing(s, cid, actor, tok, looks, fn)
+
+    def legendary_allowed(s, cid: int, tok: Token, name: str) -> None:
+        """SRD 5.1, Legendary Actions: one at a time, at the end of another creature's turn, and none while
+        incapacitated (review M8). Refused with the rule."""
+        if INCAPACITATING & set(conditions_of(s, tok)):
+            raise HTTPException(409, f"{name} is incapacitated and can't take legendary actions")
+        st = s.get(TableState, cid)
+        cur = Tracker(st.initiative).current() if st is not None else None
+        if cur is not None and Tracker(st.initiative).active and cur.get("token") == tok.id:
+            raise HTTPException(409, f"it's {name}'s own turn: legendary actions are taken at the end of another "
+                                     "creature's turn")
+
+    def monsters_rest(s, cid: int, actor: int, fn, ids: set[int] | None = None) -> list:
+        """Change every monster token's state in the campaign (or those in `ids`) with `fn`; returns events."""
+        evs = []
+        q = select(Token).where(Token.campaign_id == cid, Token.kind == "monster")
+        looks = Looks(cid)
+        for tok in s.scalars(q):
+            if (ids is not None and tok.id not in ids) or not tok.monster_state:
+                continue
+            new = fn(tok.monster_state)
+            if new != tok.monster_state:
+                evs += changing(s, cid, actor, tok, looks, lambda _n, tok=tok, new=new: setattr(tok, "monster_state", new))
+        return evs
+
+    # a long rest gives monsters their day back too (review M9)
+    app.state.monsters_long_rest = lambda s, cid, actor: monsters_rest(s, cid, actor, MO.long_rest)
+
+    @r.get("/tokens/{tid}/monster")
+    def monster_block(cid: int, tid: int, user: User = Depends(current_user)):
+        """A monster token's stat block for GMs, with what the table can do with it and the token's state."""
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+        with db.session() as s:
+            tok, data, f = monster_token(s, cid, tid, looks)
+            return {"token": full_token(s, tok, looks), "data": data, "features": f, "state": dict(tok.monster_state or {})}
+
+    @r.post("/tokens/{tid}/monster")
+    async def monster_use(cid: int, tid: int, body: MonsterUse, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        if body.op in ("use", "undo") and not body.action:
+            raise HTTPException(422, "name the action")
+        if body.op == "exhaustion" and body.level is None:
+            raise HTTPException(422, "give the exhaustion level, 0 to 6")
+        looks = Looks(cid)
+
+        def save(s):
+            tok, _, f = monster_token(s, cid, tid, looks)
+            if body.op == "exhaustion":
+                level = body.level
+
+                def fn(_n):
+                    st_ = {k: v for k, v in (tok.monster_state or {}).items() if k != "exhaustion"}
+                    tok.monster_state = {**st_, **({"exhaustion": level} if level else {})}
+                evs = changing(s, cid, user.id, tok, looks, fn)
+            else:
+                evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks)
+            return {"state": dict(tok.monster_state or {}), "token": full_token(s, tok, looks)}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -1693,6 +1829,8 @@ def build(app) -> APIRouter:
         def fn(s, tr: Tracker):
             tok = token_of(s, cid, body.token)
             cond, = check_conditions([body.condition])
+            if immune(s, tok, cond, looks):
+                raise HTTPException(422, f"{tok.name} is immune to {cond}")
             anchor = body.anchor
             if anchor is None and body.kind == "save":
                 anchor = next((e["id"] for e in tr.entries if e.get("token") == tok.id), None)
@@ -1822,7 +1960,12 @@ def build(app) -> APIRouter:
     @r.post("/initiative/end")
     async def init_end(cid: int, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
-        return await change_initiative(cid, user, True, lambda s, tr: tr.end())
+        def fn(s, tr):
+            # recharge actions ready and legendary pools full for the next fight; uses today stay (review M9)
+            evs = monsters_rest(s, cid, user.id, MO.end_of_combat, {e["token"] for e in tr.entries if e.get("token")})
+            tr.end()
+            return evs
+        return await change_initiative(cid, user, True, fn)
 
     def leave_combat(s, cid: int, actor: int, char_ids: set[int]) -> list:
         """Inside a write: take these characters' tokens out of the running tracker, as a rest does (T4.8)."""
@@ -2179,12 +2322,24 @@ def build(app) -> APIRouter:
         """A save as GMs see it, or as player `uid` does: the tokens they can see, with each one's success
         or failure, and the numbers only for PCs (P3-D9). None when they see none of its tokens, so a save
         on hidden things doesn't show its label, DC or damage (review C4)."""
-        if uid is None:
-            return sv
+        if uid is None:                         # GMs: Legendary Resistance uses left, counted now (review M10)
+            out = {**sv, "entries": [dict(e) for e in sv["entries"]]}
+            for e in out["entries"]:
+                if e.get("lr") is not None:
+                    tok = s.get(Token, e["token"])
+                    left = resistance_left(tok, MO.features(monster_data(cid, tok.monster, Looks(cid)))) \
+                        if tok is not None and tok.kind == "monster" else 0
+                    if left > 0:
+                        e["lr"] = left
+                    else:
+                        e.pop("lr")
+            return out
         if sv.get("gm_only"):
             return None
         seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
         out = {k: v for k, v in sv.items() if k not in ("entries", "link")}
+        if out.get("damage"):                   # the amount, not the monster's dice or roll (review M2)
+            out["damage"] = {k: v for k, v in out["damage"].items() if k in ("amount", "type", "magical")}
         out["entries"] = []
         for e in sv["entries"]:
             t = seen_now.get(e["token"])
@@ -2195,6 +2350,10 @@ def build(app) -> APIRouter:
                 tok = s.get(Token, e["token"])
                 pe.update(roll=e["roll"], applied=e["applied"],
                           can_roll=e["roll"] is None and uid in pc_controllers(s, tok))
+                if e.get("advantage"):
+                    pe["advantage"] = True
+            if e.get("condition") and e["condition"] != "immune":     # an immunity is stat block data (M3)
+                pe["condition"] = e["condition"]
             out["entries"].append(pe)
         return out if out["entries"] else None
 
@@ -2226,20 +2385,44 @@ def build(app) -> APIRouter:
         st.saves = [x for i, x in enumerate(allx) if i not in drop]
         return [x for i, x in enumerate(allx) if i in drop]
 
+    def resistance_left(tok: Token, f: dict) -> int:
+        if not f["resistance"]:
+            return 0
+        return f["resistance"] - (tok.monster_state or {}).get("used", {}).get(f["resistance_key"], 0)
+
     def new_save(s, cid: int, actor: int, toks: list[Token], ability: str, dc: int, label: str, looks,
                  half: bool = False, damage: dict | None = None, link: dict | None = None,
-                 gm_only: bool = False, tr: Tracker | None = None) -> tuple[dict, list]:
-        """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11)."""
+                 gm_only: bool = False, tr: Tracker | None = None, condition: str | None = None,
+                 advantage: set[int] = frozenset()) -> tuple[dict, list]:
+        """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11). A monster
+        rolls with the mode its conditions and the GM's advantage tick give it, and fails a Str or Dex save
+        on its own while paralyzed, petrified, stunned or unconscious; a failure it could turn into a success
+        with Legendary Resistance says how many uses are left, for GMs (T6.27, T6.28)."""
         entries = []
         for tok in toks:
             full = full_token(s, tok, looks)
             e = {"token": tok.id, "name": full["name"], "kind": tok.kind,
                  "bonus": save_bonus(s, tok, ability, looks), "roll": None, "success": None, "applied": None}
             if tok.kind == "monster":             # monsters roll where their numbers live (P3-D9)
-                roll_save(e, dc)
+                mode, auto = MO.save_mode(conditions_of(s, tok), ability, tok.id in advantage,
+                                          int((tok.monster_state or {}).get("exhaustion") or 0))
+                if auto:
+                    e["roll"], e["success"] = {"auto": auto, "text": f"fails automatically ({auto})"}, False
+                else:
+                    roll_save(e, dc, mode)
+                if mode != "normal":
+                    e["mode"] = mode
+                if e["success"] is False and not link:
+                    left = resistance_left(tok, MO.features(monster_data(cid, tok.monster, looks)))
+                    if left > 0:
+                        e["lr"] = left
+            elif tok.id in advantage:
+                e["advantage"] = True
             entries.append(e)
         sv = {"id": secrets.token_hex(4), "by": actor, "ability": ability, "dc": dc, "label": label, "half": half,
               "damage": damage, "entries": entries}
+        if condition:
+            sv["condition"] = condition
         if link:
             sv["link"] = link
         if gm_only:
@@ -2258,6 +2441,15 @@ def build(app) -> APIRouter:
             raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
         if (body.tokens is None) == (body.template is None) or (body.tokens is not None and not body.tokens):
             raise HTTPException(422, "pick the tokens, or a template")
+        if body.damage and (body.damage.amount is None) == (body.damage.dice is None):
+            raise HTTPException(422, "a save's damage is an amount or dice")
+        if body.damage and body.damage.dice is not None:
+            try:
+                parse_dice(body.damage.dice)
+            except DiceError as e:
+                raise HTTPException(422, f"the save's damage: {e}")
+        if body.condition is not None and body.condition not in MO._SAVE_CONDITIONS:
+            raise HTTPException(422, f"a condition is one of {', '.join(MO._SAVE_CONDITIONS)}")
         looks = Looks(cid)
 
         def save(s):
@@ -2276,8 +2468,21 @@ def build(app) -> APIRouter:
             else:
                 ids = list(dict.fromkeys(body.tokens))
             toks = [token_of(s, cid, tid) for tid in ids]
-            return new_save(s, cid, user.id, toks, body.ability, body.dc, body.label, looks, half=body.half,
-                            damage=body.damage.model_dump() if body.damage else None)
+            if set(body.advantage) - set(ids):
+                raise HTTPException(422, "advantage is ticked for tokens in the save")
+            evs = []
+            if body.source is not None:            # the action is spent, or the save is refused (T6.28)
+                src, _, f = monster_token(s, cid, body.source.token, looks)
+                evs += spend(s, cid, user.id, src, f, "use", body.source.action, looks)
+            dmg = None
+            if body.damage:
+                dmg = body.damage.model_dump(exclude_none=True)
+                if body.damage.dice is not None:   # rolled here, once, for everyone in the save
+                    r = roll_dice(body.damage.dice)
+                    dmg.update(amount=max(0, r.total), roll=r.text[:200])     # never a heal (review M5)
+            sv, more = new_save(s, cid, user.id, toks, body.ability, body.dc, body.label, looks, half=body.half,
+                                damage=dmg, condition=body.condition, advantage=set(body.advantage))
+            return sv, evs + more
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
@@ -2302,7 +2507,10 @@ def build(app) -> APIRouter:
                 raise HTTPException(404, "that token isn't in this save")
             if e["roll"] is not None:
                 raise HTTPException(409, "that save has been rolled")
-            roll_save(e, sv["dc"], body.mode)
+            mode = body.mode
+            if e.get("advantage"):                  # the GM's tick (T6.27), against the roller's own choice
+                mode = {"normal": "advantage", "disadvantage": "normal"}.get(mode, mode)
+            roll_save(e, sv["dc"], mode)
             more = settle(s, cid, user.id, sv, Looks(cid))
             store_save(st, sv)
             return save_view(s, cid, sv, None if gm else user.id), more + save_events(s, cid, user.id, sv)
@@ -2313,31 +2521,85 @@ def build(app) -> APIRouter:
     @r.post("/saves/{sid}/apply")
     async def apply_save(cid: int, sid: str, user: User = Depends(current_user)):
         """Damage for every rolled entry not yet applied: in full on a failure, halved (or none) on a
-        success, then through each token's defences."""
+        success, then through each token's defences. A save's condition goes on each token that failed,
+        unless it's immune (T6.27)."""
         require_role(app, user, cid, GM)
         looks = Looks(cid)
 
         def save(s):
             st = state(s, cid)
             sv = json.loads(json.dumps(find_save(st, sid)))
-            dmg = sv.get("damage")
-            if not dmg:
-                raise HTTPException(422, "this save has no damage")
+            dmg, cond = sv.get("damage"), sv.get("condition")
+            if not dmg and not cond:
+                raise HTTPException(422, "this save has no damage or condition")
             todo = [e for e in sv["entries"] if e["roll"] is not None and e["applied"] is None]
             if not todo:
-                raise HTTPException(409, "nothing to apply: every rolled save has had its damage")
+                raise HTTPException(409, "nothing to apply: every rolled save has been applied")
             evs = []
             for e in todo:
                 tok = s.get(Token, e["token"])
                 before = full_token(s, tok, looks) if tok is not None and tok.campaign_id == cid else None
-                if before is None or before["hp"] is None:
-                    e["applied"] = 0
+                e["applied"] = 0
+                if before is None:
                     continue
-                amount = SV.damage_taken(dmg["amount"], e["success"], sv["half"])
-                _, used, _, _, more = hurt(s, cid, user.id, tok, before, amount, dmg.get("type"),
-                                          bool(dmg.get("magical")), None, looks)
-                e["applied"] = used
-                evs += more
+                if dmg and before["hp"] is not None:
+                    amount = SV.damage_taken(dmg["amount"], e["success"], sv["half"])
+                    _, e["applied"], _, _, more = hurt(s, cid, user.id, tok, before, amount, dmg.get("type"),
+                                                       bool(dmg.get("magical")), None, looks)
+                    evs += more
+                if cond and e["success"] is False:
+                    evs += put_condition(s, cid, user.id, tok, cond, looks, e)
+            store_save(st, sv)
+            return sv, evs + save_events(s, cid, user.id, sv)
+        out, evs = await db.write(save)
+        await emit(cid, evs)
+        return out
+
+    def immune(s, tok: Token, cond: str, looks) -> bool:
+        return tok.kind == "monster" and MO.immune_to(monster_data(tok.campaign_id, tok.monster, looks), cond)
+
+    def put_condition(s, cid: int, actor: int, tok: Token, cond: str, looks, e: dict) -> list:
+        """A failed save's condition on a token, unless it's immune; `e` (the save entry) notes which."""
+        if immune(s, tok, cond, looks):
+            e["condition"] = "immune"
+            return []
+        e["condition"] = cond
+        if cond in conditions_of(s, tok):
+            return []
+        return changing(s, cid, actor, tok, looks,
+                        lambda name: set_conditions(s, cid, actor, tok, set(conditions_of(s, tok)) | {cond}, name))
+
+    class Resist(BaseModel):
+        model_config = {"extra": "forbid"}
+        token: int = Field(ge=1, le=2**31 - 1)
+
+    @r.post("/saves/{sid}/legendary")
+    async def legendary_resistance(cid: int, sid: str, body: Resist, user: User = Depends(current_user)):
+        """The GM's choice for a monster that failed a save (T6.28): Legendary Resistance makes it a success and
+        spends a use."""
+        require_role(app, user, cid, GM)
+        looks = Looks(cid)
+
+        def save(s):
+            st = state(s, cid)
+            sv = json.loads(json.dumps(find_save(st, sid)))
+            e = next((x for x in sv["entries"] if x["token"] == body.token), None)
+            if e is None:
+                raise HTTPException(404, "that token isn't in this save")
+            tok, _, f = monster_token(s, cid, body.token, looks)
+            if not f["resistance"]:
+                raise HTTPException(422, f"{e['name']} has no Legendary Resistance")
+            if e["success"] is not False:
+                raise HTTPException(409, "that save didn't fail")
+            if e["applied"] is not None:
+                raise HTTPException(409, "that save has been applied")
+            if sv.get("link"):
+                raise HTTPException(409, "that save has settled already")
+            evs = spend(s, cid, user.id, tok, f, "use", f["resistance_key"], looks)
+            e.update(success=True, lr_used=True)
+            e.pop("lr", None)
+            left = resistance_left(tok, f)
+            evs.append(note(s, cid, user.id, f"{e['name']} uses Legendary Resistance and succeeds ({left} left)", tok))
             store_save(st, sv)
             return sv, evs + save_events(s, cid, user.id, sv)
         out, evs = await db.write(save)

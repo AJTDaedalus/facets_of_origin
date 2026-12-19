@@ -3,12 +3,13 @@
   import StatBlock from "./StatBlock.svelte";
   import SpellCard from "./SpellCard.svelte";
 
-  let { entry, roll }: { entry: { kind: string; source: string; data: Record<string, any> }; roll: Roller } = $props();
+  let { entry, roll, campaign }: { entry: { kind: string; source: string; data: Record<string, any> }; roll: Roller;
+                                   campaign?: number } = $props();
   const d = $derived(entry.data);
 </script>
 
 {#if entry.kind === "monster"}
-  <StatBlock {d} {roll} />
+  <StatBlock {d} {roll} {campaign} />
 {:else if entry.kind === "spell"}
   <SpellCard {d} {roll} />
 {:else}

@@ -196,6 +196,8 @@ class Token(Base):
     color: Mapped[str] = mapped_column(String(7), default="#8a5a2b")
     vision: Mapped[dict] = mapped_column(JSON, default=dict)               # darkvision, blindsight, light
     concentration: Mapped[str | None] = mapped_column(String(80), default=None)   # a PC's is on its sheet
+    # a monster's spent recharge actions, uses today and legendary actions this round (T6.28)
+    monster_state: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Explored(Base):
