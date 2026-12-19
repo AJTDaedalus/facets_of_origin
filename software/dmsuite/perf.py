@@ -73,6 +73,8 @@ class Table:
         (camps / "perf" / "maps" / "dungeon.dd2vtt").write_text(json.dumps(dungeon()))
         app = create_app(Settings(data_dir=root / "data", campaign_roots=[camps], login_rate_limit="10000/minute",
                                   bcrypt_rounds=4, _env_file=None))
+        from dmsuite.server.main import tune_gc
+        tune_gc()                      # as `serve` does (T5.9)
         self.app, self.client = app, TestClient(app)
         self.client.__enter__()
         self.sent: list[dict] = []
