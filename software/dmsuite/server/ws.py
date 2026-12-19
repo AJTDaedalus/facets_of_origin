@@ -16,6 +16,9 @@ or {"type": "error", "cid", "message"}:
       "mode": "adv" | "dis" puts advantage or disadvantage on the roll's one d20 (P6-D3). A damage card's
       "crit": true doubles its dice; an attack card's "damage": [{expr, type?, magical?}, ...] rides along for the
       log's Damage button (P6-D4).
+  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?}   a spell from a sheet (T6.17):
+      the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves the
+      sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
@@ -312,6 +315,66 @@ class Hub:
             await self.broadcast(cid, ev)
         return evs[-1]["seq"]
 
+    async def roll(self, conn: Conn, viewer: Viewer, msg: dict, extra_card: dict | None = None) -> int:
+        if viewer.role == "spectator":
+            raise CommandError("spectators can't roll")
+        mode = msg.get("mode") or None
+        try:
+            expr = with_mode(str(msg.get("expr", ""))[:300], mode if mode is None or isinstance(mode, str) else "?")
+            if wants_crit(msg.get("card")):
+                expr = crit_dice(expr)
+            result = roll(expr)
+        except DiceError as e:
+            raise CommandError(str(e)) from None
+        target = None
+        if target_id(msg.get("card")) is not None:
+            with self.app.state.db.session() as s:
+                target = self.app.state.target_of(s, conn.campaign_id, viewer.user_id, viewer.is_gm,
+                                                  target_id(msg.get("card")))
+            if target is None:
+                raise CommandError("no such target")
+        elif isinstance(msg.get("card"), dict) and isinstance(msg["card"].get("target"), bool):
+            raise CommandError("a card's target is a name or a token id")
+        card = roll_card(msg.get("card"), result.parts, result.expr, target, result.total)
+        if card and extra_card:                       # a cast's own fields (T6.17), from the server
+            card.update(extra_card)
+        secret = bool(msg.get("secret"))
+        audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
+        dice = sum(len(p["dice"]) for p in result.parts)
+        payload = {"expr": result.expr, "label": str(msg.get("label", ""))[:MAX_LABEL], "total": result.total,
+                   "text": result.text if len(result.text) <= 600 else result.text[:597] + "...",
+                   "secret": secret}
+        if mode:
+            payload["mode"] = mode
+        if dice <= ROLL_DETAIL_MAX:
+            payload["parts"] = result.parts
+        if card and target is not None:
+            # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
+            # one who can't gets the bare roll, so a hidden token isn't named
+            # a GM's attack keeps its damage dice from players too (review F3)
+            hide = {"ac"} | ({"damage"} if viewer.is_gm else set())
+            cut = {**payload, "card": {k: v for k, v in card.items() if k not in hide}}
+            blind = {**payload, "card": {k: v for k, v in card.items()
+                                         if k not in hide | {"hit", "target", "target_id"}}}
+            payload["card"] = card
+            copies = [(payload, "gm")]
+            if not secret:
+                with self.app.state.db.session() as s:
+                    everyone, seers = self.app.state.target_seers(s, conn.campaign_id, target["id"])
+                if seers >= set(everyone):
+                    copies.append((cut, "players"))
+                else:
+                    copies += [(cut if u in seers else blind, f"u:{u}") for u in everyone]
+            elif not viewer.is_gm:
+                copies.append((cut, f"u:{viewer.user_id}"))
+            return await self.record_many(conn, "roll", copies)
+        if card:
+            payload["card"] = card
+            if viewer.is_gm and "damage" in card and audience == "all":
+                shown = {**payload, "card": {k: v for k, v in card.items() if k != "damage"}}
+                return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
+        return await self.record(conn, "roll", payload, audience)
+
     async def command(self, conn: Conn, msg: dict) -> int | None:
         kind = msg.get("type")
         if kind == "ping":
@@ -329,62 +392,22 @@ class Hub:
             audience = "all" if to == "all" else f"gm+{viewer.user_id}"
             return await self.record(conn, "chat", {"text": text, "to": to}, audience)
         if kind == "roll":
+            return await self.roll(conn, viewer, msg)
+        if kind == "cast":
+            # a spell from the sheet (T6.17): the slot is spent and the sheet saved first, then its one card
             if viewer.role == "spectator":
-                raise CommandError("spectators can't roll")
-            mode = msg.get("mode") or None
+                raise CommandError("spectators can't cast")
+            from fastapi import HTTPException
             try:
-                expr = with_mode(str(msg.get("expr", ""))[:300], mode if mode is None or isinstance(mode, str) else "?")
-                if wants_crit(msg.get("card")):
-                    expr = crit_dice(expr)
-                result = roll(expr)
-            except DiceError as e:
-                raise CommandError(str(e)) from None
-            target = None
-            if target_id(msg.get("card")) is not None:
-                with self.app.state.db.session() as s:
-                    target = self.app.state.target_of(s, conn.campaign_id, viewer.user_id, viewer.is_gm,
-                                                      target_id(msg.get("card")))
-                if target is None:
-                    raise CommandError("no such target")
-            elif isinstance(msg.get("card"), dict) and isinstance(msg["card"].get("target"), bool):
-                raise CommandError("a card's target is a name or a token id")
-            card = roll_card(msg.get("card"), result.parts, result.expr, target, result.total)
-            secret = bool(msg.get("secret"))
-            audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
-            dice = sum(len(p["dice"]) for p in result.parts)
-            payload = {"expr": result.expr, "label": str(msg.get("label", ""))[:MAX_LABEL], "total": result.total,
-                       "text": result.text if len(result.text) <= 600 else result.text[:597] + "...",
-                       "secret": secret}
-            if mode:
-                payload["mode"] = mode
-            if dice <= ROLL_DETAIL_MAX:
-                payload["parts"] = result.parts
-            if card and target is not None:
-                # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
-                # one who can't gets the bare roll, so a hidden token isn't named
-                # a GM's attack keeps its damage dice from players too (review F3)
-                hide = {"ac"} | ({"damage"} if viewer.is_gm else set())
-                cut = {**payload, "card": {k: v for k, v in card.items() if k not in hide}}
-                blind = {**payload, "card": {k: v for k, v in card.items()
-                                             if k not in hide | {"hit", "target", "target_id"}}}
-                payload["card"] = card
-                copies = [(payload, "gm")]
-                if not secret:
-                    with self.app.state.db.session() as s:
-                        everyone, seers = self.app.state.target_seers(s, conn.campaign_id, target["id"])
-                    if seers >= set(everyone):
-                        copies.append((cut, "players"))
-                    else:
-                        copies += [(cut if u in seers else blind, f"u:{u}") for u in everyone]
-                elif not viewer.is_gm:
-                    copies.append((cut, f"u:{viewer.user_id}"))
-                return await self.record_many(conn, "roll", copies)
-            if card:
-                payload["card"] = card
-                if viewer.is_gm and "damage" in card and audience == "all":
-                    shown = {**payload, "card": {k: v for k, v in card.items() if k != "damage"}}
-                    return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
-            return await self.record(conn, "roll", payload, audience)
+                spec = await self.app.state.cast_spell(conn.campaign_id, viewer.user_id, msg)
+            except HTTPException as e:
+                raise CommandError(str(e.detail)) from None
+            if spec is None:
+                return None
+            out = {"expr": spec["expr"], "label": spec["label"], "card": spec["card"]}
+            if spec["d20"] and msg.get("mode"):
+                out["mode"] = msg["mode"]
+            return await self.roll(conn, viewer, out, extra_card=spec["extra"])
         if kind == "point":
             if viewer.role == "spectator":
                 raise CommandError("spectators can't ping the map")         # review K3

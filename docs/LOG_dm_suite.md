@@ -882,3 +882,79 @@ co-DM's screen in the GM's version, secret blocks and all. It now loads the play
 the confirm dialog refocuses a replacing question and ignores the tail of a double click, secret buttons read as
 text, and Escape closes a dialog before the Screen drawer. P5, P6, P8 and P10 are noted in the review.
 
+
+
+## Phase 6.5a: a live sheet (T6.16–T6.20), 2026-12-19
+
+Under P6-D8 the server works out the sheet's numbers from what the player chose, on `feat/dmsuite-p6-sheet`.
+Most of the rules live in a new `rules5e/play.py`, and `derive` gains `spells`, `spell_limits`,
+`class_resources`, `roll_modes`, `features`, `versatile`, `carried` and `attuned`.
+
+- **T6.16:** a spell on the sheet can name its class (`Spell.cls`). Without one it goes to the first casting
+  class whose list has it. Clerics, druids and wizards prepare level + modifier and paladins half their level +
+  Cha, at least one, and none before paladin 2. Bards, rangers, sorcerers and warlocks count against the SRD
+  table, and cantrips count on their own. A write is refused, with the reason, when a spell is unknown, off the
+  class list or above the level the class learns, or when a count goes over its limit. The count check only
+  fires when the count went up, so a lower limit (a lower score, a level the GM took back) doesn't trap a list
+  that was right before. A wizard's unprepared spells are the spellbook. The sheet lists spells by level with
+  ritual and concentration marks, a prepared box, the count against the limit and the reason a spell can't be
+  cast. Each name opens its spell card, and an "Add spells" search runs on the compendium filtered to the class.
+- **T6.17:** casting is a new WS command, `cast` (`char`, `spell`, `level` or `pact` or `ritual`, `mode`). The
+  server checks it, spends the slot, sets concentration on the sheet (a new spell ends the old, with a log line)
+  and saves through `character_changed`. It then rolls through the same code as `roll`, so targets, modes and
+  the GM's hidden damage behave the same way. A spell attack is an attack card carrying its damage at the slot
+  or character level, so the log's Damage button and crits work. A save spell with damage is a damage card with
+  `dc` and `dc_type`. A healing spell rolls its dice with the modifier, and anything else is one log line. The
+  roll's label names the slot ("level 2 slot", "pact slot, level 2", "as a ritual", "cantrip"). The roll path
+  in `ws.py` became `Hub.roll()` so both commands use it. A mode on a spell that has no attack is refused before
+  anything is spent. The sheet's Cast opens a dialog listing the free slots (and the ritual option), and a
+  cantrip casts straight away.
+- **T6.18:** `class_resources` derives rage, bardic inspiration (Cha, its die, short rest from bard 5),
+  channel divinity (cleric and paladin share one pool), wild shape, second wind, action surge, indomitable, ki,
+  divine sense, lay on hands, sorcery points and arcane recovery from SRD class data, with the refill. Uses
+  spent are stored apart, in `Sheet.class_resources_used` keyed by resource id, so a level change re-derives
+  the maxima and the player's own `resources` stay as they were. `POST .../resources/{id}` spends or restores
+  (`amount` for lay on hands), refuses going below zero or over the maximum, and logs a line. Rests refill by
+  the rule, and sorcery points at sorcerer 20 get 4 back on a short rest ("long, and part on short"). The sheet
+  shows pips, the count, the refill, Use and +1, and the player's own resources with an add form.
+- **T6.19:** features up to each class's and subclass's level come from the SRD with their text, folded.
+  Attacks show versatile damage as its own button, and everyone gets an unarmed strike, so a fighter made in
+  the builder without a weapon still has an attack row. Weapons can be added and removed on the sheet. The
+  inventory shows the weight carried (items, worn armour, shield and weapons) against Str × 15.
+- **T6.20:** `inspiration` moves only through `POST .../inspiration`: the GM grants it and the player or a GM
+  spends it, each with a log line. A PUT keeps the stored value, as it does for `class_resources_used`. Items
+  have `attuned`, and a fourth is refused with the reason. `roll_modes` gives the mode for attacks, checks and
+  each save from the conditions and exhaustion, with the reason. The sheet sends it with each roll, the switch
+  and the condition cancel each other as the rules say, and each button says "disadvantage" or "advantage"
+  with the reason in its title. A line under the stats names the conditions and what they do. The damage
+  defences fold into one "Resistances and immunities" line that lists what's set.
+
+The sheet reloads when the server changes it: a rest, a spend, a cast, inspiration, loot or a level all bump a
+counter in `CampaignPage`. A checkbox the server refuses (a fifth prepared spell, a fourth attunement) goes back
+to unticked, and removing a spell asks first. Order on the sheet: the header with inspiration, the stats with
+HP, the conditions line, then attacks and resources side by side, spells, abilities and skills, conditions, and
+the folded sections.
+
+Design calls P6-D8 didn't settle:
+
+- Superiority dice aren't derived, because the Battle Master isn't in SRD 5.1. A pack subclass can carry them
+  once T6.21 adds `resources` to packs.
+- Arcane Recovery is tracked as one use per day. Picking which slots come back is left to the player.
+- Cleric and paladin Channel Divinity is one pool, taking the larger number.
+- Spends and inspiration are separate routes, and a sheet PUT keeps their stored values, so a stale page can't
+  undo them.
+- Cast has no target picker yet. The server accepts a target on the roll path, but the sheet doesn't send one.
+
+Tests: `tests/dmsuite/test_p6_sheet.py` (94 tests) covers resource tables per class at levels 1, 5, 11 and 20,
+refills, the spend route and who may use it, prepared and known limits, cantrips, class lists and spell levels,
+casting with upcasting, pact slots, rituals, concentration, healing and modes, the builder fighter's attack,
+versatile damage, features, weight, inspiration, attunement, roll modes and an old stored sheet loading.
+`test_phase6_sheet` is the new browser flow. Bram prepares spells and casts Magic Missile with a level 2 slot,
+and both other screens see the one card. Aria spends Second Wind and the DM's short rest refills it on her open
+sheet. She attunes three items and is refused a fourth. The DM grants inspiration and she spends it, and her
+attack while poisoned rolls `2d20kl1`.
+
+What I looked at: Playwright screenshots of a wizard 5 and a fighter (desktop and 375 px), the cast dialog on
+both, and the log after a cast. Those showed that the log card didn't give the DC, so the card now shows
+"DC 14 DEX save" and a concentration mark. They also showed long reasons wrapping the attack buttons and spell
+rows on a phone, so the buttons now carry one word and spell rows became a grid.

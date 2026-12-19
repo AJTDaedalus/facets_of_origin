@@ -1,10 +1,11 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import type { Roller } from "../lib/fmt";
+  import type { Caster, Roller } from "../lib/fmt";
   import NewCharacter from "./NewCharacter.svelte";
   import CharacterSheet from "./CharacterSheet.svelte";
 
-  let { campaign, me, isGm, roll }: { campaign: number; me: number; isGm: boolean; roll: Roller } = $props();
+  let { campaign, me, isGm, roll, cast, changes = 0 }:
+    { campaign: number; me: number; isGm: boolean; roll: Roller; cast?: Caster; changes?: number } = $props();
   type Row = { id: number; name: string; owner: number; classes: string; level: number };
   let rows = $state<Row[]>([]);
   let open = $state<number | null>(null);
@@ -32,7 +33,7 @@
     {#if creating}
       <NewCharacter {campaign} onCreated={(id) => { creating = false; open = id; load(); }} />
     {:else if open}
-      <CharacterSheet {campaign} id={open} {roll} onChanged={load} />
+      <CharacterSheet {campaign} id={open} {roll} {cast} {changes} {isGm} onChanged={load} />
     {:else if !loading}
       <p class="muted">{rows.length ? "Pick a character, or make a new one." : "No characters yet. Make one with New character."}</p>
     {/if}

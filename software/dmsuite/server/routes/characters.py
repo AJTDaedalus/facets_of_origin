@@ -1,10 +1,16 @@
 """Character routes (TASKS T1.6): the owner and GMs read and edit full sheets; other members see a summary."""
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from dmsuite.rules5e import advancement as A
-from dmsuite.rules5e.sheet import Lookup, Sheet, SheetError, check_references, derive, settle, subclass_belongs
+from typing import Literal
+
+from fastapi import Body
+
+from dmsuite.rules5e import play as P
+from dmsuite.rules5e.sheet import (Lookup, Sheet, SheetError, check_choices, check_references, derive, settle,
+                                   subclass_belongs)
 from dmsuite.server.auth import current_user
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.storage.models import Campaign, Character, User
@@ -23,10 +29,11 @@ def build(app) -> APIRouter:
         app.state.packs.ensure(cid, Path(c.folder))
         return Lookup(app.state.compendium, app.state.packs, cid)
 
-    def parse(raw: dict, look: Lookup) -> Sheet:
+    def parse(raw: dict, look: Lookup, old: Sheet | None = None) -> Sheet:
         try:
             sheet = Sheet.model_validate(raw)
             check_references(sheet, look)
+            check_choices(sheet, look, old)
         except ValidationError as e:
             raise HTTPException(422, "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()))
         except SheetError as e:
@@ -78,6 +85,9 @@ def build(app) -> APIRouter:
         sheet = parse(raw, look)
         if m.role not in GM and (sheet.xp or sheet.levels_granted):
             raise HTTPException(403, "XP and granted levels come from the GM")       # review P1
+        # spends and inspiration move only through their routes (T6.18, T6.20); a new sheet has none
+        sheet = sheet.model_copy(update={"class_resources_used": {},
+                                         "inspiration": sheet.inspiration and m.role in GM})
         sheet = settle(sheet, derive(sheet, look), new=True)
 
         def add(s):
@@ -100,14 +110,17 @@ def build(app) -> APIRouter:
     async def edit(cid: int, char_id: int, body: Edit, user: User = Depends(current_user)):
         ch, role = load(cid, char_id, user, write=True)
         look = lookup(cid)
-        sheet = parse(body.sheet, look)
         old = Sheet.model_validate(ch.sheet)
+        sheet = parse(body.sheet, look, old)
         if role not in GM and [c.model_dump() for c in sheet.classes] != [c.model_dump() for c in old.classes]:
             raise HTTPException(403, "players change classes and levels through Level up; GMs can edit them directly")
         if ch.version != body.version:                # stale first, so the player is told to reload (review P6)
             raise HTTPException(409, "someone else changed this sheet; reload it and try again")
         if role not in GM and (sheet.xp, sheet.levels_granted) != (old.xp, old.levels_granted):
             raise HTTPException(403, "XP and granted levels come from the GM")       # T4.10
+        # spent class resources and inspiration move only through their routes (T6.18, T6.20)
+        sheet = sheet.model_copy(update={"class_resources_used": old.class_resources_used,
+                                         "inspiration": old.inspiration})
         sheet = settle(sheet, derive(sheet, look), new=False)
 
         def save(s):
@@ -201,6 +214,122 @@ def build(app) -> APIRouter:
         for ev in evs:
             await app.state.hub.broadcast(cid, ev)
         return full(row, look)
+
+    # --- the sheet in play (T6.17, T6.18, T6.20): server-side changes, each with a line in the log --------------
+    def note(s, cid: int, actor: int, char_id: int, text: str) -> dict:
+        from dmsuite.table.events import append, as_dict
+        return as_dict(append(s, cid, actor, "note", {"text": text, "char": char_id}, "all"))
+
+    async def play(cid: int, char_id: int, user: User, fn) -> dict:
+        """Load the sheet in the write, let `fn(sheet, derived)` return (sheet after, log text), save it with
+        a version bump and the token notices, and log the text for the table."""
+        ch, role = load(cid, char_id, user, write=True)
+        look = lookup(cid)
+
+        def save(s):
+            row = s.get(Character, char_id)
+            try:
+                sheet = Sheet.model_validate(row.sheet)
+            except ValidationError:
+                raise HTTPException(409, f"{row.name}'s sheet doesn't validate; fix it on the sheet first")
+            after, text = fn(sheet, derive(sheet, look), role)
+            after = settle(after, derive(after, look), new=False)
+
+            def change():
+                row.sheet, row.name, row.version = after.model_dump(), after.name, row.version + 1
+            evs = app.state.character_changed(s, cid, user.id, char_id, change)
+            return row, evs + ([note(s, cid, user.id, char_id, text)] if text else [])
+        row, evs = await db.write(save)
+        for ev in evs:
+            await app.state.hub.broadcast(cid, ev)
+        return full(row, look)
+
+    class Spend(BaseModel):
+        action: Literal["spend", "restore"]
+        amount: int = Field(1, ge=1, le=200)
+
+    @r.post("/{char_id}/resources/{rid}")
+    async def resource(cid: int, char_id: int, rid: str, body: Spend, user: User = Depends(current_user)):
+        """Spend or restore uses of a derived class resource (T6.18): never below zero or above the maximum."""
+        def fn(sheet, d, role):
+            row = next((x for x in d["class_resources"] if x["id"] == rid), None)
+            if row is None:
+                raise HTTPException(404, f"{sheet.name} has no {rid}")
+            used = dict(sheet.class_resources_used)
+            n = body.amount
+            if row["max"] is None:                                   # unlimited: a use is only logged
+                verb = "uses" if body.action == "spend" else "gets back"
+                return sheet, f"{sheet.name} {verb} {row['name']}"
+            if body.action == "spend":
+                if row["left"] < n:
+                    raise HTTPException(409, f"{sheet.name} has none of {row['name']} left" if not row["left"] else
+                                        f"{sheet.name} has {row['left']} of {row['name']} left, not {n}")
+                used[rid] = row["used"] + n
+            else:
+                if row["used"] < n:
+                    raise HTTPException(409, f"{row['name']} is already full")
+                used[rid] = row["used"] - n
+            left = row["max"] - used[rid]
+            unit = f" {row['unit']}" if row.get("unit") and n > 1 else ""
+            what = f"{n}{unit} of {row['name']}" if n > 1 or row.get("unit") else row["name"]
+            verb = "uses" if body.action == "spend" else "gets back"
+            return sheet.model_copy(update={"class_resources_used": used}), \
+                f"{sheet.name} {verb} {what} ({left} of {row['max']} left)"
+        return await play(cid, char_id, user, fn)
+
+    class Inspire(BaseModel):
+        action: Literal["grant", "spend"]
+
+    @r.post("/{char_id}/inspiration")
+    async def inspiration(cid: int, char_id: int, body: Inspire, user: User = Depends(current_user)):
+        """The GM grants inspiration; the player (or a GM) spends it (T6.20)."""
+        def fn(sheet, d, role):
+            if body.action == "grant":
+                if role not in GM:
+                    raise HTTPException(403, "inspiration comes from the GM")
+                if sheet.inspiration:
+                    raise HTTPException(409, f"{sheet.name} already has inspiration")
+                return sheet.model_copy(update={"inspiration": True}), f"{sheet.name} gains inspiration"
+            if not sheet.inspiration:
+                raise HTTPException(409, f"{sheet.name} has no inspiration to spend")
+            return sheet.model_copy(update={"inspiration": False}), f"{sheet.name} spends inspiration"
+        return await play(cid, char_id, user, fn)
+
+    async def cast_spell(cid: int, user_id: int, msg: dict) -> dict | None:
+        """The table's cast command (T6.17): spend the slot, set concentration and save the sheet. Returns the
+        roll to make, or None when the spell has nothing to roll and the log line says it all. Players cast
+        for their own characters, GMs for any (the same rule as a sheet edit)."""
+        from types import SimpleNamespace
+        char_id, slug = msg.get("char"), msg.get("spell")
+        if type(char_id) is not int or not isinstance(slug, str) or len(slug) > 64:
+            raise HTTPException(422, "a cast needs char (a character id) and spell (a slug)")
+        level, pact, ritual = msg.get("level"), msg.get("pact") is True, msg.get("ritual") is True
+        mode = msg.get("mode") or None
+        if mode not in (None, "adv", "dis"):
+            raise HTTPException(422, "a roll mode is adv or dis")
+        look = lookup(cid)
+        out = {}
+
+        def fn(sheet, d, role):
+            try:
+                after, roll, text, stopped = P.plan_cast(sheet, d, look, slug, level, pact, ritual)
+            except P.CastError as e:
+                raise HTTPException(409, str(e))
+            if mode and not (roll and roll["d20"]):
+                raise HTTPException(422, "advantage and disadvantage go on a spell attack")
+            out["roll"] = roll
+            # with a roll, its card is the log line; a dropped concentration still gets a line of its own
+            if roll is None:
+                return after, text + (f"; {sheet.name} stops concentrating on {stopped}" if stopped else "")
+            return after, (f"{sheet.name} stops concentrating on {stopped}" if stopped else None)
+        try:
+            await play(cid, char_id, SimpleNamespace(id=user_id), fn)
+        except HTTPException as e:
+            if e.status_code == 403 and "owner" in str(e.detail):
+                raise HTTPException(403, "only the character's player or a GM casts its spells")
+            raise
+        return out.get("roll")
+    app.state.cast_spell = cast_spell
 
     @r.delete("/{char_id}")
     async def remove(cid: int, char_id: int, user: User = Depends(current_user)):

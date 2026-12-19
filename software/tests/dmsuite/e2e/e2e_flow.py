@@ -2378,3 +2378,119 @@ def test_phase6_polish_review(server):
             expect(pg.get_by_test_id("handout-modal")).not_to_contain_text("silver")
         browser.close()
 
+
+
+def make_caster(page, name, cls="wizard", level=3):
+    """A spellcaster from the builder, its casting score at 16."""
+    page.get_by_test_id("tab-characters").click()
+    page.get_by_test_id("char-new").click()
+    page.get_by_test_id("nc-name").fill(name)
+    page.get_by_test_id("nc-class").select_option(cls)
+    page.locator("label.field", has_text="Level").locator("input").fill(str(level))
+    ability = {"wizard": "int", "cleric": "wis", "druid": "wis"}.get(cls, "cha")
+    for a in ("str", "dex", "con", "int", "wis", "cha"):
+        page.get_by_test_id(f"nc-{a}").fill("16" if a == ability else "12")
+    page.get_by_test_id("nc-create").click()
+    expect(page.get_by_test_id("sheet-spells")).to_be_visible()
+
+
+def add_spell(page, query, slug):
+    if page.get_by_test_id("spell-add").get_attribute("open") is None:
+        page.get_by_test_id("spell-add").locator("summary").click()
+    page.get_by_test_id("spell-search").fill(query)
+    page.get_by_test_id("spell-find").click()
+    page.get_by_test_id(f"spell-add-{slug}").click()
+    expect(page.locator(f"[data-testid=spell-row][data-slug={slug}]")).to_be_visible()
+
+
+def test_phase6_sheet(server):
+    """T6.16-T6.20: a wizard prepares spells and casts one with a higher slot, seeing the slot spent and the
+    card in the log; a fighter spends Second Wind and a short rest gives it back; attunement stops at three;
+    the GM grants inspiration and the player spends it; a poisoned fighter's attack rolls with disadvantage."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_caster(p2, "Bram", "wizard", 3)
+
+        # T6.16: Bram adds two spells, prepares the levelled one, and sees the count against the limit
+        expect(p2.get_by_test_id("spell-limit-wizard")).to_contain_text("prepared 0 of 6")
+        add_spell(p2, "magic missile", "magic-missile")
+        add_spell(p2, "fire bolt", "fire-bolt")
+        expect(p2.get_by_test_id("spell-cast-magic-missile")).to_be_disabled()
+        expect(p2.get_by_test_id("spell-why-magic-missile")).to_have_text("prepare it first")
+        p2.get_by_test_id("spell-prep-magic-missile").check()
+        expect(p2.get_by_test_id("spell-limit-wizard")).to_contain_text("prepared 1 of 6")
+        expect(p2.get_by_test_id("spell-limit-wizard")).to_contain_text("cantrips 1 of 3")
+        p2.get_by_test_id("spell-open-magic-missile").click()
+        expect(p2.get_by_test_id("spell-card-dialog")).to_contain_text("three glowing darts")
+        p2.get_by_test_id("spell-card-close").click()
+        expect(p2.get_by_test_id("spell-card-dialog")).to_be_hidden()
+
+        # T6.17: cast it with a level 2 slot; the slot is spent and one card reaches the log
+        expect(p2.get_by_test_id("slots-2")).to_have_attribute("aria-label", "Level 2 slots: 2 of 2 free")
+        p2.get_by_test_id("spell-cast-magic-missile").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_visible()
+        p2.get_by_test_id("cast-slot-2").check()
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_hidden()
+        expect(p2.get_by_test_id("slots-2")).to_have_attribute("aria-label", "Level 2 slots: 1 of 2 free")
+        expect(p2.get_by_test_id("slots-1")).to_have_attribute("aria-label", "Level 1 slots: 4 of 4 free")
+        for pg in (dm, p1):
+            card = pg.get_by_test_id("roll-card").filter(has_text="Magic Missile")
+            expect(card).to_have_count(1)
+            expect(card).to_contain_text("Bram casts Magic Missile (level 2 slot)")
+            expect(card).to_contain_text("force")
+
+        # T6.18: Aria spends Second Wind; a short rest the DM calls gives it back on her open sheet
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(p1.get_by_test_id("res-left-second-wind")).to_have_text("1 of 1 left")
+        p1.get_by_test_id("res-use-second-wind").click()
+        expect(p1.get_by_test_id("res-left-second-wind")).to_have_text("0 of 1 left")
+        expect(p1.get_by_test_id("res-use-second-wind")).to_be_disabled()
+        dm.get_by_test_id("tab-party").click()
+        dm.get_by_test_id("party-all").click()
+        dm.get_by_test_id("rest-short").click()
+        expect(dm.get_by_test_id("rest-open")).to_be_visible()
+        expect(p1.get_by_test_id("res-left-second-wind")).to_have_text("1 of 1 left")
+        dm.get_by_test_id("rest-finish").click()
+        dm.get_by_test_id("tab-table").click()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Aria uses Second Wind")).to_have_count(1)
+
+        # T6.20: three attuned items, and the fourth is refused with the reason
+        for i, item in enumerate(("Ring of warmth", "Cloak", "Wand", "Amulet")):
+            p1.get_by_test_id("inv-new").fill(item)
+            p1.get_by_test_id("inv-add").click()
+            expect(p1.get_by_test_id(f"inv-attune-{i}")).to_be_visible()
+        for i in range(3):
+            p1.get_by_test_id(f"inv-attune-{i}").check()
+            expect(p1.get_by_test_id("attuned-count")).to_contain_text(f"attuned {i + 1} of 3")
+        p1.get_by_test_id("inv-attune-3").check()
+        expect(p1.get_by_test_id("sheet-error")).to_contain_text("at most three")
+        expect(p1.get_by_test_id("inv-attune-3")).not_to_be_checked()
+        expect(p1.get_by_test_id("attuned-count")).to_contain_text("attuned 3 of 3")
+
+        # inspiration: the DM grants it from Aria's sheet; her open sheet shows it and she spends it
+        expect(p1.get_by_test_id("insp-state")).to_have_text("No inspiration")
+        expect(p1.get_by_test_id("insp-grant")).to_have_count(0)                   # players can't grant it
+        dm.get_by_test_id("tab-characters").click()
+        dm.get_by_test_id("char-row").filter(has_text="Aria").click()
+        dm.get_by_test_id("insp-grant").click()
+        expect(dm.get_by_test_id("insp-state")).to_have_text("Inspired")
+        expect(p1.get_by_test_id("insp-state")).to_have_text("Inspired")
+        p1.get_by_test_id("insp-spend").click()
+        expect(p1.get_by_test_id("insp-state")).to_have_text("No inspiration")
+        dm.get_by_test_id("tab-table").click()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Aria spends inspiration")).to_have_count(1)
+
+        # conditions on rolls: poisoned, Aria's attack button says so and rolls with disadvantage
+        p1.get_by_test_id("cond-poisoned").check()
+        expect(p1.get_by_test_id("atk-longsword")).to_contain_text("disadvantage")
+        expect(p1.get_by_test_id("atk-longsword").locator(".why")).to_have_attribute("title", "disadvantage: poisoned")
+        expect(p1.get_by_test_id("sheet-modes")).to_contain_text("Attacks: disadvantage: poisoned")
+        expect(p1.get_by_test_id("skill-athletics")).to_be_visible()
+        p1.get_by_test_id("atk-longsword").click()
+        expect(dm.get_by_test_id("log-line").filter(has_text="Longsword attack").last).to_contain_text("2d20kl1")
+        expect(p1.get_by_test_id("roll-mode-normal")).to_have_attribute("aria-pressed", "true")
+        browser.close()
