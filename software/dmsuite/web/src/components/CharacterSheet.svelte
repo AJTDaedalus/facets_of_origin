@@ -224,17 +224,28 @@
   const featOf = (slug: string) => preview?.feats?.find((f: any) => f.slug === slug);
   const featChooses = (slug: string) => featOf(slug)?.increase?.from as string[] | undefined;
   function resetPicks() { asiKind = ""; asiA = ""; asiB = ""; featPick = ""; featAbility = ""; picks = {}; spellPicks = []; }
+  // a newer preview (a subclass picked while the first loads) wins, and picks made meanwhile are kept: the
+  // reply used to reset them, so a choice made before it landed was lost (the packs flow failed half the time)
+  let previewSeq = 0;
   async function previewLevel() {
     error = "";
     const sub = subclass ? `&subclass=${encodeURIComponent(subclass)}` : "";
+    const seq = ++previewSeq;
     try {
-      preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`);
-      picks = Object.fromEntries((preview.choices ?? []).map((ch: any) => [ch.feature, Array(ch.count).fill("")]));
+      const got = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`);
+      if (seq !== previewSeq) return;
+      preview = got;
+      const before = picks;
+      picks = Object.fromEntries((preview.choices ?? []).map((ch: any) => [ch.feature, Array.from({ length: ch.count }, (_, i) => {
+        const v = before[ch.feature]?.[i] ?? "";
+        return (ch.options ?? []).some((o: any) => o.slug === v) ? v : "";
+      })]));
       const sp = preview.spells;
       const n = sp ? sp.new_spells + sp.new_cantrips : 0;
       spellPicks = Array(n).fill("");
-      spellList = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
-    } catch (err) { preview = null; error = (err as Error).message; }
+      const list = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
+      if (seq === previewSeq) spellList = list;
+    } catch (err) { if (seq === previewSeq) { preview = null; error = (err as Error).message; } }
   }
   function advanceBody() {
     if (!preview?.asi || !asiKind) return null;
@@ -566,7 +577,7 @@
         <div class="line" data-testid="sheet-death"><span>✓ {s.death_saves.success} ✗ {s.death_saves.failure}
           {#if s.death_saves.dead}<b>dead</b>{:else if s.death_saves.stable}stable{/if}</span></div>
         {#if s.hp.current === 0 && !s.death_saves.stable && !s.death_saves.dead}
-          <Stabilise {campaign} char={id} {isGm} {me} changed={() => { queue = queue.then(() => load(id)).catch(() => {}); }} />
+          <Stabilise {campaign} char={id} {isGm} {me} tries={s.death_saves.tries ?? 0} changed={() => { queue = queue.then(() => load(id)).catch(() => {}); }} />
         {/if}
       </section>
     </div>

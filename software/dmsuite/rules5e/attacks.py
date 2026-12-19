@@ -6,6 +6,9 @@ tell). `net(modes)` folds modes together: advantage and disadvantage from any nu
 """
 
 COVER = {"half": 2, "three-quarters": 5}
+# total cover adds nothing to AC: a target behind it can't be targeted directly (SRD 5.1, Cover); the card says so
+TOTAL = "total"
+TOTAL_WHY = "total cover: the target can't be targeted directly"
 
 # conditions that give attack rolls against a creature advantage at any distance
 _ADVANTAGE = ("blinded", "paralyzed", "petrified", "restrained", "stunned", "unconscious")
@@ -25,6 +28,21 @@ def against(conditions, near: bool | None) -> list[dict]:
             out.append({"mode": "dis", "why": "target is prone, beyond 5 ft"})
         else:
             out.append({"mode": None, "why": "target is prone: advantage within 5 ft, disadvantage beyond"})
+    return out
+
+
+def by_attacker(conditions, exhaustion: int = 0) -> list[dict]:
+    """The attacker's own conditions as effects on its attack roll (review N5), in the order the card lists them.
+    Frightened gives disadvantage only while the source of fear is in sight, which the app can't tell, so it's
+    a reminder with no mode."""
+    c = set(conditions or [])
+    out = [{"mode": "dis", "why": f"attacker is {x}"} for x in ("blinded", "poisoned", "prone", "restrained") if x in c]
+    if exhaustion >= 3:
+        out.append({"mode": "dis", "why": f"attacker has exhaustion {exhaustion}"})
+    if "invisible" in c:
+        out.append({"mode": "adv", "why": "attacker is invisible"})
+    if "frightened" in c:
+        out.append({"mode": None, "why": "attacker is frightened: disadvantage while it can see the source of its fear"})
     return out
 
 

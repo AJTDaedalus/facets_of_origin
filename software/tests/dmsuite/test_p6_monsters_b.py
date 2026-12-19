@@ -173,7 +173,7 @@ def test_t629_cover_adds_to_the_targets_ac(table, client, fight, d20):
 
 
 @pytest.mark.parametrize("card, why", [
-    ({"kind": "attack", "cover": "total"}, "cover"),
+    ({"kind": "attack", "cover": "full"}, "cover"),               # total is a reminder now (review N11)
     ({"kind": "damage", "cover": "half"}, "cover"),
     ({"kind": "attack", "target": "the ogre", "cover": "half"}, "cover"),
     ({"kind": "attack", "from": "x"}, "from"),
@@ -576,7 +576,9 @@ def test_t631_a_surprised_party_is_told(table, client):
     ini(client, table, "dm", "set", {"entry": ids[pc["id"]], "init": 20})
     ini(client, table, "dm", "set", {"entry": ids[gob["id"]], "init": 5})
     ini(client, table, "dm", "surprise", {"side": "party", "on": True})
-    assert [e.get("surprised", False) for e in entries(client, table, "player")["entries"]] == [True, False]
+    assert [e.get("surprised", False) for e in entries(client, table)["entries"]] == [True, False]
+    # the mark is the GM's until the lost turn is announced (review N3; was [True, False] for the player)
+    assert [e.get("surprised", False) for e in entries(client, table, "player")["entries"]] == [False, False]
     ini(client, table, "dm", "surprise", {"side": "party", "on": False})
     assert [e.get("surprised", False) for e in entries(client, table)["entries"]] == [False, False]
     ini(client, table, "dm", "surprise", {"side": "party", "on": True})

@@ -10,7 +10,7 @@
   import { ask } from "../lib/confirm.svelte";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
-  import type { Cover, Roller } from "../lib/fmt";
+  import type { AttackCover, Roller } from "../lib/fmt";
   import TokenPanel from "./TokenPanel.svelte";
   import MonsterBlock from "./MonsterBlock.svelte";
   import Initiative from "./Initiative.svelte";
@@ -56,7 +56,7 @@
   // a monster's stat block over the map, and the token its attacks aim at (T6.26)
   let showBlock = $state(false);
   let mtarget = $state("");
-  let mcover = $state<Cover | "">("");
+  let mcover = $state<AttackCover | "">("");
   let penColor = $state("#d03030");
   let gmLayer = $state(false);
   let pings = $state<Point[]>([]);

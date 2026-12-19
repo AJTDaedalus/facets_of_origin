@@ -289,7 +289,8 @@ class InitEntry(BaseModel):
 
 
 class InitSurprise(BaseModel):
-    """Mark a side surprised before combat starts (T6.31): `monsters` is every entry that isn't a PC."""
+    """Mark a side surprised before combat starts (T6.31): `party` is the PC entries, `monsters` the monster
+    tokens' entries (an allied NPC or a row with no token isn't marked; review N9)."""
     model_config = {"extra": "forbid"}
     side: Literal["monsters", "party"]
     on: bool = True
@@ -699,8 +700,8 @@ def build(app) -> APIRouter:
             # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
             shown.append({"id": e["id"], "name": e["name"], "init": e.get("init") if pc else None,
                           "rolled": e.get("init") is not None, "pc": pc, "token": e.get("token"),
-                          "death_rolled": pc and e.get("death_round") == tr.round,
-                          **({"surprised": True} if e.get("surprised") else {})})
+                          "death_rolled": pc and e.get("death_round") == tr.round})
+            # surprise marks stay the GM's until the lost turn is announced, when the mark goes (review N3)
         cur = tr.cur if any(e["id"] == tr.cur for e in shown) else None
         shown_ids = {e["id"] for e in shown}
         effects = []
@@ -757,7 +758,7 @@ def build(app) -> APIRouter:
     def skipped_notes(s, cid: int, actor: int, tr: Tracker) -> list:
         """A line for each surprised combatant whose first turn was passed over (T6.31)."""
         return [note(s, cid, actor, f"{e['name']} is surprised and loses the first turn", campaign_token(s, cid, e.get("token")))
-                for e in tr.take_skipped()]
+                for e in tr.take_skipped() if tr.find(e["id"]) is not None]     # not one removed in the same change
 
     async def change_initiative(cid: int, user: User, gm: bool, fn) -> dict:
         """Run `fn(s, tracker)` inside one write, then announce the change."""
@@ -1130,8 +1131,22 @@ def build(app) -> APIRouter:
         if att is not None and att.scene_id == target.scene_id and att.id != target.id:
             rule = "alternating" if meta(cid).get("diagonals") == "alternating" else "five"
             near = edge_feet((att.x, att.y, att.size), (target.x, target.y, target.size), rule) <= 5
+        attacker = None                       # its own conditions count on the roll too (review N4, N5)
+        if att is not None:
+            afull = base_token(s, att, looks)
+            ex = 0
+            if att.kind == "pc" and att.character_id is not None:
+                ch = s.get(Character, att.character_id)
+                if ch is not None:
+                    try:
+                        ex = Sheet.model_validate(ch.sheet).exhaustion
+                    except Exception:
+                        ex = 0
+            elif att.kind == "monster":
+                ex = int((att.monster_state or {}).get("exhaustion") or 0)
+            attacker = {"conditions": list(afull.get("conditions") or []), "exhaustion": ex}
         return {"conditions": list(tfull.get("conditions") or []), "near": near,
-                "from": att.id if att is not None else None}
+                "from": att.id if att is not None else None, "attacker": attacker}
 
     def is_monster(s, cid: int, tid: int) -> bool:
         tok = s.get(Token, tid)
@@ -1323,6 +1338,7 @@ def build(app) -> APIRouter:
                 before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
                 for e in [e for e in tr.order() if e.get("token") in gone]:
                     tr.remove(e["id"])
+                events += skipped_notes(s, cid, user.id, tr)               # review N8
                 s.delete(sc)
                 s.flush()
                 events += run_timers(s, cid, user.id, tr, looks)          # review D2
@@ -1704,6 +1720,8 @@ def build(app) -> APIRouter:
         looks = Looks(cid)
         if body.multiplier is not None and not gm:
             raise HTTPException(403, "only GMs set the multiplier")
+        if body.ko and not gm:              # the attacker's choice, and the GM runs the attackers (review N1)
+            raise HTTPException(403, "only GMs knock a creature out")
         if (body.card is None) == (body.amount is None):
             raise HTTPException(422, "send an amount or a damage card")
         if body.type is not None and body.type not in DMG.TYPES:
@@ -1861,6 +1879,7 @@ def build(app) -> APIRouter:
             if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
                     tr.remove(e["id"])
+                evs += skipped_notes(s, cid, user.id, tr)                    # review N8
                 evs += run_timers(s, cid, user.id, tr, looks)
                 st.initiative = tr.to_dict()
                 s.flush()
@@ -1981,8 +2000,9 @@ def build(app) -> APIRouter:
                 raise HTTPException(409, "combat has started; surprise is settled before the first turn")
             for e in tr.entries:
                 tok = campaign_token(s, cid, e.get("token"))
-                pc = tok is not None and tok.kind == "pc"
-                if pc == (body.side == "party"):
+                kind = tok.kind if tok is not None else None
+                # the party is the PCs; the other side is the monster tokens, not allies or rows with no token (N9)
+                if kind == ("pc" if body.side == "party" else "monster"):
                     if body.on:
                         e["surprised"] = True
                     else:
@@ -2202,6 +2222,10 @@ def build(app) -> APIRouter:
                 if healer.id == ch.id:
                     raise HTTPException(422, "a dying character can't stabilise themselves")
                 hs, d = looks.derived(healer)
+                # it's an action, and a creature that can't act can't take one (SRD 5.1, Incapacitated; review N6)
+                down = sorted(set(hs.conditions) & {"incapacitated", "paralyzed", "petrified", "stunned", "unconscious"})
+                if (hs.hp.current or 0) <= 0 or hs.death_saves.dead or down:
+                    raise HTTPException(409, f"{hs.name} can't act" + (f" ({down[0]})" if down else ""))
                 mode = ((d.get("roll_modes") or {}).get("check") or {}).get("mode")
                 bonus = int(d["skills"].get("medicine", 0))
                 r = roll_dice(with_mode(f"d20{bonus:+d}" if bonus else "d20", mode))
@@ -2213,6 +2237,12 @@ def build(app) -> APIRouter:
                 if mode:
                     payload["mode"] = mode
                 evs.append(as_dict(append(s, cid, user.id, "roll", payload, "all")))
+                if not ok:              # a failed try doesn't stop another; the GM sees how many (review N6)
+                    tries = ds.tries + 1
+
+                    def count():
+                        put_sheet(ch, sheet, death_saves=ds.model_copy(update={"tries": tries}))
+                    evs += character_changed(s, cid, user.id, ch.id, count)
             if ok:
                 def change():
                     put_sheet(ch, sheet, death_saves=DeathSaves(stable=True))
@@ -2278,7 +2308,7 @@ def build(app) -> APIRouter:
         before, before_gm = player_views(s, cid, tr, looks), tr.to_dict()
         for eid in gone:
             tr.remove(eid)
-        evs = run_timers(s, cid, actor, tr, looks)
+        evs = skipped_notes(s, cid, actor, tr) + run_timers(s, cid, actor, tr, looks)      # review N8
         st.initiative = tr.to_dict()
         s.flush()
         return evs + initiative_events(s, cid, actor, before, tr, looks, before_gm)

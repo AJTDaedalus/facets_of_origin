@@ -3,7 +3,7 @@
   import { untrack } from "svelte";
   import { api } from "../lib/api";
   import { ask } from "../lib/confirm.svelte";
-  import { COVERS, signed, type Cover, type Roller } from "../lib/fmt";
+  import { ATTACK_COVERS, signed, type AttackCover, type Roller } from "../lib/fmt";
   import Stabilise from "./Stabilise.svelte";
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
@@ -17,7 +17,7 @@
       /** the stat block, shown over the map by MapView, and the target its attacks aim at */
       showBlock?: boolean; mtarget?: string;
       /** the cover the monster's target has (T6.29) */
-      mcover?: Cover | "" } = $props();
+      mcover?: AttackCover | "" } = $props();
   let amount = $state(0);
   let error = $state("");
   const mine = $derived(token.controllers?.includes(me));
@@ -44,7 +44,7 @@
   // Your own character's attacks, rolled from the map against a chosen target (T2.14)
   let attacks = $state<any[]>([]);
   let target = $state("");
-  let cover = $state<Cover | "">("");
+  let cover = $state<AttackCover | "">("");
   // a number, so a reload (a new token object with the same character) doesn't refetch (review X1)
   const charId = $derived<number | null>(token.kind === "pc" && mine ? token.character ?? null : null);
   $effect(() => {
@@ -116,7 +116,7 @@
         <input type="checkbox" bind:checked={ko} data-testid="tp-ko" /> knock out</label>{/if}
     </div>
   {/if}
-  {#if dying}<Stabilise {campaign} char={token.character} {isGm} {me} {changed} />{/if}
+  {#if dying}<Stabilise {campaign} char={token.character} {isGm} {me} {changed} tries={token.death?.tries ?? 0} />{/if}
   {#if (token.conditions ?? []).length}<div class="row">{#each token.conditions as c}<span class="tag">{c}</span>{/each}</div>{/if}
   {#if token.concentration}<div class="row"><span class="tag" data-testid="tp-conc">concentrating: {token.concentration}</span>
     {#if canConc}<button class="ghost small" onclick={() => concentrate(null)} data-testid="tp-conc-end">End</button>{/if}</div>
@@ -151,6 +151,7 @@
               onclick={async () => { if (await ask({ title: `Remove ${token.name}?`, body: "The token leaves the map and initiative. There's no undo.",
                                                      ok: "Remove", danger: true })) run(() => api("DELETE", url)); }}>Remove</button>
       <button class="small ghost" onclick={() => run(() => api("POST", `/api/campaigns/${campaign}/initiative/add`, { tokens: [token.id] }))}
+              title="Adds it to the order if it isn't there, such as a fallen monster healed back up"
               data-testid="tp-init">To initiative</button>
     </div>
   {/if}
@@ -163,7 +164,7 @@
           <select bind:value={mtarget} data-testid="tp-target"><option value="">none</option>
             {#each everyone as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
         {#if mtarget}<select bind:value={mcover} aria-label="The target's cover" data-testid="tp-cover">
-          {#each COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
+          {#each ATTACK_COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
         <label class="row small-text" title="Level 3 or more gives disadvantage on its saves">exhaustion
           <select value={String(token.monster_state?.exhaustion ?? 0)} data-testid="tp-exhaustion"
                   onchange={(e) => run(() => api("POST", `${url}/monster`, { op: "exhaustion", level: Number((e.target as HTMLSelectElement).value) }))}>
@@ -179,7 +180,7 @@
         <select bind:value={target} data-testid="qa-target"><option value="">none</option>
           {#each targets as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
       {#if target}<select bind:value={cover} aria-label="The target's cover" data-testid="qa-cover">
-        {#each COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
+        {#each ATTACK_COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}
       {#each attacks as a}
         <div class="row"><span class="grow">{a.name}</span>
           <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${token.name}: ${a.name} attack`, "attack", aim(),

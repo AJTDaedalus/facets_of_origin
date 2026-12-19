@@ -3,8 +3,10 @@
   // spare the dying or a healer's kit. Shown on the dying character's token and on their sheet.
   import { api } from "../lib/api";
 
-  let { campaign, char, isGm, me, changed }:
-    { campaign: number; char: number; isGm: boolean; me: number; changed: () => void } = $props();
+  let { campaign, char, isGm, me, changed, tries = 0 }:
+    { campaign: number; char: number; isGm: boolean; me: number; changed: () => void;
+      /** failed Medicine checks so far at 0 HP: each is an action, and the GM keeps an eye on the count (review N6) */
+      tries?: number } = $props();
   let chars = $state<{ id: number; name: string; owner: number }[]>([]);
   let healer = $state("");
   let error = $state("");
@@ -41,6 +43,7 @@
       <button class="small ghost" onclick={() => go("kit")} title="A healer's kit: no roll" data-testid="stab-kit">Healer's kit</button>
     {/if}
   </div>
+  {#if isGm && tries}<span class="muted" data-testid="stab-tries">{tries} failed {tries === 1 ? "try" : "tries"} so far</span>{/if}
   {#if result}<span class="muted" data-testid="stab-result">{result}</span>{/if}
   {#if error}<p class="error">{error}</p>{/if}
 </div>

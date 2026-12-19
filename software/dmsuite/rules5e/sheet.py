@@ -41,6 +41,15 @@ class DeathSaves(BaseModel):
     failure: int = Field(0, ge=0, le=3)
     stable: bool = False                         # T3.15
     dead: bool = False
+    # tries at a Medicine check to stabilise, this time at 0 HP (review N6); left out of the record while none
+    tries: int = Field(0, ge=0, le=999)
+
+    @model_serializer(mode="wrap")
+    def _drop_no_tries(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("tries"):
+            out.pop("tries", None)
+        return out
 
 
 class Resource(BaseModel):

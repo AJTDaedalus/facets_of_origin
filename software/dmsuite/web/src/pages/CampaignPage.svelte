@@ -186,8 +186,12 @@
     error = "";
     const { mode: cond, ...rest } = extra ?? {};
     const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...rest } } : {};
-    const m: any = modeFor(e, kind, cond);
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...(m.mode ? { mode: m.mode } : {}) });
+    // an attack on a token: the server nets every source once (review N4), so the switch goes as the roller's
+    // pick and the sheet's own conditions as `own`, which counts only when the server can't tell the attacker
+    const aimed = kind === "attack" && typeof target === "number";
+    const m: any = modeFor(e, kind, aimed ? undefined : cond);
+    const own = aimed && cond && takesMode(e, kind) ? { own: cond } : {};
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...(m.mode ? { mode: m.mode } : {}), ...own });
           lastRoll = l; return true; }
     catch (err) { error = String(err); restore(m); return false; }
   }
@@ -410,8 +414,8 @@
             {#if c.crit_why}<span class="tag hit nat" data-testid="card-crit">critical hit</span>
             {:else if c.crit}<span class="tag hit nat">natural 20</span>{:else if c.fumble}<span class="tag bad nat">natural 1</span>{/if}
             {#if c.hit !== undefined}<span class="tag verdict" class:hit={c.hit} class:bad={c.hit === false} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
-            {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}{c.cover ? " with cover" : ""}</span>{/if}
-            {#if c.cover}<span class="tag" data-testid="card-cover">{c.cover === "half" ? "half cover, +2 AC" : "¾ cover, +5 AC"}</span>{/if}
+            {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}{c.cover && c.cover !== "total" ? " with cover" : ""}</span>{/if}
+            {#if c.cover}<span class="tag" data-testid="card-cover">{c.cover === "half" ? "half cover, +2 AC" : c.cover === "total" ? "total cover" : "¾ cover, +5 AC"}</span>{/if}
             {#if c.effects?.length || c.crit_why}
               <!-- why the roll had advantage or disadvantage, from the target's conditions (T6.29) -->
               <span class="why small-text" data-testid="card-why">{[...(c.effects ?? []).map((x: any) =>

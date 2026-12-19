@@ -345,30 +345,44 @@ class Hub:
             raise CommandError("a card's target is a name or a token id")
         by = self.monster_by(conn, viewer, raw_card)
         cover, ctx = self.attack_setup(conn, viewer, raw_card, target, by)
-        mode = msg.get("mode") or None
+        mode = msg.get("mode") or None              # the roller's own pick
         if mode is not None and mode not in ("adv", "dis"):
             raise CommandError("a roll mode is adv or dis")
+        own = msg.get("own") or None                # the roller's conditions, from the sheet, when it can't be told here
+        if own is not None and own not in ("adv", "dis"):
+            raise CommandError("a roll's own mode is adv or dis")
         effects, nat20 = [], None
         if ctx is not None:
-            effects = A.against(ctx["conditions"], ctx["near"])
-            want = A.net([mode, *(e["mode"] for e in effects)]) if effects else mode
-            if effects and {"adv", "dis"} <= {mode, *(e["mode"] for e in effects)}:
+            # every source of advantage and disadvantage counts once: the roller's pick, the attacker's
+            # conditions (or `own` when the attacker isn't known) and the target's (review N4, N5)
+            att = ctx.get("attacker")
+            side = A.by_attacker(att["conditions"], att["exhaustion"]) if att is not None else []
+            aimed = A.against(ctx["conditions"], ctx["near"])
+            if cover == A.TOTAL:
+                aimed.append({"mode": None, "why": A.TOTAL_WHY})
+            effects = side + aimed
+            roller = [mode, *([own] if att is None else []), *(e["mode"] for e in side)]
+            every = roller + [e["mode"] for e in aimed]
+            if {"adv", "dis"} <= set(every):
                 effects.append({"mode": None, "why": "advantage and disadvantage cancel"})
-            mode = want
+            mine, mode = A.net(roller), A.net(every)
+        else:
+            mode = mine = A.net([mode, own])
         try:
-            expr = str(msg.get("expr", ""))[:300]
+            raw = str(msg.get("expr", ""))[:300]
             try:
-                expr = with_mode(expr, mode)
+                expr = with_mode(raw, mode)
             except DiceError:
-                if not effects or msg.get("mode"):
+                if msg.get("mode") or not (effects or own):
                     raise
-                mode = None                              # the target's mode on a roll with no single d20: none
+                mode = mine = None                       # a mode the roller didn't pick, on a roll with no single d20
+                expr = raw
             if wants_crit(raw_card):
                 expr = crit_dice(expr)
             result = roll(expr)
         except DiceError as e:
             raise CommandError(str(e)) from None
-        judged = {**target, "ac": target["ac"] + A.cover_bonus(cover)} if target and target["ac"] is not None else target
+        judged = {**target, "ac": target["ac"] + A.COVER.get(cover, 0)} if target and target["ac"] is not None else target
         card = roll_card(raw_card, result.parts, result.expr, judged, result.total)
         if card and extra_card:                       # a cast's own fields (T6.17), from the server
             card.update(extra_card)
@@ -383,7 +397,9 @@ class Hub:
                 card["from"] = ctx["from"]
             why = A.crit_against(ctx["conditions"], ctx["near"])
             nat20 = card.get("crit")
-            if why and card.get("hit"):
+            if cover == A.TOTAL:                         # no verdict on a target that can't be targeted (review N11)
+                card.pop("hit", None)
+            elif why and card.get("hit"):
                 card["crit"], card["crit_why"] = True, why
         secret = bool(msg.get("secret"))
         audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
@@ -405,6 +421,14 @@ class Hub:
             blind = numbers_off({**payload, "card": {**{k: v for k, v in card.items() if k not in
                                                         hide | {"hit", "target", "target_id", "effects", "cover", "crit_why"}},
                                                      **({"crit": nat20} if "crit_why" in card else {})}}, by)
+            if ctx is not None:
+                # nor from the roll itself (review N2): the roller's own mode and expression, never the dice, which
+                # the target's conditions may have doubled
+                blind = {k: v for k, v in blind.items() if k not in ("mode", "parts", "text")}
+                if "expr" in blind:
+                    blind["expr"] = with_mode(crit_dice(raw) if wants_crit(raw_card) else raw, mine)
+                if mine:
+                    blind["mode"] = mine
             payload["card"] = card
             copies = [(payload, "gm")]
             if not secret:
@@ -434,8 +458,8 @@ class Hub:
         if cover is not None:
             if card.get("kind") != "attack" or target is None:
                 raise CommandError("cover goes on an attack card aimed at a token")
-            if cover not in A.COVER:
-                raise CommandError(f"cover is {' or '.join(A.COVER)}")
+            if cover not in A.COVER and cover != A.TOTAL:
+                raise CommandError(f"cover is {', '.join(A.COVER)} or {A.TOTAL}")
         fid = card.get("from")
         if fid is not None and (card.get("kind") != "attack" or target is None):
             raise CommandError("from goes on an attack card aimed at a token")

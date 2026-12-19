@@ -1224,3 +1224,44 @@ four runs in a row alone, with different dice each time.
 Gate: the first run of `python -m dmsuite check`, on 9fa7aeb, failed two flows. `test_phase6_polish` failed on
 my own mistake (a step meant for the new flow had been pasted into it too), fixed in f71f1b4. The phase 2 flow
 failed as above.
+
+## 6.3b review (N1–N11), 2026-12-19
+
+The independent review (`docs/REVIEW_dmsuite_p6_monsters_b.md`) found seven Important issues and four nits. All
+eleven are fixed, with one line each under the review's Outcomes. A failing test came first for each, in
+`software/tests/dmsuite/test_p6_monsters_b_review.py` (19 tests). The leak tests read what a player and a
+spectator get from `/table` and from the `/events` backlog, which is what their sockets were sent.
+
+- The server now refuses `ko` from players. Copies of an attack for viewers who can't see the target carry the
+  roller's own mode and expression, and no dice. Surprise marks stay the GM's until the lost turn is
+  announced. Surprising the monsters side marks monster tokens only.
+- Advantage and disadvantage are netted once on the server, across the roller's pick, the attacker's
+  conditions and the target's. A monster's own conditions now count on its attacks, and frightened shows as a
+  reminder because the app can't tell whether the source of fear is in sight. For an attack on a token the
+  client sends the switch as `mode` and the sheet's conditions as `own`. The server uses `own` only when it
+  can't tell who the attacker is.
+- A Medicine check needs a healer who can act. There's no retry limit, since by rule each try is an action
+  and a failure doesn't stop another. Every try is a card for everyone, and the GM sees the count of failed
+  tries in the stabilise row (`death_saves.tries`, left out of the record while it's 0).
+- Removing a token, deleting a scene and leaving combat after a rest now log the turns of surprised entries
+  they pass over. Total cover is an option on attacks: the card says the target can't be targeted directly and
+  gives no verdict. The "To initiative" button already put a healed monster back, and its tooltip now says so.
+
+The phase 2 flow read the round after Next. When the PC that dropped the goblin was last in the order, that
+was already the next round. It now reads the round before Next. It passed ten runs in a row alone
+(`scratchpad/monsters_b/phase2_x10.log`), each with its own random initiative.
+
+The first gate run on 45c0649 failed `test_phase6_packs`, which this branch doesn't touch. Alone it failed two
+runs in four. The cause was in the level-up form. Picking a subclass fetched a new preview, and when the reply
+came back it reset every named pick, so a choice made while the request was in flight was lost. Now only the
+newest preview is used, and picks that still fit are kept. The flow then passed six runs in six.
+
+### Changed assertions in older tests
+
+Two assertions in this branch's own 6.3b tests changed, both from review rulings:
+
+- `test_t631_a_surprised_party_is_told`: before, a player's tracker showed `surprised` on their PC
+  (`[True, False]`). After, the GM's view shows `[True, False]` and the player's shows `[False, False]` (N3).
+  The note that the PC loses the first turn is still checked.
+- `test_t629_bad_cover_and_attackers_are_refused`: the case that refused `"total"` cover now refuses `"full"`,
+  because total cover is accepted as a reminder (N11). The check that bad cover gets an error is the same.
