@@ -1739,6 +1739,11 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   measured a median of 265 to 360 ms for a move to settle for six players. The pass keeps that check as
   the judge and doesn't loosen it. If three rounds of changes don't reach the target, the result and
   the remaining options go to the owner.
+  *Owner ruling, 2026-12-18:* accepted as it stands after T5.9 (#70). A move settles in a 243–271 ms
+  median and 306–333 ms p95 one refetch after another, and 227–262 ms p95 with refetches side by side,
+  as browsers make them. The other options (the GM's browser applying token changes in place, more
+  server work on sight) aren't scheduled. The 250 ms check stays in `python -m dmsuite perf` as the
+  measure for later changes.
 - **P5-D6. On a phone, a player can run their character.** At 375 px wide the sheet, dice, chat,
   journal, rules and the codex fit with no sideways scrolling, and buttons are at least 40 px tall.
   The map stays desktop-first: a phone can look at it but the suite doesn't build touch controls for

@@ -698,3 +698,6 @@ runs in a row.
 #69, performance #70 and this exit flow. The performance target is the one item handed to the owner:
 a move settles in a 243–271 ms median and 306–333 ms p95 against 250 (P5-D5), with options in the T5.9
 entry above.
+
+**Owner ruling on T5.9, 2026-12-18.** The owner accepted the performance result as it stands (option 1).
+Recorded under P5-D5 in `docs/DECISIONS.md`.
