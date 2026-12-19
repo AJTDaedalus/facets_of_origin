@@ -727,3 +727,60 @@ A Sonnet review found three Important problems, all fixed with tests:
 The other findings are fixed or noted in `docs/REVIEW_dmsuite_p6_fixes.md`. `test_p6_fixes.py` has 58 tests,
 and `test_phase6_fixes` in the browser flow passed four runs before review and two after.
 
+
+## Phase 6.2a: look and layout (T6.8–T6.11), 2026-12-18
+
+The "lantern and ink" direction from P6-D7, on `feat/dmsuite-p6-look`.
+
+- **T6.8:** `app.css` now holds the palette (ink, surface, raised, hairline, control, text, muted, brass,
+  blood, verdigris, arcane, focus, parchment and its inks), a type scale, 4 px spacing, radii, and the shared
+  components: buttons, toggles, tabs, chips and tags, fields, `.field` labels, panels, parchment and a global
+  `:focus-visible` ring. The old names (`--bg`, `--line`, `--accent` and so on) are aliases, so nothing broke.
+  Control borders use `--control` (3.6:1) instead of the old 1.3:1 line. The per-component copies of
+  `.small`, `.tag`, `.small-text` and `.grow` are gone. `tests/dmsuite/test_design_tokens.py` reads the hex
+  values from `app.css` and checks 22 text pairs at 4.5:1 and 9 edge and focus pairs at 3:1; it failed
+  against the old `app.css` (32 of 34) before the palette went in. Stat blocks, spell cards and compendium
+  entries are parchment with a serif heading and ink-coloured buttons.
+- **T6.9:** a plain button is now secondary (outlined); gold `.primary` is kept for one action per area
+  (Roll, Next turn or Start combat, Make link, Create, Save, Log in). `.quiet` and `.danger` exist, and
+  End combat and Remove token use danger. Campaign tabs, the DM screen's panes and the codex and session
+  views are `role="tab"` with `aria-selected` and an underline. Map tools, wall kinds, the roll-mode switch
+  and the Screen button are toggles with `aria-pressed`. Every field that had only a placeholder has a label
+  or an `aria-label`; the login, invite, new character and encounter forms got visible labels.
+- **T6.10:** on the Table tab the page is one screen tall and full width: the DM's tools in a left rail that
+  folds, the map filling the height, and a right rail with initiative over the log, chat and dice. The
+  selected token, group saves and templates sit in a fixed strip under the map, so selecting a token can't
+  resize the map in the middle of a drag (the Phase 3 flow caught that). The scene's light, vision and
+  view-as settings moved to the left rail. The GM's initiative rows show HP, AC, conditions and
+  concentration, and the current row has `aria-current`. The log shows a player's character name when they
+  have exactly one, with the account name beside it when it differs. Rules, tables, names, weather, the
+  DM's audio, the member list and invites live in a Screen drawer from the header, docked beside the page.
+- **T6.11:** each of your own rolls shows a parchment toast (label, total in the serif, breakdown, "a natural
+  20!" or "a natural 1" in words) on any tab, in an `aria-live` region, gone after five seconds. A player
+  whose character is up gets a "Name, it's your turn" banner with End my turn on every tab, and the page
+  title starts "Your turn" until the turn passes.
+
+Flows: `test_phase6_look` is new. It checks tabs, toggles and accessible names on the DM's and a player's
+table (drawer open and closed), sheet and the encounters screen, at most one gold button per panel, the
+toast on the sheet (only for the roller, then gone), natural 20 and 1 wording over a run of d20 rolls,
+typed initiative, the GM-only HP and AC in the tracker, the banner and title for Aria on desktop and then
+Bram on a 375 px phone, and at 1440×900 in combat the map, the current initiative row, the last log line
+and the dice box on screen with `scrollY` 0 and no page scroll, for the DM and for Aria. Existing flows open
+the Screen drawer (`open_screen`) before using the rules, tables, audio or invites; no check was changed.
+
+What I looked at: Playwright screenshots before and after of the DM's table in combat, a player's table,
+the sheet with a toast, the compendium stat block, the encounters screen and the phone table and sheet.
+
+The first full gate failed once in `test_route_renders_into_the_map_library`: a recipe written just before
+its render read as stale. Linux's multigrain timestamps (this machine runs 6.18) don't order mtimes across
+files, so an output written later can carry an earlier coarse time. The staleness check now allows half a
+second of slack, with a unit test that sets the mtimes by hand. It passed five runs alone before the fix too,
+so the full suite is the only place it showed.
+
+The second gate failed `test_phase2_exit_two_rounds_of_combat` once: a player's page "contained" `Goblin 2`
+because the visible Goblin's row ended in its name and the next row began with Aria's 20, and the text
+check reads the two together. That could happen before this change whenever a roll of 20 to 29 followed the
+goblin. Each initiative row now starts with a visually hidden "initiative", so the rows don't run together
+and a screen reader hears what the number is. The check is unchanged.
+
+Gate: `python -m dmsuite check` passed after both fixes: check 0 errors and 0 warnings, 1234 unit tests, 18 browser flows.

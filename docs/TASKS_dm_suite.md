@@ -239,3 +239,5 @@ From the UX audit's "lantern and ink" direction (P6-D7). Two PRs: 6.2a (T6.8–T
 | T6.13 | Signals that aren't colour alone | Token health, hit and miss, crits, hidden tokens and GM-only log lines each carry a word, icon or pattern as well as a colour. The log shows character names for players with one character |
 | T6.14 | Phone layout | Below 600 px, tabs become a bottom bar, the map comes first on the Table tab and fits its own shape, and the DM's rail is a drawer. The phone flows check no horizontal overflow and that the map, the roll toast and the turn banner are visible |
 | T6.15 | Header, campaign list, empty states, small fixes | A brand mark and breadcrumb in the header, campaign cards, first-run guidance on an empty table, "No matches" in the compendium, codex links without slugs or ids, themed textareas. Before-and-after screenshots in the log |
+
+- T6.8–T6.11 on `feat/dmsuite-p6-look`.
