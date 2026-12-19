@@ -13,7 +13,7 @@ export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; dama
 /** The damage an attack carries, rolled from the log's Damage button (P6-D4). */
 export type AttackDamage = { expr: string; type?: string; magical?: boolean };
 /** Whether a roll mode (advantage or disadvantage) applies: one plain d20, and not a damage roll (P6-D3). */
-export const takesMode = (expr: string, kind?: CardKind): boolean =>
+export const takesMode = (raw: string, kind?: CardKind, expr = raw.replace(/\s+/g, "")): boolean =>
   kind !== "damage" && (expr.match(/(?<![\w])1?d20(?!\d)/gi) ?? []).length === 1
   && !/\d+d20/i.test(expr.replace(/(?<![\w])1d20/gi, "d20")) && !/d20(k|r|!|d[hl])/i.test(expr);
 export type Roller = (expr: string, label: string, kind?: CardKind, target?: string | number, extra?: CardExtra) => void;

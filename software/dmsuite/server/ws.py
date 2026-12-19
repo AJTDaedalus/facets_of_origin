@@ -352,9 +352,11 @@ class Hub:
             if card and target is not None:
                 # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
                 # one who can't gets the bare roll, so a hidden token isn't named
-                cut = {**payload, "card": {k: v for k, v in card.items() if k != "ac"}}
+                # a GM's attack keeps its damage dice from players too (review F3)
+                hide = {"ac"} | ({"damage"} if viewer.is_gm else set())
+                cut = {**payload, "card": {k: v for k, v in card.items() if k not in hide}}
                 blind = {**payload, "card": {k: v for k, v in card.items()
-                                             if k not in ("ac", "hit", "target", "target_id")}}
+                                             if k not in hide | {"hit", "target", "target_id"}}}
                 payload["card"] = card
                 copies = [(payload, "gm")]
                 if not secret:
@@ -369,6 +371,9 @@ class Hub:
                 return await self.record_many(conn, "roll", copies)
             if card:
                 payload["card"] = card
+                if viewer.is_gm and "damage" in card and audience == "all":
+                    shown = {**payload, "card": {k: v for k, v in card.items() if k != "damage"}}
+                    return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
             return await self.record(conn, "roll", payload, audience)
         if kind == "point":
             if viewer.role == "spectator":

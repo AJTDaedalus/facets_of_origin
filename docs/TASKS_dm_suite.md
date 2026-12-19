@@ -223,4 +223,4 @@ review. Slices after 6.1 get their task rows when they start.
 | T6.7 | Critical damage | P6-D4: `crit` on a damage card doubles the dice (tests: `1d8+3`, `2d6+1d4+2`, a flat number, a property test that a crit's minimum is twice the dice count plus the modifiers); an attack card carries its damage; a stat block's attack sends it; the log shows a Damage button under such an attack for its roller and the GM, rolled as a crit after a natural 20. Browser flow |
 
 ## 6.1 progress
-
+- T6.1–T6.7 on `feat/dmsuite-p6-fixes`, after review F1–F12.

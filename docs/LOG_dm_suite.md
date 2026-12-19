@@ -701,3 +701,29 @@ entry above.
 
 **Owner ruling on T5.9, 2026-12-18.** The owner accepted the performance result as it stands (option 1).
 Recorded under P5-D5 in `docs/DECISIONS.md`.
+
+## Phase 6.1: fixes (T6.1–T6.7), 2026-12-18
+
+Phase 6 comes from the feature and UX audit made after Phase 5 (P6-D1). The audit stays private because it
+cites the owner's books. 6.1 takes its quick fixes:
+
+- **T6.1:** saving an encounter from the browser no longer wipes its loot, and the editor shows the loot.
+- **T6.2:** a request the server can't validate gets a sentence naming the field.
+- **T6.3:** a lost connection shows a banner until it's back.
+- **T6.4:** the sidebar's add-token buttons no longer shrink to slivers.
+- **T6.5:** initiative can be typed, by the GM for anyone and once by a player for their own character, and
+  the log records it.
+- **T6.6:** an Advantage and Disadvantage switch applies to the next d20 roll and resets. The server applies
+  it, and opposite modes cancel.
+- **T6.7:** an attack carries its damage, and the log's Damage button rolls it at the same target, with
+  doubled dice after a natural 20.
+
+A Sonnet review found three Important problems, all fixed with tests:
+
+- a cleared initiative field posted 0
+- Enter, Escape and blur each committed the number, so it was sent twice
+- a GM's attack sent its damage dice to players
+
+The other findings are fixed or noted in `docs/REVIEW_dmsuite_p6_fixes.md`. `test_p6_fixes.py` has 58 tests,
+and `test_phase6_fixes` in the browser flow passed four runs before review and two after.
+

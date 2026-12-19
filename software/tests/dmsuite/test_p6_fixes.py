@@ -182,3 +182,89 @@ def test_t67_crit_only_on_damage_cards(table, client, goblin, d20):
     assert r["type"] == "error" and "damage" in r["message"]
     r = attack(client, table, "dm", goblin["id"], kind="damage", expr="1d6", extra={"crit": "yes"})
     assert r["type"] == "error"
+
+
+# --- review F1-F12 (docs/REVIEW_dmsuite_p6_fixes.md) -------------------------------------------------
+def test_f3_players_dont_get_a_gm_attacks_damage(table, client, goblin, d20):
+    """A GM's monster attack doesn't tell players what its damage dice are, targeted or not."""
+    d20(12)
+    dmg = [{"expr": "2d6+3", "type": "piercing"}]
+    attack(client, table, "dm", goblin["id"], extra={"damage": dmg})
+    ws, sock, _ = connect(client, table["tokens"]["dm"], table["cid"])
+    try:
+        send(sock, {"type": "roll", "expr": "d20+4", "label": "Bite attack", "cid": "u",
+                    "card": {"kind": "attack", "damage": dmg}})
+    finally:
+        ws.__exit__(None, None, None)
+    gm = [r["payload"]["card"] for r in rolls(client, table, "dm")]
+    seen = [r["payload"]["card"] for r in rolls(client, table, "player")]
+    assert all(c.get("damage") == dmg for c in gm) and len(gm) == 2
+    assert len(seen) == 2 and all("damage" not in c for c in seen)
+
+
+def test_f3_a_players_own_attack_keeps_its_damage_for_everyone(table, client, goblin, d20):
+    d20(12)
+    dmg = [{"expr": "1d8+3", "type": "slashing"}]
+    attack(client, table, "player", goblin["id"], extra={"damage": dmg})
+    assert rolls(client, table, "player")[-1]["payload"]["card"]["damage"] == dmg
+    assert rolls(client, table, "dm")[-1]["payload"]["card"]["damage"] == dmg
+
+
+@pytest.mark.parametrize("expr,mode,want", [
+    ("d20 adv + 2", "dis", "d20 + 2"), ("1 d20 + 3", "adv", "1 d20adv + 3"), ("D20+1", "adv", "D20adv+1")])
+def test_f4_modes_with_spaces_and_case(expr, mode, want):
+    assert dice.roll(dice.with_mode(expr, mode)).expr == dice.roll(want).expr
+
+
+@pytest.mark.parametrize("expr,want", [("2 d6 + 1", "4d6 + 1"), ("4d6kh3", "8d6kh6"), ("2d20kl1", "4d20kl2"),
+                                       ("3d6dl1+2", "6d6dl2+2"), ("1d8!+1", "2d8!+1")])
+def test_f4_f5_crit_with_spaces_and_keeps(expr, want):
+    assert dice.crit(expr).replace(" ", "") == want.replace(" ", "")
+    dice.roll(dice.crit(expr))                                             # and it still parses
+
+
+def test_f9_a_typed_initiative_is_in_the_log(table, client):
+    ch = create(client, table["tokens"], table["cid"])
+    pc = add(client, table, kind="pc", character=ch["id"]).json()
+    e = ini(client, table, "dm", "add", {"tokens": [pc["id"]]}).json()["entries"][0]["id"]
+    ini(client, table, "player", "set", {"entry": e, "init": 17})
+    lines = [x for x in client.get(f"{table['base']}/events", headers=auth(table["tokens"]["dm"])).json()
+             if x["type"] == "note" and "17" in x["payload"]["text"]]
+    assert lines and "typed" in lines[-1]["payload"]["text"] and lines[-1]["audience"] == "all"
+
+
+def test_f12_a_player_cant_type_for_a_pc_they_dont_control(table, client):
+    ch = create(client, table["tokens"], table["cid"], role="dm")              # the DM's own character
+    pc = add(client, table, kind="pc", character=ch["id"]).json()
+    e = ini(client, table, "dm", "add", {"tokens": [pc["id"]]}).json()["entries"][0]["id"]
+    assert ini(client, table, "player", "set", {"entry": e, "init": 12}).status_code == 403
+
+
+def test_f12_an_attack_with_advantage_keeps_its_natural_and_verdict(table, client, goblin, d20):
+    d20(20)
+    ws, sock, _ = connect(client, table["tokens"]["dm"], table["cid"])
+    try:
+        send(sock, {"type": "roll", "expr": "d20+4", "label": "Scimitar attack", "cid": "a", "mode": "adv",
+                    "card": {"kind": "attack", "target": goblin["id"]}})
+    finally:
+        ws.__exit__(None, None, None)
+    c = rolls(client, table, "dm")[-1]["payload"]["card"]
+    assert c["nat"] == 20 and c["crit"] is True and c["hit"] is True
+
+
+def test_f10_bad_saved_loot_isnt_carried_over(world, client, campaigns_root):
+    t, cid = world["tokens"], world["cid"]
+    url = f"/api/campaigns/{cid}/encounters/ford"
+    client.put(url, json={"name": "Ford", "monsters": []}, headers=auth(t["dm"]))
+    p = campaigns_root / "vale" / "encounters" / "ford.yaml"
+    p.write_text(p.read_text() + "loot:\n- " + "x" * 300 + "\n")
+    client.put(url, json={"name": "Ford", "monsters": [], "notes": "n"}, headers=auth(t["dm"]))
+    assert yaml.safe_load(p.read_text()).get("loot", []) == []
+
+
+def test_f11_a_nan_in_the_body_is_a_422(world, client):
+    t, cid = world["tokens"], world["cid"]
+    r = client.put(f"/api/campaigns/{cid}/encounters/x", content='{"name": "X", "party_levels": [NaN]}',
+                   headers={**auth(t["dm"]), "Content-Type": "application/json"})
+    assert r.status_code == 422 and "party_levels" in r.json()["detail"]
+    assert all("input" not in e for e in r.json()["errors"])           # rejected values aren't echoed back

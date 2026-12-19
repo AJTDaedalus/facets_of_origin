@@ -1722,10 +1722,20 @@ def test_phase6_fixes(server):
         mine.get_by_test_id("init-set-input").press("Enter")
         expect(dm.get_by_test_id("init-entry").filter(has_text="Aria").get_by_test_id("init-num")).to_have_text("17")
         expect(mine.get_by_test_id("init-num")).to_have_count(0)            # typed once, like a roll
+        expect(p1.locator("[data-testid=initiative] .error")).to_have_count(0)   # Enter then blur sent once (F2)
+        expect(dm.get_by_test_id("log-line").filter(has_text="Aria: initiative 17 (typed)")).to_have_count(1)   # F9
         gob = dm.get_by_test_id("init-entry").filter(has_text="Goblin")
         gob.get_by_test_id("init-num").click()
         gob.get_by_test_id("init-set-input").fill("9")
         gob.get_by_test_id("init-set-input").press("Enter")
+        expect(gob.get_by_test_id("init-num")).to_have_text("9")
+        gob.get_by_test_id("init-num").click()                                # Escape cancels (F2)
+        gob.get_by_test_id("init-set-input").fill("3")
+        gob.get_by_test_id("init-set-input").press("Escape")
+        gob.get_by_test_id("init-num").click()                                # an empty field changes nothing (F1)
+        gob.get_by_test_id("init-set-input").fill("")
+        gob.get_by_test_id("init-set-input").press("Enter")
+        dm.wait_for_timeout(500)
         expect(gob.get_by_test_id("init-num")).to_have_text("9")
         expect(p1.get_by_test_id("init-entry").first).to_contain_text("Aria")      # 17 goes before 9
 

@@ -140,8 +140,9 @@
   async function sendRoll(e?: SubmitEvent) {
     e?.preventDefault();
     error = "";
-    try { await table!.send({ type: "roll", expr, label, secret, ...modeFor(expr) }); }
-    catch (err) { error = String(err); }
+    const m = modeFor(expr);
+    try { await table!.send({ type: "roll", expr, label, secret, ...m }); }
+    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; }
   }
 
   async function quick(x: string) { expr = x; await sendRoll(); }
@@ -159,12 +160,13 @@
     catch (err) { error = (err as Error).message; }
   }
 
-  async function rollFrom(e: string, l: string, kind?: CardKind, target?: string | number, extra?: object) {
+  async function rollFrom(e: string, l: string, kind?: CardKind, target?: string | number, extra?: object): Promise<boolean> {
     error = "";
     const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...(extra ?? {}) } } : {};
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...modeFor(e, kind) });
-          lastRoll = l; }
-    catch (err) { error = String(err); }
+    const m = modeFor(e, kind);
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...m });
+          lastRoll = l; return true; }
+    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; return false; }
   }
 
   // a handout the DM shows to the table opens for everyone (T2.13)
@@ -195,9 +197,12 @@
     const c = e.payload.card;
     damaged = new Set([...damaged, c.id]);
     const base = String(e.payload.label ?? "").replace(/ attack$/, "");
+    let sent = 0;
     for (const d of c.damage as AttackDamage[])
-      await rollFrom(d.expr, `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
-                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}) });
+      if (await rollFrom(d.expr, `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
+                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}) }))
+        sent += 1;
+    if (!sent) damaged = new Set([...damaged].filter((x) => x !== c.id));   // nothing went out: offer it again (F6)
   }
   // a lost connection after it was open shows a banner until it's back (T6.3)
   let wasOpen = $state(false);

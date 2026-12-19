@@ -71,7 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc: RequestValidationError):
-        errors = jsonable_encoder(exc.errors())
+        # where and what only: the rejected input isn't echoed back, and a NaN in it broke the response (F11)
+        errors = jsonable_encoder([{k: e[k] for k in ("loc", "msg", "type") if k in e} for e in exc.errors()])
         return JSONResponse({"detail": readable(errors), "errors": errors}, status_code=422)
 
     @app.middleware("http")

@@ -60,6 +60,15 @@ class Pick(BaseModel):
     count: int = Field(ge=1, le=100)
 
 
+def saved_loot(p) -> list[str]:
+    """The loot already in an encounter's file, if it's valid loot; read inside the write lock (review F10)."""
+    try:
+        old = yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else None
+        return Encounter(name="x", loot=old.get("loot") or []).loot if isinstance(old, dict) else []
+    except (OSError, yaml.YAMLError, ValueError):
+        return []
+
+
 class Encounter(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     monsters: list[Pick] = Field([], max_length=50)
@@ -184,16 +193,10 @@ def build(app) -> APIRouter:
         except ValueError as e:
             raise HTTPException(422, str(e))
         out = enc.model_dump(exclude_none=True)
-        if "loot" not in enc.model_fields_set and p.exists():
-            # an editor that doesn't send loot keeps what's saved (P6-D5): the browser's editor used to wipe it
-            try:
-                old = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-            except (OSError, yaml.YAMLError):
-                old = {}
-            if isinstance(old, dict) and isinstance(old.get("loot"), list):
-                out["loot"] = old["loot"]
         p.parent.mkdir(exist_ok=True)
         with write_lock:
+            if "loot" not in enc.model_fields_set:
+                out["loot"] = saved_loot(p)        # an editor that doesn't send loot keeps what's saved (P6-D5)
             fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{slug}.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(yaml.safe_dump(out, sort_keys=False, allow_unicode=True))
