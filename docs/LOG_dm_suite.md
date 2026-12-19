@@ -1126,3 +1126,6 @@ map. The save form in that band is narrow at 1280 px, as before this change.
 Left for 6.3b or later: effects on the target on attack cards (T6.29), 0 HP and stabilising (T6.30), spawning
 encounters (T6.31). Lair actions are shown, not put in the initiative at 20. A monster's spell slots aren't
 counted, only per-day innate spells.
+
+Gate: `python -m dmsuite check` on b473a9c passed: frontend check and build clean, 1481 unit tests passed,
+25 browser flows passed.
