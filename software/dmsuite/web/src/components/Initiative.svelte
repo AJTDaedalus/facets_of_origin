@@ -72,10 +72,15 @@
 {/snippet}
 
 <div class="panel stack init" data-testid="initiative">
-  <div class="row"><h4>Initiative</h4>
+  <div class="row"><h4 class="serif">Initiative</h4>
     {#if tr?.active}<span class="muted" data-testid="init-round">round {tr.round}</span>{/if}</div>
   {#each tr?.entries ?? [] as e (e.id)}
-    <div class="row entry" class:now={e.id === tr.current} data-testid="init-entry">
+    {@const tk = isGm ? tokenOf(e.token) : undefined}
+    <div class="row entry" class:now={e.id === tr.current} aria-current={tr?.active && e.id === tr.current ? "true" : undefined}
+         data-testid="init-entry">
+      <!-- a word between one row's name and the next row's number, so "Goblin" then "20" never reads as
+           "Goblin 20" (a player's page has to be checkable for a hidden "Goblin 2") -->
+      <span class="visually-hidden">initiative</span>
       {#if typing === e.id}
         <input class="num-in" type="number" min="-20" max="60" bind:value={typed} aria-label={`Initiative for ${e.name}`}
                onkeydown={(k) => { if (k.key === "Enter") finish(e, true); if (k.key === "Escape") finish(e, false); }}
@@ -83,7 +88,10 @@
       {:else if canType(e)}
         <button class="num ghost" onclick={() => startTyping(e)} title="Type a number" data-testid="init-num">{e.init ?? "–"}</button>
       {:else}<b class="num">{e.init ?? (e.rolled ? "·" : "–")}</b>{/if}
-      <span class="grow">{e.name}</span>
+      <span class="grow who">{e.name}</span>
+      {#if tk && tk.hp !== undefined && tk.hp !== null}
+        <span class="stat" class:low={tk.hp_max && tk.hp * 2 <= tk.hp_max} title="Hit points" data-testid="init-hp">{tk.hp}<span class="muted">/{tk.hp_max ?? "?"}</span></span>{/if}
+      {#if tk && tk.ac !== undefined && tk.ac !== null}<span class="stat muted" title="Armour class" data-testid="init-ac">AC {tk.ac}</span>{/if}
       {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
       {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}
         <button class="small" onclick={() => deathSave(e.token)} data-testid="init-death">Death save</button>{/if}
@@ -91,6 +99,9 @@
         <button class="small" onclick={() => post("roll", { who: e.id })} data-testid="init-roll">Roll</button>{/if}
       {#if isGm}<button class="ghost small" onclick={() => post("remove", { entry: e.id })} title="Remove">✕</button>{/if}
     </div>
+    {#if tk && ((tk.conditions ?? []).length || tk.concentration)}
+      <div class="row conds" data-testid="init-conds">{#each tk.conditions ?? [] as c}<span class="chip">{c}</span>{/each}
+        {#if tk.concentration}<span class="chip gm" title="Concentrating">◆ {tk.concentration}</span>{/if}</div>{/if}
     {#each effects.filter((f) => f.token === e.token) as f (f.id)}{@render timer(f)}{/each}
   {/each}
   {#each loose as f (f.id)}<div class="small-text muted">{tokenOf(f.token)?.name ?? "a token"}</div>{@render timer(f)}{/each}
@@ -98,7 +109,7 @@
   {#if tr?.active && (isGm || myTurn)}
     <div class="row">
       {#if isGm}<button class="ghost small" onclick={() => post("prev")}>Back</button>{/if}
-      <button class="small" onclick={() => post("next", { from: tr.current })} data-testid="init-next">{isGm ? "Next turn" : "End my turn"}</button>
+      <button class="small primary" onclick={() => post("next", { from: tr.current })} data-testid="init-next">{isGm ? "Next turn" : "End my turn"}</button>
       {#if current && (isGm || myTurn)}<button class="ghost small" onclick={() => post("delay", { entry: current.id })}>Delay</button>{/if}
     </div>
   {/if}
@@ -110,32 +121,32 @@
     {#if (tr?.entries ?? []).length}
       <details data-testid="timer-form"><summary class="small-text">Timed condition</summary>
         <div class="stack small-text">
-          <select bind:value={tTok} data-testid="timer-token"><option value="">token…</option>
+          <select bind:value={tTok} aria-label="Token" data-testid="timer-token"><option value="">token…</option>
             {#each tokens as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select>
-          <select bind:value={tCond} data-testid="timer-condition">{#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select>
-          <select bind:value={tKind} data-testid="timer-kind">
+          <select bind:value={tCond} aria-label="Condition" data-testid="timer-condition">{#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select>
+          <select bind:value={tKind} aria-label="How long" data-testid="timer-kind">
             <option value="rounds">for rounds (the current turn's)</option>
             <option value="start">until the start of a turn</option>
             <option value="end">until the end of a turn</option>
             <option value="save">until a save, end of its turns</option></select>
           {#if tKind === "rounds"}<label>rounds <input type="number" min="1" max="100" bind:value={tTurns} data-testid="timer-turns" /></label>
           {:else if tKind === "save"}
-            <div class="row"><select bind:value={tAbility} data-testid="timer-ability">
+            <div class="row"><select bind:value={tAbility} aria-label="Saving throw ability" data-testid="timer-ability">
               {#each ["str", "dex", "con", "int", "wis", "cha"] as a}<option value={a}>{a.toUpperCase()}</option>{/each}</select>
               <label>DC <input type="number" min="1" max="40" bind:value={tDc} data-testid="timer-dc" /></label></div>
           {:else}
-            <select bind:value={tAnchor} data-testid="timer-anchor"><option value="">whose turn: the current one</option>
+            <select bind:value={tAnchor} aria-label="Whose turn" data-testid="timer-anchor"><option value="">whose turn: the current one</option>
               {#each tr.entries as e (e.id)}<option value={e.id}>{e.name}</option>{/each}</select>
           {/if}
           <button class="small" disabled={!tTok} onclick={addTimer} data-testid="timer-add">Add</button>
         </div>
       </details>
     {/if}
-    <div class="row"><input placeholder="Other entry" bind:value={extra} />
-      <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }}>+</button></div>
+    <div class="row"><input class="grow" placeholder="Other entry" aria-label="Add another entry by name" bind:value={extra} />
+      <button class="small ghost" disabled={!extra.trim()} onclick={() => { post("add", { names: [extra] }); extra = ""; }} aria-label="Add the entry">+</button></div>
     <div class="row">
-      {#if !tr?.active}<button class="small" disabled={!(tr?.entries ?? []).length} onclick={() => post("start")} data-testid="init-start">Start combat</button>
-      {:else}<button class="small ghost" onclick={() => confirm("End combat and clear the tracker?") && post("end")} data-testid="init-end">End combat</button>{/if}
+      {#if !tr?.active}<button class="small primary" disabled={!(tr?.entries ?? []).length} onclick={() => post("start")} data-testid="init-start">Start combat</button>
+      {:else}<button class="small danger" onclick={() => confirm("End combat and clear the tracker?") && post("end")} data-testid="init-end">End combat</button>{/if}
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
@@ -145,14 +156,17 @@
   button.num { min-width: 2.2rem; padding: 0 0.3rem; font-weight: 700; }
   .num-in { width: 3.6rem; }
 
-  .init { font-size: 0.9rem; }
-  h4 { margin: 0; }
-  .entry { gap: 0.4rem; padding: 0.1rem 0.3rem; border-radius: 4px; }
-  .entry.now { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .init { font-size: var(--fs-sm); gap: var(--s2); padding: var(--s3); }
+  h4 { margin: 0; font-size: var(--fs-md); }
+  .entry { gap: 0.4rem; padding: 0.2rem 0.4rem; border-radius: var(--r-control); border: 1px solid transparent;
+           font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
+  .entry.now { background: color-mix(in srgb, var(--brass) 18%, var(--raised)); border-color: var(--brass); }
+  .entry.now .who::before { content: "▶ "; color: var(--brass); font-size: 0.8em; }
   .num { width: 1.8rem; text-align: right; }
-  .grow { flex: 1; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  .small-text { font-size: 0.8rem; }
+  .who { min-width: 0; overflow-wrap: anywhere; }
+  .stat { font-size: var(--fs-sm); white-space: nowrap; }
+  .stat.low { color: var(--blood); }
+  .stat.low::after { content: " ▼"; font-size: 0.7em; }
+  .conds { padding-left: 2.6rem; gap: var(--s1); margin-top: -0.2rem; }
   .eff { padding-left: 2.2rem; }
-  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
 </style>

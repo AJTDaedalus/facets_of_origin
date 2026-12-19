@@ -345,6 +345,7 @@ def open_table(browser, server):
     dm.get_by_test_id("add-lantern-road-demo").click()
     expect(dm.get_by_test_id("status")).to_have_text("open")
     links = []
+    open_screen(dm)
     for _ in range(2):
         dm.get_by_test_id("invite-make").click()
         field = dm.get_by_test_id("invite-url")
@@ -352,6 +353,7 @@ def open_table(browser, server):
         if links:
             expect(field).not_to_have_value(links[-1])
         links.append(field.input_value())
+    close_screen(dm)
     for page, name, link in ((p1, "aria", links[0]), (p2, "bram", links[1])):
         page.goto(link)
         page.get_by_test_id("username").fill(name)
@@ -1035,12 +1037,14 @@ def test_phase4_dm_screen(server):
         dm, p1, p2 = open_table(browser, server)
 
         # a player looks up a rule and has no table, name or time panes
+        open_screen(p1)
         p1.get_by_test_id("rules-search").fill("prone")
         p1.get_by_test_id("rule-row").filter(has_text="Prone").first.click()
         expect(p1.get_by_test_id("rule-text")).to_contain_text("crawl")
         expect(p1.get_by_test_id("screen-tables")).to_have_count(0)
 
         # a secret name: the DM sees it, the players don't
+        open_screen(dm)
         dm.get_by_test_id("screen-names").click()
         dm.get_by_test_id("name-roll").filter(has_text="Villager names").click()
         expect(dm.get_by_test_id("table-result")).to_contain_text("Villager names")
@@ -1198,6 +1202,7 @@ def test_phase4_exit_a_whole_session(server):
         expect(dm.get_by_test_id("init-start")).to_have_count(0)
 
         # a secret name roll, then a roll shown to the table; Bram whispers to the DM
+        open_screen(dm)
         dm.get_by_test_id("screen-names").click()
         dm.get_by_test_id("name-roll").filter(has_text="Villager names").click()
         expect(dm.get_by_test_id("table-result")).to_contain_text("Villager names")
@@ -1230,6 +1235,7 @@ def test_phase4_exit_a_whole_session(server):
 
         # an hour passes and the weather turns
         dm.get_by_test_id("tab-table").click()
+        open_screen(dm)
         dm.get_by_test_id("screen-today").click()
         dm.get_by_test_id("time-1h").click()
         dm.get_by_test_id("weather-input").fill("Light rain")
@@ -1353,6 +1359,7 @@ def test_phase5_ambient_audio(server):
         dm, p1, p2 = open_table(browser, server)
         dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
         expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        open_screen(dm)
         dm.get_by_test_id("audio-open").click()
         dm.get_by_test_id("audio-lib-row").filter(has_text="night_wind.wav").get_by_test_id("audio-add").click()
         expect(dm.get_by_test_id("playlist-row")).to_have_count(1)
@@ -1413,6 +1420,7 @@ def test_phase5_a_player_on_a_phone(server):
         dm.get_by_test_id("submit").click()
         dm.get_by_test_id("add-lantern-road-demo").click()
         expect(dm.get_by_test_id("status")).to_have_text("open")
+        open_screen(dm)
         dm.get_by_test_id("invite-make").click()
         expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
         link = dm.get_by_test_id("invite-url").input_value()
@@ -1442,6 +1450,7 @@ def test_phase5_a_player_on_a_phone(server):
         ph.get_by_test_id("chat-send").click()
         expect(dm.get_by_test_id("log-line").filter(has_text="From my phone")).to_have_count(1)
         fits_a_phone(ph, "the table after rolling")
+        open_screen(ph)
         ph.get_by_test_id("rules-search").fill("grappl")
         expect(ph.get_by_test_id("rule-row").first).to_be_visible()
         fits_a_phone(ph, "the rules")
@@ -1581,6 +1590,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
         dm.get_by_test_id("submit").click()
         dm.get_by_test_id("add-lantern-road-demo").click()
         expect(dm.get_by_test_id("status")).to_have_text("open")
+        open_screen(dm)
         dm.get_by_test_id("invite-make").click()
         expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
         link = dm.get_by_test_id("invite-url").input_value()
@@ -1604,6 +1614,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
         expect(row.get_by_test_id("render-error")).to_have_count(0)
         row.get_by_test_id("library-import").click()
         expect(dm.get_by_test_id("scene-row")).to_have_count(1)
+        open_screen(dm)
         dm.get_by_test_id("audio-open").click()
         dm.get_by_test_id("audio-lib-row").filter(has_text="night_wind.wav").get_by_test_id("audio-add").click()
         expect(dm.get_by_test_id("playlist-row")).to_have_count(1)
@@ -1780,3 +1791,224 @@ def test_phase6_fixes(server):
         expect(dm.get_by_test_id("enc-loot")).to_have_value("12 gp\na silver locket")
         browser.close()
 
+
+
+# --- Phase 6.2a: look and layout (T6.8-T6.11) ---------------------------------------------------------
+def open_screen(pg):
+    """The rules, tables, names, weather, audio and invites live in the Screen drawer (T6.10)."""
+    btn = pg.get_by_test_id("screen-open")
+    if btn.get_attribute("aria-expanded") != "true":
+        btn.click()
+    expect(pg.get_by_test_id("screen-drawer")).to_be_visible()
+
+
+def close_screen(pg):
+    btn = pg.get_by_test_id("screen-open")
+    if btn.get_attribute("aria-expanded") == "true":
+        btn.click()
+    expect(pg.get_by_test_id("screen-drawer")).to_be_hidden()
+
+
+def unnamed_fields(pg) -> list[str]:
+    """Visible inputs, selects and textareas with no accessible name: a placeholder doesn't count (T6.9)."""
+    return pg.evaluate("""() => [...document.querySelectorAll('input, select, textarea')]
+        .filter(e => e.type !== 'hidden' && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden')
+        .filter(e => !((e.getAttribute('aria-label') || '').trim() || e.getAttribute('aria-labelledby')
+                       || [...(e.labels || [])].some(l => l.textContent.trim()) || (e.title || '').trim()))
+        .map(e => `${e.tagName.toLowerCase()}[${e.dataset.testid || e.placeholder || e.type}]`)""")
+
+
+def brass_buttons_per_panel(pg) -> list:
+    """Panels holding more than one filled gold button: each area has at most one primary (P6-D7)."""
+    return pg.evaluate("""() => {
+        const brass = getComputedStyle(document.documentElement).getPropertyValue('--brass').trim();
+        const probe = document.createElement('div'); probe.style.color = brass; document.body.append(probe);
+        const rgb = getComputedStyle(probe).color; probe.remove();
+        return [...document.querySelectorAll('.panel, [data-testid=map-tools]')]
+          .filter(p => p.getClientRects().length)
+          .map(p => [p.dataset.testid || p.className, [...p.querySelectorAll('button')]
+                     .filter(b => b.getClientRects().length && getComputedStyle(b).backgroundColor === rgb)
+                     .map(b => b.innerText.trim())])
+          .filter(([_, bs]) => bs.length > 1); }""")
+
+
+def on_screen(pg, loc, what):
+    box = loc.bounding_box()
+    vp = pg.viewport_size
+    assert box, f"{what} isn't drawn"
+    assert box["y"] >= 0 and box["y"] + box["height"] <= vp["height"] + 0.5, f"{what} is off screen: {box}"
+    assert box["x"] >= 0 and box["x"] + box["width"] <= vp["width"] + 0.5, f"{what} is off screen: {box}"
+
+
+def no_page_scroll(pg, where):
+    got = pg.evaluate("() => [window.scrollY, document.documentElement.scrollHeight, window.innerHeight]")
+    assert got[0] == 0 and got[1] <= got[2], f"{where}: the page scrolls ({got})"
+
+
+def type_initiative(dm, name, n):
+    row = dm.get_by_test_id("init-entry").filter(has=dm.locator(".who", has_text=re.compile(f"^{name}$")))
+    row.get_by_test_id("init-num").click()
+    row.get_by_test_id("init-set-input").fill(str(n))
+    row.get_by_test_id("init-set-input").press("Enter")
+    expect(row.get_by_test_id("init-num")).to_have_text(str(n))
+
+
+def test_phase6_look(server):
+    """T6.8-T6.11: labelled fields, tabs and toggles, one gold button per area; the DM's table at 1440x900
+    in combat with the map, the current turn, the log and the dice on one screen; a roll toast on any tab;
+    and a "your turn" banner and title, on a desktop and on a phone."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        for pg in (dm, p1):
+            pg.set_viewport_size({"width": 1440, "height": 900})
+        make_fighter(p1, "Aria")
+        ph = browser.new_context(**PHONE).new_page()                      # Bram, on his phone
+        ph.goto(server.url)
+        ph.get_by_test_id("username").fill("bram")
+        ph.get_by_test_id("password").fill("hunter2hunter2")
+        ph.get_by_test_id("submit").click()
+        ph.get_by_test_id("campaign-link").click()
+        expect(ph.get_by_test_id("status")).to_have_text("open")
+        make_fighter(ph, "Bram")
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        for name in ("Aria", "Bram"):
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+
+        # T6.9: tabs are tabs, tools are toggles, and every field has a name
+        tabs = dm.get_by_role("tablist", name="Campaign")
+        expect(tabs.get_by_role("tab")).to_have_count(7)
+        expect(dm.get_by_test_id("tab-table")).to_have_attribute("aria-selected", "true")
+        expect(dm.get_by_test_id("tab-codex")).to_have_attribute("aria-selected", "false")
+        expect(dm.get_by_test_id("tool-move")).to_have_attribute("aria-pressed", "true")
+        dm.get_by_test_id("tool-ruler").click()
+        expect(dm.get_by_test_id("tool-ruler")).to_have_attribute("aria-pressed", "true")
+        expect(dm.get_by_test_id("tool-move")).to_have_attribute("aria-pressed", "false")
+        dm.get_by_test_id("tool-move").click()
+        token(dm, "Goblin").click()                                       # the token panel's fields too
+        token(p1, "Aria").click()
+        for pg, who in ((dm, "the DM"), (p1, "a player")):
+            assert not unnamed_fields(pg), f"{who}'s table: {unnamed_fields(pg)}"
+            assert not brass_buttons_per_panel(pg), f"{who}'s table: {brass_buttons_per_panel(pg)}"
+            open_screen(pg)
+            assert not unnamed_fields(pg), f"{who}'s table with the screen open: {unnamed_fields(pg)}"
+            pg.get_by_test_id("screen-open").click()
+            expect(pg.get_by_test_id("screen-drawer")).to_be_hidden()
+            pg.get_by_test_id("tab-characters").click()
+            expect(pg.get_by_test_id("tab-characters")).to_have_attribute("aria-selected", "true")
+            pg.get_by_test_id("char-row").filter(has_text="Aria").click()
+            expect(pg.get_by_test_id("sheet-ac")).to_contain_text("16")
+            assert not unnamed_fields(pg), f"{who}'s sheet: {unnamed_fields(pg)}"
+            assert not brass_buttons_per_panel(pg), f"{who}'s sheet: {brass_buttons_per_panel(pg)}"
+        dm.get_by_test_id("tab-encounters").click()
+        dm.get_by_test_id("enc-search").fill("goblin")
+        dm.get_by_test_id("enc-hit").first.click()
+        assert not unnamed_fields(dm), f"the encounters screen: {unnamed_fields(dm)}"
+        for pg in (dm, p1):
+            pg.get_by_test_id("tab-table").click()
+
+        # T6.11: a roll from the sheet shows its toast there, to the roller only, and it goes away
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        p1.get_by_test_id("skill-athletics").click()
+        toast = p1.get_by_test_id("roll-toast")
+        expect(toast).to_be_visible()
+        expect(toast).to_contain_text(re.compile("athletics", re.I))
+        expect(toast.get_by_test_id("roll-toast-total")).to_have_text(re.compile(r"^-?\d+$"))
+        expect(toast).to_contain_text(re.compile(r"1d20 \[\d+\]"))
+        expect(p1.get_by_test_id("roll-toasts")).to_have_attribute("aria-live", "polite")
+        on_screen(p1, toast, "the roll toast")
+        expect(dm.get_by_test_id("roll-toast")).to_have_count(0)            # not the DM's roll
+        expect(toast).to_be_hidden(timeout=10000)
+        p1.get_by_test_id("tab-table").click()
+
+        # a natural 20 or 1 is named in words: roll plain d20s until one comes up (0.9^150 that none does)
+        p1.get_by_test_id("dice-input").fill("d20")
+        p1.get_by_test_id("dice-label").fill("luck")
+        seen = None
+        for i in range(150):
+            p1.get_by_test_id("dice-roll").click()
+            t = p1.get_by_test_id("roll-toast").last
+            expect(t).to_have_attribute("data-n", str(i + 2))             # the sheet's roll was toast 1
+            text = t.inner_text()
+            nat = int(re.search(r"1d20 \[(\d+)\]", text).group(1))
+            assert ("natural 20" in text) == (nat == 20) and ("natural 1" in text) == (nat == 1), text
+            if nat in (1, 20):
+                seen = nat
+                break
+        assert seen, "no natural 20 or 1 in 150 rolls"
+
+        # combat: typed numbers put Aria first and Bram second
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(3)
+        for name, n in (("Aria", 20), ("Bram", 15), ("Goblin", 10)):
+            type_initiative(dm, name, n)
+        dm.get_by_test_id("init-start").click()
+
+        # T6.10: the DM's rows carry HP, AC and conditions; a player's don't
+        gob = dm.get_by_test_id("init-entry").filter(has_text="Goblin")
+        expect(gob.get_by_test_id("init-hp")).to_have_text(re.compile(r"7\s*/\s*7"))
+        expect(gob.get_by_test_id("init-ac")).to_contain_text("15")
+        expect(p1.get_by_test_id("init-hp")).to_have_count(0)
+        expect(p1.get_by_test_id("init-ac")).to_have_count(0)
+
+        # T6.11: Aria's up: her banner and title, not Bram's
+        expect(p1.get_by_test_id("turn-banner")).to_contain_text("Aria")
+        expect(p1).to_have_title(re.compile(r"^Your turn"))
+        expect(ph.get_by_test_id("turn-banner")).to_have_count(0)
+        assert not ph.title().startswith("Your turn")
+        p1.get_by_test_id("tab-codex").click()                              # on any tab
+        expect(p1.get_by_test_id("turn-banner")).to_be_visible()
+        p1.get_by_test_id("tab-table").click()
+
+        # the log names a player's one character
+        p1.get_by_test_id("chat-input").fill("I keep my shield up.")
+        p1.get_by_test_id("chat-send").click()
+        line = dm.get_by_test_id("log-line").filter(has_text="I keep my shield up.")
+        expect(line.get_by_test_id("log-who")).to_contain_text("Aria")
+
+        # T6.10: at 1440x900 everything for a turn is on one screen, for the DM and for Aria
+        for pg, who in ((dm, "the DM"), (p1, "Aria")):
+            pg.evaluate("() => window.scrollTo(0, 0)")
+            on_screen(pg, pg.get_by_test_id("map"), f"{who}: the map")
+            on_screen(pg, pg.locator("[data-testid=init-entry][aria-current=true]"), f"{who}: the current turn")
+            on_screen(pg, pg.get_by_test_id("log-line").last, f"{who}: the last log line")
+            on_screen(pg, pg.get_by_test_id("dice-input"), f"{who}: the dice box")
+            no_page_scroll(pg, who)
+            mb = pg.get_by_test_id("map").bounding_box()
+            assert mb["height"] >= 500, f"{who}: the map is only {mb['height']} px tall"
+        mb = dm.get_by_test_id("map").bounding_box()
+        assert mb["width"] >= 700, f"the DM's map is only {mb['width']} px wide"
+        dm.get_by_test_id("rail-fold").click()                               # the DM's tools fold away
+        expect(dm.get_by_test_id("scene-panel")).to_be_hidden()
+        assert dm.get_by_test_id("map").bounding_box()["width"] > mb["width"] + 150
+        dm.get_by_test_id("rail-fold").click()
+        expect(dm.get_by_test_id("scene-panel")).to_be_visible()
+
+        # Aria ends her turn from the banner; Bram's phone says it's his
+        p1.get_by_test_id("turn-end").click()
+        expect(p1.get_by_test_id("turn-banner")).to_have_count(0)
+        expect(p1).not_to_have_title(re.compile(r"^Your turn"))
+        banner = ph.get_by_test_id("turn-banner")
+        expect(banner).to_contain_text("Bram")
+        expect(ph).to_have_title(re.compile(r"^Your turn"))
+        on_screen(ph, banner, "the phone's turn banner")
+        fits_a_phone(ph, "the table on Bram's turn")
+        ph.get_by_test_id("tab-characters").click()
+        ph.get_by_test_id("char-row").filter(has_text="Bram").click()
+        ph.get_by_test_id("skill-athletics").click()
+        t = ph.get_by_test_id("roll-toast")
+        expect(t).to_be_visible()
+        expect(t).to_contain_text(re.compile("athletics", re.I))
+        on_screen(ph, t, "the phone's roll toast")
+        on_screen(ph, banner, "the phone's turn banner on the sheet")
+        fits_a_phone(ph, "the sheet with a toast")
+        ph.get_by_test_id("turn-end").click()
+        expect(ph.get_by_test_id("turn-banner")).to_have_count(0)
+        expect(dm.locator("[data-testid=init-entry][aria-current=true]")).to_contain_text("Goblin")
+        browser.close()

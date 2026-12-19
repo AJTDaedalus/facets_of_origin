@@ -71,7 +71,7 @@
 </script>
 
 <div class="panel stack tp" data-testid="token-panel">
-  <div class="row"><b data-testid="tp-name">{token.name}</b><span class="muted">{token.kind}</span>
+  <div class="row head"><b class="serif tp-name" data-testid="tp-name">{token.name}</b><span class="muted">{token.kind}</span>
     {#if token.hidden}<span class="tag">hidden</span>{/if}{#if token.layer === "gm"}<span class="tag">GM layer</span>{/if}</div>
   {#if token.hp !== undefined && token.hp !== null}
     <div data-testid="tp-hp">HP <b>{token.hp}</b> / {token.hp_max ?? "?"}{#if token.temp_hp} <span class="muted">+{token.temp_hp} temp</span>{/if}
@@ -81,7 +81,7 @@
   {/if}
   {#if canHurt && token.hp !== undefined && token.hp !== null}
     <div class="row">
-      <input type="number" min="0" bind:value={amount} data-testid="tp-amount" />
+      <input type="number" min="0" bind:value={amount} aria-label="Hit points to take or restore" data-testid="tp-amount" />
       <button class="small" onclick={() => hit(1)} data-testid="tp-damage">Damage</button>
       <button class="small ghost" onclick={() => hit(-1)} data-testid="tp-heal">Heal</button>
       {#if token.kind === "pc" && token.hp === 0}<label class="small-text"><input type="checkbox" bind:checked={crit} data-testid="tp-crit" /> crit</label>{/if}
@@ -92,7 +92,7 @@
     {#if canConc}<button class="ghost small" onclick={() => concentrate(null)} data-testid="tp-conc-end">End</button>{/if}</div>
   {:else if canConc}
     <form class="row small-text" onsubmit={(e) => { e.preventDefault(); if (spell.trim()) concentrate(spell.trim()); }}>
-      <input placeholder="Concentrating on…" maxlength="80" bind:value={spell} data-testid="tp-conc-spell" />
+      <input placeholder="Concentrating on…" aria-label="Concentrating on" maxlength="80" bind:value={spell} data-testid="tp-conc-spell" />
       <button class="small ghost" disabled={!spell.trim()} data-testid="tp-conc-set">Set</button></form>
   {/if}
   {#if isGm}
@@ -117,7 +117,7 @@
     <div class="row">
       <button class="small ghost" onclick={() => patch({ hidden: !token.hidden })} data-testid="tp-hide">{token.hidden ? "Reveal" : "Hide"}</button>
       <button class="small ghost" onclick={() => patch({ layer: token.layer === "gm" ? "token" : "gm" })}>{token.layer === "gm" ? "To token layer" : "To GM layer"}</button>
-      <button class="small ghost" onclick={() => run(() => api("DELETE", url))} data-testid="tp-delete">Remove</button>
+      <button class="small danger" onclick={() => run(() => api("DELETE", url))} data-testid="tp-delete">Remove</button>
       <button class="small ghost" onclick={() => run(() => api("POST", `/api/campaigns/${campaign}/initiative/add`, { tokens: [token.id] }))}
               data-testid="tp-init">To initiative</button>
     </div>
@@ -143,11 +143,12 @@
 </div>
 
 <style>
-  .grow { flex: 1; }
-  .tp { font-size: 0.9rem; }
+  /* under a wide map the panel lays its parts out in columns, to leave the map its height (T6.10) */
+  .tp { font-size: var(--fs-sm); display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: var(--s2) var(--s4); align-items: start; padding: var(--s3); }
+  .tp > .head { grid-column: 1 / -1; }
+  .tp > .qa { grid-row: span 3; }
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
-  .small { font-size: 0.8rem; padding: 0.15rem 0.5rem; }
-  .small-text { font-size: 0.8rem; }
-  .tag { font-size: 0.75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3rem; }
+  .tp-name { font-size: var(--fs-md); }
 </style>
