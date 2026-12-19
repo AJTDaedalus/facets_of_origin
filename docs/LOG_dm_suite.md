@@ -958,3 +958,14 @@ What I looked at: Playwright screenshots of a wizard 5 and a fighter (desktop an
 both, and the log after a cast. Those showed that the log card didn't give the DC, so the card now shows
 "DC 14 DEX save" and a concentration mark. They also showed long reasons wrapping the attack buttons and spell
 rows on a phone, so the buttons now carry one word and spell rows became a grid.
+
+The first full unit run failed six older tests. `test_party_rules.py` hands the rest functions its own derived
+dicts with no `class_resources`, so the rests now read that key with a default. `test_party.py` compares stored
+items exactly, so an item that isn't attuned is dumped without the `attuned` key, which keeps old and new
+sheets the same on disk. Neither test was changed.
+
+Gate: `python -m dmsuite check` passed on this branch: svelte-check and the build clean (0 errors, 0 warnings),
+1341 unit tests and 22 browser flows.
+
+Left for later: a target picker on Cast, choosing the slots Arcane Recovery brings back, and pack resources
+(superiority dice and the like) with T6.21.
