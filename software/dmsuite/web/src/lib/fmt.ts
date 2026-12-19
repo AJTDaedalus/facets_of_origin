@@ -9,7 +9,11 @@ export const crLabel = (cr: number): string =>
 export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "spell";
 /** Send a roll to the table; `kind` makes it a card in the log (TASKS T2.11). */
 /** Extra card fields: a damage card's type and whether it's magical (T3.11). */
-export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[] };
+export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[];
+                          /** the roller's own conditions' mode (T6.20); not part of the card */
+                          mode?: "adv" | "dis" };
+/** Cast a spell from a sheet (T6.17); resolves to "" or the server's reason. */
+export type Caster = (msg: Record<string, unknown>, d20: boolean, cond?: "adv" | "dis") => Promise<string>;
 /** The damage an attack carries, rolled from the log's Damage button (P6-D4). */
 export type AttackDamage = { expr: string; type?: string; magical?: boolean };
 /** Whether a roll mode (advantage or disadvantage) applies: one plain d20, and not a damage roll (P6-D3). */

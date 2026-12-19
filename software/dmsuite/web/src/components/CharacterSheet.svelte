@@ -1,21 +1,37 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../lib/api";
-  import { DAMAGE_TYPES, signed, type CardKind, type Roller } from "../lib/fmt";
+  import { ask } from "../lib/confirm.svelte";
+  import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
+  import SpellCard from "./SpellCard.svelte";
 
-  let { campaign, id, roll, onChanged }: { campaign: number; id: number; roll: Roller; onChanged?: () => void } = $props();
+  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, onChanged }:
+    { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
+      isGm?: boolean; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
   const CONDS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
   let c = $state<any>(null);
   let error = $state("");
   let newItem = $state("");
+  let newWeight = $state(0);
 
   async function load(forId: number) {
     const got = await api("GET", `/api/campaigns/${campaign}/characters/${forId}`);
     if (forId === id) c = got;                     // ignore a late answer for a character no longer shown
   }
   // Switching characters clears the sheet first, so no edit can be made against the old one (review H10).
-  $effect(() => { const forId = id; c = null; preview = null; load(forId); });
+  $effect(() => { const forId = id; c = null; preview = null; castFor = null; load(forId); });
+  // The server changed a sheet (a rest, a spend, a cast, a level): read it again, after any edit in flight (T6.18).
+  let seen: number | null = null;
+  $effect(() => {
+    const n = changes.n, who = changes.char;
+    untrack(() => {
+      // only a change to this character, or one that names none (a rest, loot), reloads it (review S9)
+      if (seen !== null && n !== seen && c && (who === null || who === id)) queue = queue.then(() => load(id)).catch(() => {});
+      seen = n;
+    });
+  });
 
   const DEFENCES = ["resistances", "immunities", "vulnerabilities"] as const;
   const defence = (sh: any, t: string) => DEFENCES.find((k) => (sh[k] ?? []).includes(t)) ?? "";
@@ -23,11 +39,16 @@
     for (const k of DEFENCES) sh[k] = (sh[k] ?? []).filter((x: string) => x !== t);
     if (to) sh[to] = [...sh[to], t];
   }
+  const DEF_WORD: Record<string, string> = { resistances: "resistant", immunities: "immune", vulnerabilities: "vulnerable" };
+  const defenceLine = (sh: any) => DEFENCES.filter((k) => (sh[k] ?? []).length)
+    .map((k) => `${DEF_WORD[k]}: ${sh[k].join(", ")}`).join("; ");
 
   // Edits run one after another, each on the sheet the last one returned (review H11).
   let queue: Promise<void> = Promise.resolve();
-  function save(change: (sheet: any) => void) {
+  // Resolves to whether the server took it, so a refused checkbox can be put back.
+  function save(change: (sheet: any) => void): Promise<boolean> {
     const forId = id;
+    let ok = false;
     queue = queue.then(async () => {
       if (!c || forId !== id) return;
       error = "";
@@ -35,19 +56,147 @@
       change(sheet);
       try {
         c = await api("PUT", `/api/campaigns/${campaign}/characters/${forId}`, { version: c.version, sheet });
+        ok = true;
       } catch (err) {
         error = (err as Error).message;
         await load(forId);
       }
+    });
+    return queue.then(() => ok);
+  }
+  // a checkbox whose change the server may refuse (over a limit): put it back when it does
+  const tick = (e: Event, change: (on: boolean) => (sheet: any) => void) => {
+    const box = e.target as HTMLInputElement, on = box.checked;
+    save(change(on)).then((ok) => { if (!ok) box.checked = !on; });
+  };
+  // A server-side change (a spend, inspiration): its answer is the new sheet.
+  function act(path: string, body: object) {
+    const forId = id;
+    queue = queue.then(async () => {
+      if (!c || forId !== id) return;
+      error = "";
+      try { c = await api("POST", `/api/campaigns/${campaign}/characters/${forId}${path}`, body); }
+      catch (err) { error = (err as Error).message; }
     });
     return queue;
   }
 
   const d = $derived(c?.derived);
   const s = $derived(c?.sheet);
-  const r = (expr: string, label: string, kind?: CardKind) => roll(expr, `${s.name}: ${label}`, kind);
+  type Mode = { mode: "adv" | "dis" | null; why: string; auto?: string } | undefined;
+  // The character's own conditions put advantage or disadvantage on its rolls; the button says why (T6.20).
+  const modeWord = (m: Mode) => !m ? "" : m.auto === "fail" ? `${m.why}: fails automatically` : m.mode ? `${m.mode === "dis" ? "disadvantage" : "advantage"}: ${m.why}` : m.why;
+  // on a button, one word (the line under the stats gives the reason); a cancelled pair says "normal"
+  const modeShort = (m: Mode) => !m?.why ? "" : m.auto === "fail" ? "auto-fail" : m.mode === "dis" ? "disadvantage"
+    : m.mode === "adv" ? "advantage" : "normal";
+  const withMode = (m: Mode, extra: object = {}) => (m?.mode ? { ...extra, mode: m.mode } : extra);
+  const r = (expr: string, label: string, kind?: CardKind, m?: Mode) =>
+    roll(expr, `${s.name}: ${label}`, kind, undefined, withMode(m) as any);
   const typed = (a: any) => ({ ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) });
   const skillName = (k: string) => k.replace(/-/g, " ");
+  const am = $derived<Mode>(d?.roll_modes?.attack);
+  const cm = $derived<Mode>(d?.roll_modes?.check);
+
+  // --- spells (T6.16, T6.17) ----------------------------------------------------------------------------
+  const casters = $derived(d ? Object.keys(d.spell_limits ?? {}) : []);
+  const byLevel = $derived.by(() => {
+    const out = new Map<number, any[]>();
+    for (const sp of d?.spells ?? []) out.set(sp.level, [...(out.get(sp.level) ?? []), sp]);
+    return [...out.entries()].sort((a, b) => a[0] - b[0]);
+  });
+  const levelName = (n: number) => (n === 0 ? "Cantrips" : `Level ${n}`);
+  const prepares = (cls: string) => d?.spell_limits?.[cls]?.kind === "prepared";
+
+  let spellQuery = $state("");
+  let spellClass = $state("");
+  // where a new spell comes from (review S1): only class spells count against the limits
+  let spellSource = $state<"class" | "subclass" | "race" | "item" | "other">("class");
+  const SOURCES = { class: "class list", subclass: "subclass (always prepared)", race: "race", item: "an item", other: "other" };
+  let spellHits = $state<any[]>([]);
+  let searchSeq = 0;
+  async function searchSpells() {
+    const mine = ++searchSeq;
+    const source = casters.length ? spellSource : "race";
+    const cls = spellClass || casters[0];
+    const q = encodeURIComponent(spellQuery.trim());
+    // the class's own list up to the level it learns, filtered on the server before the limit (review S13)
+    const filter = source === "class" ? `&class=${cls}&level_max=${d.spell_limits[cls]?.max_level ?? 9}` : "";
+    const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40${filter}&q=${q}`);
+    if (mine === searchSeq) spellHits = got;
+  }
+  function addSpell(slug: string, level: number) {
+    const source = casters.length ? spellSource : "race";
+    const cls = spellClass || casters[0];
+    const lim = d.spell_limits[cls];
+    // a cleric, druid or paladin adds a spell to prepare it; a wizard's goes in the spellbook
+    const prep = source === "class" && level > 0 && lim?.kind === "prepared" && cls !== "wizard" && lim.count < lim.max;
+    const own = source === "race" || source === "item" || source === "other";
+    save((sh) => sh.spells.push({ slug, prepared: prep, ...(own ? {} : { cls }), source }));
+  }
+  const onSheet = (slug: string) => (s?.spells ?? []).some((x: any) => x.slug === slug);
+
+  // the spell card, opened from the list
+  let cardDlg: HTMLDialogElement | undefined = $state();
+  let card = $state<any>(null);
+  async function openCard(slug: string) {
+    card = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slug}`)).data;
+    queueMicrotask(() => cardDlg?.showModal());
+  }
+
+  // casting: a cantrip goes at once; a levelled spell picks its slot in a dialog
+  let castDlg: HTMLDialogElement | undefined = $state();
+  let castFor = $state<any>(null);
+  let castPick = $state("");                   // "3" for a level 3 slot, "pact", or "ritual"
+  let castError = $state("");
+  let casting = $state(false);
+  const slotOptions = $derived.by(() => {
+    if (!castFor || !d) return [];
+    const out: { key: string; text: string }[] = [];
+    d.slots.forEach((mx: number, i: number) => {
+      const free = mx - (s.slots_used[i] ?? 0);
+      if (i + 1 >= castFor.level && free > 0) out.push({ key: String(i + 1), text: `Level ${i + 1} slot (${free} free)` });
+    });
+    if (["race", "item", "other"].includes(castFor.source))
+      out.unshift({ key: "free", text: `Without a slot (its ${castFor.source} use)` });
+    const pfree = d.pact.slots - s.pact_used;
+    if (d.pact.slots && d.pact.level >= castFor.level && pfree > 0)
+      out.push({ key: "pact", text: `Pact slot, level ${d.pact.level} (${pfree} free)` });
+    return out;
+  });
+  function startCast(sp: any) {
+    castError = "";
+    if (sp.level === 0) { doCast(sp, {}); return; }
+    castFor = sp;
+    queueMicrotask(() => {
+      castPick = slotOptions[0]?.key ?? (sp.ritual_ok ? "ritual" : "");
+      castDlg?.showModal();
+    });
+  }
+  async function doCast(sp: any, how: Record<string, unknown>) {
+    if (!cast || casting) return;
+    casting = true;
+    castError = "";
+    const d20 = !!sp.attack && !how.ritual;
+    const why = await cast({ char: id, spell: sp.slug, ...how }, d20, d20 ? (am?.mode ?? undefined) : undefined);
+    casting = false;
+    if (why) { castError = why; if (!castFor) error = why; return; }
+    castFor = null;
+    castDlg?.close();
+    queue = queue.then(() => load(id));
+  }
+  const castHow = (pick: string) => pick === "ritual" ? { ritual: true } : pick === "pact" ? { pact: true }
+    : pick === "free" ? {} : { level: Number(pick) };
+
+  // --- the player's own resources, and weapons ------------------------------------------------------------
+  let resName = $state("");
+  let resMax = $state(1);
+  let resReset = $state("long");
+  let weaponOptions = $state<{ slug: string; name: string }[]>([]);
+  let weaponPick = $state("");
+  async function loadWeapons() {
+    if (!weaponOptions.length) weaponOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=equipment&category=weapon&limit=200`);
+  }
+  let layAmount = $state(5);
 
   // Level-up: preview from the server, then apply with the sheet's version.
   let lvlClass = $state("");
@@ -75,16 +224,34 @@
       onChanged?.();
     } catch (err) { error = (err as Error).message; }
   }
+  const pips = (n: number, used: number) => Array.from({ length: n }, (_, i) => i < n - used);
 </script>
 
 {#if c}
   <article class="sheet" data-testid="sheet">
-    <header class="row">
+    <!-- a refusal shows at the top of the screen wherever the control was, a phone included (review S4) -->
+    {#if error}
+      <div class="alert" role="alert" data-testid="sheet-error">
+        <span>{error}</span><button class="small ghost" aria-label="Dismiss" onclick={() => (error = "")}>×</button>
+      </div>
+    {/if}
+    <header class="row head">
       <h3>{s.name}</h3><span class="muted">{d.class_line} · {s.race}</span>
+      <span class="grow"></span>
+      <span class="insp" data-testid="insp">
+        {#if s.inspiration}
+          <span class="chip good" data-testid="insp-state">Inspired</span>
+          <button class="small" onclick={() => act("/inspiration", { action: "spend" })} data-testid="insp-spend">Spend inspiration</button>
+        {:else}
+          <span class="muted small-text" data-testid="insp-state">No inspiration</span>
+          {#if isGm}<button class="small" onclick={() => act("/inspiration", { action: "grant" })} data-testid="insp-grant">Grant inspiration</button>{/if}
+        {/if}
+      </span>
     </header>
     <div class="top row">
       <div class="stat" data-testid="sheet-ac"><span>AC</span><b>{d.ac}</b></div>
-      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative", "initiative")}><span>Init</span><b>{signed(d.initiative)}</b></button>
+      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative", "initiative", cm)} data-testid="sheet-init">
+        <span>Init</span><b>{signed(d.initiative)}</b>{#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
       <div class="stat"><span>Speed</span><b>{d.speed}</b></div>
       <div class="stat"><span>Prof</span><b>{signed(d.pb)}</b></div>
       <div class="stat hp">
@@ -97,17 +264,212 @@
         <label class="muted">temp <input type="number" min="0" value={s.hp.temp}
           onchange={(e) => save((sh) => (sh.hp.temp = Number((e.target as HTMLInputElement).value)))} /></label>
       </div>
+      {#if s.concentration}<span class="chip" data-testid="sheet-conc">concentrating: {s.concentration}</span>{/if}
     </div>
+    {#if s.conditions.length || s.exhaustion}
+      <p class="modes" data-testid="sheet-modes">
+        {#each s.conditions as cond}<span class="chip bad">{cond}</span>{/each}
+        {#if s.exhaustion}<span class="chip bad">exhaustion {s.exhaustion}</span>{/if}
+        {#if am?.why}<span class="small-text">Attacks: {modeWord(am)}.</span>{/if}
+        {#if cm?.why}<span class="small-text">Checks: {modeWord(cm)}.</span>{/if}
+      </p>
+    {/if}
+
+    <!-- what a turn uses: attacks, resources, spells (T6.17-T6.19) -->
+    <div class="play">
+      <section aria-labelledby="h-attacks">
+        <h4 id="h-attacks">Attacks</h4>
+        {#each d.attacks as a}
+          <div class="line atk">
+            <span class="name">{a.name}</span>
+            <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`, "attack", undefined,
+                                                      withMode(am, { damage: [{ expr: a.damage, ...typed(a) }] }) as any)}
+                    aria-label={`${a.name} attack ${signed(a.to_hit)}${am?.why ? `, ${modeShort(am)}` : ""}`}
+                    data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}{#if am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>
+            <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
+            {#if d.versatile?.[a.slug]}
+              <button class="small ghost" title="Two-handed (versatile)" onclick={() => roll(d.versatile[a.slug], `${s.name}: ${a.name} damage (two hands)`, "damage", undefined, typed(a))}
+                      data-testid={`atk-vers-${a.slug}`}>{d.versatile[a.slug]} two hands</button>
+            {/if}
+          </div>
+        {/each}
+        <details class="add" ontoggle={(e) => (e.target as HTMLDetailsElement).open && loadWeapons()}>
+          <summary class="small-text">Add or remove a weapon</summary>
+          {#each s.weapons as w, i}
+            <div class="line"><span>{d.attacks.find((a: any) => a.slug === w.slug)?.name ?? w.slug}</span>
+              <button class="small ghost" onclick={() => save((sh) => sh.weapons.splice(i, 1))}>remove</button></div>
+          {/each}
+          <div class="row">
+            <select bind:value={weaponPick} aria-label="Weapon to add" data-testid="weapon-pick">
+              <option value="">choose a weapon</option>
+              {#each weaponOptions as w}<option value={w.slug}>{w.name}</option>{/each}
+            </select>
+            <button class="small" disabled={!weaponPick} data-testid="weapon-add"
+                    onclick={() => { const slug = weaponPick; weaponPick = ""; save((sh) => sh.weapons.push({ slug, proficient: true, magic: 0 })); }}>Add</button>
+          </div>
+        </details>
+      </section>
+
+      <section aria-labelledby="h-res" data-testid="sheet-resources">
+        <h4 id="h-res">Resources</h4>
+        {#each d.class_resources as res (res.id)}
+          <div class="line res" data-testid={`res-${res.id}`}>
+            <span class="name">{res.name}{res.die ? ` (${res.die})` : ""}</span>
+            {#if res.max === null}
+              <span class="muted small-text">unlimited</span>
+            {:else if res.max <= 6}
+              <span class="pips" aria-hidden="true">{#each pips(res.max, res.used) as on}<span class="pip" class:on></span>{/each}</span>
+            {/if}
+            {#if res.max !== null}<span class="count" data-testid={`res-left-${res.id}`}>{res.left} of {res.max}{res.unit ? ` ${res.unit}` : ""} left</span>{/if}
+            <span class="muted small-text">{res.refill === "short" ? "short rest" : res.refill === "long" ? "long rest" : "long rest, part on a short"}</span>
+            {#if res.id === "lay-on-hands"}
+              <input type="number" min="1" max={res.left || 1} bind:value={layAmount} aria-label="Hit points to spend" class="amt" />
+            {/if}
+            <button class="small" disabled={res.max !== null && !res.left}
+                    onclick={() => act(`/resources/${res.id}`, { action: "spend", amount: res.id === "lay-on-hands" ? Number(layAmount) || 1 : 1 })}
+                    aria-label={`Use ${res.name}`} data-testid={`res-use-${res.id}`}>Use</button>
+            {#if res.max !== null}
+              <button class="small ghost" disabled={!res.used} onclick={() => act(`/resources/${res.id}`, { action: "restore" })}
+                      aria-label={`Get one ${res.name} back`} data-testid={`res-back-${res.id}`}>+1</button>
+            {/if}
+            {#if res.detail}<span class="muted small-text detail">{res.detail}</span>{/if}
+          </div>
+        {/each}
+        {#each s.resources as res, i}
+          <div class="line res" data-testid="myres">
+            <span class="name">{res.name}</span>
+            <span class="count">{res.max - res.used} of {res.max} left</span>
+            <span class="muted small-text">{res.reset === "none" ? "no refill" : `${res.reset} rest`}</span>
+            <button class="small" disabled={res.used >= res.max} aria-label={`Use ${res.name}`} onclick={() => save((sh) => (sh.resources[i].used += 1))}>Use</button>
+            <button class="small ghost" disabled={!res.used} aria-label={`Get one ${res.name} back`} onclick={() => save((sh) => (sh.resources[i].used -= 1))}>+1</button>
+            <button class="small ghost" aria-label={`Remove ${res.name}`} onclick={() => save((sh) => sh.resources.splice(i, 1))}>×</button>
+          </div>
+        {/each}
+        {#if !d.class_resources.length && !s.resources.length}<p class="muted small-text">No class resources at this level.</p>{/if}
+        <details class="add">
+          <summary class="small-text">Track something else</summary>
+          <form class="row" onsubmit={(e) => { e.preventDefault(); if (!resName.trim()) return; const n = resName.trim(), mx = Number(resMax) || 1, rs = resReset;
+                                             resName = ""; save((sh) => sh.resources.push({ name: n, max: mx, used: 0, reset: rs })); }}>
+            <label class="field">Name <input bind:value={resName} /></label>
+            <label class="field">Uses <input type="number" min="1" max="99" bind:value={resMax} class="amt" /></label>
+            <label class="field">Refill <select bind:value={resReset}><option value="long">long rest</option>
+              <option value="short">short rest</option><option value="none">none</option></select></label>
+            <button class="small">Add</button>
+          </form>
+        </details>
+      </section>
+    </div>
+
+    {#if casters.length || d.spells.length}
+      <section class="spells" aria-labelledby="h-spells" data-testid="sheet-spells">
+        <h4 id="h-spells">Spells</h4>
+        {#each casters as cls}
+          {@const lim = d.spell_limits[cls]}
+          {@const sc = d.spellcasting[cls]}
+          <div class="line" data-testid={`spell-limit-${cls}`}>
+            <b class="cap">{cls}</b>
+            {#if sc}<span>DC {sc.save_dc}</span>
+              <button class="small" onclick={() => r(`d20${signed(sc.attack)}`, "spell attack", "attack", am)}>attack {signed(sc.attack)}{#if am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>{/if}
+            <span class="small-text" title={lim.why}>{lim.kind === "prepared" ? "prepared" : "known"} {lim.count}{lim.max !== null ? ` of ${lim.max}` : ""}</span>
+            {#if lim.cantrips_max}<span class="small-text">cantrips {lim.cantrips} of {lim.cantrips_max}</span>{/if}
+            {#if lim.why}<span class="muted small-text">({lim.why})</span>{/if}
+          </div>
+        {/each}
+        {#if d.slots.length || d.pact.slots}
+          <div class="row slots" data-testid="sheet-slots">
+            {#each d.slots as mx, i}
+              <span class="slot" data-testid={`slots-${i + 1}`} aria-label={`Level ${i + 1} slots: ${mx - (s.slots_used[i] ?? 0)} of ${mx} free`}>
+                <span class="small-text">L{i + 1}</span>
+                {#each pips(mx, s.slots_used[i] ?? 0) as on}<span class="pip" class:on></span>{/each}
+                <span class="visually-hidden">{mx - (s.slots_used[i] ?? 0)} of {mx} free</span>
+              </span>
+            {/each}
+            {#if d.pact.slots}
+              <span class="slot" data-testid="slots-pact" aria-label={`Pact slots, level ${d.pact.level}: ${d.pact.slots - s.pact_used} of ${d.pact.slots} free`}>
+                <span class="small-text">Pact L{d.pact.level}</span>
+                {#each pips(d.pact.slots, s.pact_used) as on}<span class="pip on-pact" class:on></span>{/each}
+                <span class="visually-hidden">{d.pact.slots - s.pact_used} of {d.pact.slots} free</span>
+              </span>
+            {/if}
+          </div>
+        {/if}
+        {#each byLevel as [lvl, rows]}
+          <details class="lvl" open={lvl > 0 || rows.length <= 6}>
+            <summary>{levelName(lvl)} <span class="muted small-text">({rows.length})</span></summary>
+            {#each rows as sp (sp.slug + sp.cls)}
+              <div class="spell" data-testid="spell-row" data-slug={sp.slug}>
+                <span class="sname">
+                <button class="ghost link" onclick={() => openCard(sp.slug)} data-testid={`spell-open-${sp.slug}`}>{sp.name}</button>
+                {#if sp.ritual}<span class="tag" title="ritual">R</span>{/if}
+                {#if sp.concentration}<span class="tag" title="concentration">C</span>{/if}
+                {#if casters.length > 1 && sp.cls}<span class="muted small-text">{sp.cls}</span>{/if}
+                {#if sp.source === "subclass"}<span class="tag" data-testid={`spell-source-${sp.slug}`}>always prepared</span>
+                {:else if sp.source !== "class"}<span class="tag" data-testid={`spell-source-${sp.slug}`}>{sp.source}{sp.dc_value ? `, DC ${sp.dc_value}` : ""}</span>{/if}
+                </span>
+                {#if sp.level > 0 && prepares(sp.cls) && sp.source === "class"}
+                  <label class="small-text prep"><input type="checkbox" checked={sp.prepared} data-testid={`spell-prep-${sp.slug}`} aria-label={`Prepare ${sp.name}`}
+                    onchange={(e) => tick(e, (on) => (sh) => { const x = sh.spells.find((y: any) => y.slug === sp.slug && (y.cls ?? sp.cls) === sp.cls); if (x) x.prepared = on; })} /> <span class="prep-word">prepared</span></label>
+                {:else}<span></span>{/if}
+                {#if cast}
+                  <button class="small cast" disabled={!sp.castable || casting} title={sp.why || "Cast"} onclick={() => startCast(sp)}
+                          aria-label={`Cast ${sp.name}${sp.attack && am?.why ? `, ${modeShort(am)}` : ""}`}
+                          data-testid={`spell-cast-${sp.slug}`}>Cast{#if sp.attack && am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>
+                {/if}
+                <button class="small ghost" aria-label={`Remove ${sp.name}`} onclick={async () => {
+                  if (!(await ask({ title: `Remove ${sp.name} from the sheet?`, ok: "Remove", danger: true }))) return;
+                  save((sh) => { const i = sh.spells.findIndex((y: any) => y.slug === sp.slug && (y.cls ?? sp.cls) === sp.cls);
+                                 if (i >= 0) sh.spells.splice(i, 1); }); }}>×</button>
+                {#if sp.why}<span class="muted small-text why-line" data-testid={`spell-why-${sp.slug}`}>{sp.why}</span>{/if}
+              </div>
+            {/each}
+          </details>
+        {/each}
+        {#if !d.spells.length}<p class="muted small-text">No spells yet. Add them below.</p>{/if}
+        <details class="add" data-testid="spell-add">
+          <summary class="small-text">Add spells</summary>
+          {@render addForm()}
+        </details>
+      </section>
+    {:else}
+      <details class="fold add" data-testid="spell-add">
+        <summary><b>Spells</b> <span class="muted">from a race or an item</span></summary>
+        {@render addForm()}
+      </details>
+    {/if}
+
+    {#snippet addForm()}
+          <form class="row" onsubmit={(e) => { e.preventDefault(); searchSpells(); }}>
+            {#if casters.length}
+              <select bind:value={spellSource} aria-label="Where the spell comes from" data-testid="spell-source" onchange={searchSpells}>
+                {#each Object.entries(SOURCES) as [k, v]}<option value={k}>{v}</option>{/each}</select>
+            {/if}
+            {#if casters.length > 1}
+              <select bind:value={spellClass} aria-label="Class list" onchange={searchSpells}>
+                {#each casters as cls}<option value={cls}>{cls}</option>{/each}</select>
+            {/if}
+            <input bind:value={spellQuery} placeholder="Spell name" aria-label="Find a spell" data-testid="spell-search" />
+            <button class="small" data-testid="spell-find">Find</button>
+          </form>
+          {#each spellHits as h (h.slug)}
+            <div class="line" data-testid="spell-hit">
+              <span>{h.name}</span><span class="muted small-text">{h.level ? `level ${h.level}` : "cantrip"}</span>
+              <button class="small" disabled={onSheet(h.slug)} onclick={() => addSpell(h.slug, h.level ?? 0)}
+                      aria-label={onSheet(h.slug) ? `${h.name} is on the sheet` : `Add ${h.name}`}
+                      data-testid={`spell-add-${h.slug}`}>{onSheet(h.slug) ? "On the sheet" : "Add"}</button>
+            </div>
+          {/each}
+    {/snippet}
 
     <div class="grid">
       <section>
         <h4>Abilities</h4>
         {#each ABIL as a}
+          {@const sm = d.roll_modes?.saves?.[a]}
           <div class="line">
-            <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check")}>
-              {a.toUpperCase()} {s.abilities[a]} ({signed(d.mods[a])})</button>
-            <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save")}
-                    data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}</button>
+            <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check", cm)}>
+              {a.toUpperCase()} {s.abilities[a]} ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+            <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
+                    data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
         <p class="muted">Passive Perception {d.passive_perception}</p>
@@ -115,39 +477,13 @@
       <section>
         <h4>Skills</h4>
         {#each Object.entries(d.skills) as [k, v]}
-          <button class="ghost skill" onclick={() => r(`d20${signed(v as number)}`, skillName(k), "check")} data-testid={`skill-${k}`}>
-            <span>{skillName(k)}{s.skills[k] && s.skills[k] !== "none" ? " ●" : ""}</span><span>{signed(v as number)}</span>
+          <button class="ghost skill" onclick={() => r(`d20${signed(v as number)}`, skillName(k), "check", cm)} data-testid={`skill-${k}`}>
+            <span>{skillName(k)}{s.skills[k] && s.skills[k] !== "none" ? " ●" : ""}</span>
+            {#if cm?.why}<span class="why inline" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}<span>{signed(v as number)}</span>
           </button>
         {/each}
       </section>
       <section>
-        <h4>Attacks</h4>
-        {#each d.attacks as a}
-          <div class="line">
-            <span>{a.name}</span>
-            <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`, "attack", undefined,
-                                                      { damage: [{ expr: a.damage, ...typed(a) }] })} data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}</button>
-            <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
-          </div>
-        {/each}
-        {#if Object.keys(d.spellcasting).length}
-          <h4>Spellcasting</h4>
-          {#each Object.entries(d.spellcasting) as [cls, sc]}
-            <div class="line"><span>{cls}</span><span>DC {(sc as any).save_dc}</span>
-              <button class="small" onclick={() => r(`d20${signed((sc as any).attack)}`, "spell attack")}>{signed((sc as any).attack)}</button></div>
-          {/each}
-          <div class="slots">
-            {#each d.slots as max, i}
-              <label>L{i + 1}: <input type="number" min="0" max={max} value={s.slots_used[i] ?? 0}
-                onchange={(e) => save((sh) => { while (sh.slots_used.length <= i) sh.slots_used.push(0);
-                                                  sh.slots_used[i] = Number((e.target as HTMLInputElement).value); })} /> / {max} used</label>
-            {/each}
-          </div>
-        {/if}
-        {#if d.pact.slots}
-          <div class="slots"><label>Pact (L{d.pact.level}): <input type="number" min="0" max={d.pact.slots} value={s.pact_used}
-            onchange={(e) => save((sh) => (sh.pact_used = Number((e.target as HTMLInputElement).value)))} /> / {d.pact.slots} used</label></div>
-        {/if}
         <h4>Hit dice</h4>
         {#each Object.entries(d.hit_dice_max) as [die, max]}
           <div class="line"><span>{die}: {(max as number) - (s.hit_dice_used[die] ?? 0)} of {max}</span>
@@ -164,7 +500,7 @@
       <h4>Conditions</h4>
       <div class="conds">
         {#each CONDS as cond}
-          <label><input type="checkbox" checked={s.conditions.includes(cond)}
+          <label><input type="checkbox" checked={s.conditions.includes(cond)} data-testid={`cond-${cond}`}
             onchange={(e) => save((sh) => { const on = (e.target as HTMLInputElement).checked;
               sh.conditions = on ? [...sh.conditions, cond] : sh.conditions.filter((x: string) => x !== cond); })} /> {cond}</label>
         {/each}
@@ -173,9 +509,9 @@
       </div>
     </section>
 
-    <section>
-      <h4>Damage defences</h4>
-      <!-- by type (T3.11): applied damage is halved, ignored or doubled to match -->
+    <!-- by type (T3.11): applied damage is halved, ignored or doubled to match; one line until opened (T6.20) -->
+    <details class="fold" open={!!defenceLine(s)}>
+      <summary><b>Resistances and immunities</b> <span class="muted" data-testid="def-line">{defenceLine(s) || "none"}</span></summary>
       <div class="conds" data-testid="sheet-defences">
         {#each DAMAGE_TYPES as t}
           <label>{t} <select value={defence(s, t)} data-testid={`def-${t}`}
@@ -184,17 +520,33 @@
             <option value="immunities">immune</option><option value="vulnerabilities">vulnerable</option></select></label>
         {/each}
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h4>Inventory</h4>
+    <details class="fold" data-testid="sheet-features">
+      <summary><b>Features</b> <span class="muted">({d.features.length})</span></summary>
+      {#each d.features as f (f.cls + f.slug)}
+        <details class="feature">
+          <summary>{f.name} <span class="muted small-text">{f.source} {f.level}</span></summary>
+          {#each f.desc as para}<p class="small-text">{para}</p>{/each}
+        </details>
+      {/each}
+    </details>
+
+    <details class="fold" open={s.inventory.length <= 8} data-testid="sheet-inventory">
+      <summary><b>Inventory</b> <span class="muted" data-testid="carried">{d.carried.weight} of {d.carried.capacity} lb carried</span>
+        <span class="muted" data-testid="attuned-count">· attuned {d.attuned} of 3</span></summary>
       {#each s.inventory as it, i}
-        <div class="line"><span>{it.qty} × {it.name}</span>
+        <div class="line item"><span>{it.qty} × {it.name}</span>
+          {#if it.weight}<span class="muted small-text">{it.weight * it.qty} lb</span>{/if}
+          <label class="small-text"><input type="checkbox" checked={it.attuned} data-testid={`inv-attune-${i}`}
+            onchange={(e) => tick(e, (on) => (sh) => (sh.inventory[i].attuned = on))} /> attuned</label>
           <button class="small ghost" onclick={() => save((sh) => sh.inventory.splice(i, 1))}>remove</button></div>
       {/each}
-      <form class="row" onsubmit={(e) => { e.preventDefault(); if (newItem.trim()) { const n = newItem.trim(); newItem = "";
-                                         save((sh) => sh.inventory.push({ name: n, qty: 1, weight: 0, notes: "" })); } }}>
-        <input placeholder="Add an item" aria-label="Add an item" bind:value={newItem} /><button class="small">Add</button>
+      <form class="row" onsubmit={(e) => { e.preventDefault(); if (newItem.trim()) { const n = newItem.trim(), w = Math.max(0, Number(newWeight) || 0);
+                                         newItem = ""; newWeight = 0; save((sh) => sh.inventory.push({ name: n, qty: 1, weight: w, notes: "" })); } }}>
+        <input placeholder="Add an item" aria-label="Add an item" bind:value={newItem} data-testid="inv-new" />
+        <label class="small-text">lb <input type="number" min="0" step="0.5" bind:value={newWeight} class="amt" /></label>
+        <button class="small" data-testid="inv-add">Add</button>
       </form>
       <div class="row">
         {#each ["cp", "sp", "ep", "gp", "pp"] as coin}
@@ -202,7 +554,7 @@
             onchange={(e) => save((sh) => (sh.currency[coin] = Number((e.target as HTMLInputElement).value)))} /></label>
         {/each}
       </div>
-    </section>
+    </details>
 
     <section>
       <h4>Level up</h4>
@@ -240,24 +592,100 @@
       <h4>Notes</h4>
       <textarea rows="4" aria-label="Notes" value={s.notes} onchange={(e) => save((sh) => (sh.notes = (e.target as HTMLTextAreaElement).value))}></textarea>
     </section>
-    {#if error}<p class="error">{error}</p>{/if}
   </article>
+
+  <dialog bind:this={castDlg} class="cast" aria-labelledby="cast-title" data-testid="cast-dialog"
+          onclose={() => (castFor = null)} onclick={(e) => { if (e.target === castDlg) castDlg?.close(); }}>
+    {#if castFor}
+      <form method="dialog" class="stack" onsubmit={(e) => { e.preventDefault(); if (castPick) doCast(castFor, castHow(castPick)); }}>
+        <h3 id="cast-title">Cast {castFor.name}</h3>
+        <p class="muted small-text">{levelName(castFor.level)}{castFor.concentration ? ", concentration" : ""}{castFor.attack ? ", spell attack" : ""}{castFor.dc ? `, ${castFor.dc.toUpperCase()} save` : ""}</p>
+        <fieldset class="stack">
+          <legend>Slot</legend>
+          {#each slotOptions as o (o.key)}
+            <label><input type="radio" name="slot" value={o.key} bind:group={castPick} data-testid={`cast-slot-${o.key}`} /> {o.text}</label>
+          {/each}
+          {#if castFor.ritual_ok}
+            <label><input type="radio" name="slot" value="ritual" bind:group={castPick} data-testid="cast-ritual" /> As a ritual (10 minutes longer, no slot)</label>
+          {/if}
+          {#if !slotOptions.length && !castFor.ritual_ok}<p class="muted">No free slot.</p>{/if}
+        </fieldset>
+        {#if castError}<p class="error" data-testid="cast-error">{castError}</p>{/if}
+        <div class="row">
+          <button class="primary" disabled={!castPick || casting} data-testid="cast-go">Cast</button>
+          <button type="button" class="ghost" onclick={() => castDlg?.close()} data-testid="cast-cancel">Cancel</button>
+        </div>
+      </form>
+    {/if}
+  </dialog>
+
+  <dialog bind:this={cardDlg} class="spellcard" aria-label={card?.name ?? "Spell"} data-testid="spell-card-dialog"
+          onclose={() => (card = null)} onclick={(e) => { if (e.target === cardDlg) cardDlg?.close(); }}>
+    {#if card}
+      <SpellCard d={card} {roll} />
+      <div class="row end"><button class="small" onclick={() => cardDlg?.close()} data-testid="spell-card-close">Close</button></div>
+    {/if}
+  </dialog>
 {/if}
 
 <style>
   .sheet { display: flex; flex-direction: column; gap: 0.75rem; }
   .ready { color: var(--verdigris); font-weight: 600; }
+  .alert { position: sticky; top: var(--s2); z-index: 5; display: flex; gap: var(--s2); align-items: center;
+           justify-content: space-between; background: var(--raised); border: 1px solid var(--blood); color: var(--blood);
+           border-radius: var(--r-panel); padding: var(--s2) var(--s3); box-shadow: var(--shadow-float); }
   h3, h4 { margin: 0.2rem 0; }
-  .top { gap: 0.75rem; }
+  .head { flex-wrap: wrap; align-items: baseline; }
+  .insp { display: inline-flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+  .top { gap: 0.75rem; flex-wrap: wrap; align-items: stretch; }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.7rem;
           display: flex; flex-direction: column; align-items: center; color: var(--text); min-width: 4.5rem; }
   .stat b { font-size: 1.3rem; }
   .hp input { width: 4.5rem; }
+  .why { display: block; font-size: var(--fs-cap); color: var(--blood); font-weight: normal; }
+  .modes { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0; }
+  .play { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .play > section, .spells { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s2) var(--s3); min-width: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
-  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 860px) { .grid, .play { grid-template-columns: 1fr; } }
   .line { display: flex; gap: 0.4rem; align-items: center; margin-bottom: 0.2rem; flex-wrap: wrap; }
+  .line .name { min-width: 7rem; }
+  .res { border-bottom: 1px solid var(--hairline); padding-bottom: var(--s1); }
+  .res .detail { flex-basis: 100%; }
+  .count { font-variant-numeric: tabular-nums; }
+  .pips { display: inline-flex; gap: 3px; }
+  .pip { width: 0.7rem; height: 0.7rem; border-radius: 50%; border: 1px solid var(--control); display: inline-block; }
+  .pip.on { background: var(--brass); border-color: var(--brass); }
+  .pip.on-pact.on { background: var(--arcane); border-color: var(--arcane); }
+  .slots { gap: var(--s3); flex-wrap: wrap; margin: var(--s1) 0 var(--s2); }
+  .slot { display: inline-flex; gap: 3px; align-items: center; }
+  .cap { text-transform: capitalize; }
+  .lvl summary, .fold summary { cursor: pointer; }
+  .lvl { margin-top: var(--s1); }
+  .spell { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0.2rem 0.4rem; align-items: center;
+           padding: 2px 0; border-bottom: 1px solid var(--hairline); }
+  .sname { display: flex; gap: 0.3rem; align-items: center; flex-wrap: wrap; min-width: 0; }
+  .spell .link { padding: 0.1rem 0.2rem; text-align: left; border-color: transparent; text-decoration: underline dotted; }
+  .why-line { grid-column: 1 / -1; }
+  .why.inline { display: inline; margin-left: auto; margin-right: var(--s2); }
+  @media (max-width: 600px) {
+    .prep-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
+  .add summary { cursor: pointer; color: var(--muted); margin-top: var(--s1); }
+  .add form, .add .row { margin-top: var(--s1); flex-wrap: wrap; }
+  .amt { width: 4rem; }
   .skill { width: 100%; display: flex; justify-content: space-between; padding: 0.15rem 0.5rem; margin-bottom: 2px; }
-  .slots input, .conds input[type="number"] { width: 3.5rem; }
+  .conds input[type="number"] { width: 3.5rem; }
   .conds { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .fold { border-top: 1px solid var(--hairline); padding-top: var(--s2); }
+  .feature { margin-left: var(--s3); }
+  .feature p { margin: 0.2rem 0 0.4rem; }
+  .item { flex-wrap: wrap; }
   textarea { width: 100%; }
+  dialog { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: var(--r-panel);
+           box-shadow: var(--shadow-float); max-width: min(32rem, 94vw); min-width: min(20rem, 90vw); }
+  dialog.spellcard { background: transparent; border: none; box-shadow: none; padding: 0; max-height: 90vh; }
+  dialog::backdrop { background: var(--scrim); }
+  fieldset { border: 1px solid var(--hairline); border-radius: var(--r-control); }
+  .end { justify-content: flex-end; margin-top: var(--s2); }
 </style>

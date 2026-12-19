@@ -56,7 +56,7 @@
   .confirm { max-width: min(26rem, calc(100vw - 2rem)); padding: 0; color: var(--text); background: var(--surface);
              border: 1px solid var(--control); border-radius: var(--r-panel); box-shadow: var(--shadow-float); }
   .inner { padding: var(--s4) var(--s5); }
-  .confirm::backdrop { background: rgba(0, 0, 0, 0.6); }
+  .confirm::backdrop { background: var(--scrim); }
   h3 { margin: 0 0 var(--s2); }
   p { margin: 0 0 var(--s4); }
   .end { justify-content: flex-end; }

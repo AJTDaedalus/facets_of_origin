@@ -7,7 +7,7 @@ class gives its `hit_die` and, if it casts, `spellcasting_type` (full, half, thi
 """
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from dmsuite.rules5e import core as R
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
@@ -54,11 +54,35 @@ class Item(BaseModel):
     qty: int = Field(1, ge=0, le=9999)
     weight: float = Field(0, ge=0, le=10000)
     notes: str = Field("", max_length=500)
+    attuned: bool = False                        # T6.20: at most three, checked on write
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        """An item that isn't attuned is stored and sent as it was before T6.20, without the key."""
+        out = handler(self)
+        if not self.attuned:
+            out.pop("attuned", None)
+        return out
 
 
 class Spell(BaseModel):
     slug: str = Field(max_length=64)
     prepared: bool = False
+    cls: str | None = Field(None, max_length=64)  # T6.16: the class it's cast with; None: the first that has it
+    # review S1: only class spells count against the limits; subclass spells are always prepared; race, item
+    # and other spells use their own ability (Cha unless given) and may be cast without a slot
+    source: Literal["class", "subclass", "race", "item", "other"] = "class"
+    ability: Literal["str", "dex", "con", "int", "wis", "cha"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        """A class spell is stored as it was before the review, without the new keys."""
+        out = handler(self)
+        if self.source == "class":
+            out.pop("source", None)
+        if self.ability is None:
+            out.pop("ability", None)
+        return out
 
 
 class Sheet(BaseModel):
@@ -104,6 +128,16 @@ class Sheet(BaseModel):
         return v
     spells: list[Spell] = Field([], max_length=300)
     notes: str = Field("", max_length=20000)
+    # T6.18: uses spent of the derived class resources, by resource id; the maxima are derived (P6-D8)
+    class_resources_used: dict[str, int] = Field({}, max_length=40)
+    inspiration: bool = False                                  # T6.20: the GM grants it, the player spends it
+
+    @field_validator("class_resources_used")
+    @classmethod
+    def _spent(cls, v):
+        if any(not 0 <= n <= 999 or len(k) > 40 for k, n in v.items()):
+            raise ValueError("spent uses must be between 0 and 999")
+        return {k: n for k, n in v.items() if n}
 
     @field_validator("abilities")
     @classmethod
@@ -199,7 +233,21 @@ def check_references(sheet: Sheet, look: Lookup) -> None:
             raise SheetError(f"{w.slug!r} isn't a weapon")
 
 
+def check_choices(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
+    """The choices a write may make (T6.16, T6.20): spells from the class list within the limits, and at
+    most three attuned items. Raises SheetError with the reason."""
+    from dmsuite.rules5e import play as P
+    classes = {c.cls: c.level for c in sheet.classes}
+    info = {c: look.get("class", c) or {} for c in classes}
+    ctypes = {c: _caster_type(c, info[c]) for c in classes}
+    limits = P.spell_limits(classes, sheet.abilities, ctypes)
+    casting = [c for c in classes if c in limits]
+    P.check_spells(sheet, look, casting, limits, old)
+    P.check_attunement(sheet, old)
+
+
 def derive(sheet: Sheet, look: Lookup) -> dict:
+    from dmsuite.rules5e import play as P
     ab = sheet.abilities
     classes = {c.cls: c.level for c in sheet.classes}
     level = sum(classes.values())
@@ -221,8 +269,12 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     attacks = []
     for w in sheet.weapons:
         a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
+        a = P.martial_attack(a, ab, pb, w.proficient, w.magic, look.get("equipment", w.slug) or {}, classes.get("monk", 0))
         attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug,
                         "magical": w.magic > 0})
+    versatile = {w.slug: v for w in sheet.weapons
+                 if (v := P.versatile(ab, look.get("equipment", w.slug) or {}, w.magic, classes.get("monk", 0)))}
+    attacks.append(P.unarmed(ab, pb, classes.get("monk", 0)))                  # everyone can punch (T6.19: no empty Attacks)
     casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set()}
     for c in classes:
         ctype = _caster_type(c, info[c])
@@ -254,7 +306,9 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
             if parent else sub
     speed = int(race.get("speed", 30) or 30)
     speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
-    return {
+    ctypes = {c: _caster_type(c, info[c]) for c in classes}
+    limits = P.spell_limits(classes, ab, ctypes)
+    out = {
         "level": level, "pb": pb, "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
         "skills": skills, "checks": checks,
         "passive_perception": 10 + skills["perception"] - (5 if effects["check_disadvantage"] else 0),
@@ -263,7 +317,17 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
         "speed": speed, "effects": effects, "darkvision": R.darkvision_of_race(race),
         "class_line": " / ".join(f"{(info[c].get('name') or c.title())} {l}" for c, l in classes.items()),
+        "versatile": versatile, "spell_limits": limits,
+        "class_resources": P.resource_rows(P.class_resources(classes, ab), sheet.class_resources_used),
+        "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion),
+        "features": P.features(sheet.classes, info), "carried": P.carried(sheet, look),
+        "attuned": sum(1 for it in sheet.inventory if it.attuned),
     }
+    out["spells"] = P.spell_rows(sheet, look, out, limits)
+    n = P.counts(P.spell_entries(sheet, look, [c for c in classes if c in limits]), limits)
+    for c, lim in limits.items():
+        lim.update(n.get(c, {"cantrips": 0, "count": 0}))
+    return out
 
 
 def settle(sheet: Sheet, derived: dict, new: bool) -> Sheet:
@@ -272,5 +336,7 @@ def settle(sheet: Sheet, derived: dict, new: bool) -> Sheet:
     hp = derived["max_hp"] if (new or hp is None) else max(0, min(hp, derived["max_hp"]))
     used = {d: max(0, min(n, derived["hit_dice_max"].get(d, 0))) for d, n in sheet.hit_dice_used.items()}
     slots = [max(0, min(u, m)) for u, m in zip(sheet.slots_used, derived["slots"])]
+    spent = {r["id"]: r["used"] for r in derived["class_resources"] if r["used"]}     # derived ids, within maxima
     return sheet.model_copy(update={"hp": HP(current=hp, temp=sheet.hp.temp), "hit_dice_used": used,
-                                    "slots_used": slots, "pact_used": min(sheet.pact_used, derived["pact"]["slots"])})
+                                    "slots_used": slots, "pact_used": min(sheet.pact_used, derived["pact"]["slots"]),
+                                    "class_resources_used": spent})

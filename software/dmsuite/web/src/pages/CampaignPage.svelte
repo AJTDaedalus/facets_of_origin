@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
-  import { takesMode, type AttackDamage, type CardKind } from "../lib/fmt";
+  import { takesMode, type AttackDamage, type CardExtra, type CardKind } from "../lib/fmt";
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
@@ -33,6 +33,8 @@
   let inviteRole = $state("player");
   let tab = $state<"table" | "sessions" | "characters" | "party" | "codex" | "encounters" | "compendium">("table");
   let partyChanges = $state(0);
+  // something the server did to a sheet: a rest, a spend, a cast (T6.18); `char` when it names one (review S9)
+  let sheetChanges = $state<{ n: number; char: number | null }>({ n: 0, char: null });
   let recordChanges = $state(0);
   let sessionChanges = $state(0);
   let codexChanges = $state(0);
@@ -114,6 +116,9 @@
                           if (/^(session|recap|rest|loot|xp|level|time|weather|codex|handout|rolltable)\./.test(e.type) ||
                               e.type === "chat" || e.type === "roll" || e.type === "note") recordChanges += 1;
                           if (/^(rest|loot|xp|level)\./.test(e.type)) partyChanges += 1;
+                          if (/^(rest|loot|xp|level)\./.test(e.type)) sheetChanges = { n: sheetChanges.n + 1, char: null };
+                          else if ((e.type === "note" && e.payload.char) || (e.type === "roll" && e.payload.card?.spell?.char))
+                            sheetChanges = { n: sheetChanges.n + 1, char: e.payload.char ?? e.payload.card.spell.char };
                           if (e.type === "audio.changed") audioChanges += 1;
                           if (e.type === "map.render") mapChanges += 1;
                           if (/^(scene|token|drawing|table|initiative|fog|walls|door|template|save)/.test(e.type)) tableChanges += 1;
@@ -142,19 +147,22 @@
 
   // advantage or disadvantage for the next d20 roll, from anywhere; back to normal after one (P6-D3)
   let rollMode = $state<"" | "adv" | "dis">("");
-  function modeFor(x: string, kind?: CardKind): { mode?: "adv" | "dis" } {
-    if (!rollMode || !takesMode(x, kind)) return {};
+  // `cond` is the mode the roller's own conditions put on the roll (T6.20); with the switch's opposite they cancel
+  function modeFor(x: string, kind?: CardKind, cond?: "adv" | "dis"): { mode?: "adv" | "dis" } {
+    if (!takesMode(x, kind) || (!rollMode && !cond)) return {};
     const m = rollMode;
     rollMode = "";
-    return { mode: m };
+    const got = m && cond && m !== cond ? "" : (m || cond || "");
+    return { ...(got ? { mode: got } : {}), ...(m ? { sticky: m } : {}) } as { mode?: "adv" | "dis" };
   }
+  const restore = (m: any) => { if (m.sticky) rollMode = m.sticky; };
 
   async function sendRoll(e?: SubmitEvent) {
     e?.preventDefault();
     error = "";
-    const m = modeFor(expr);
-    try { await table!.send({ type: "roll", expr, label, secret, ...m }); }
-    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; }
+    const m: any = modeFor(expr);
+    try { await table!.send({ type: "roll", expr, label, secret, ...(m.mode ? { mode: m.mode } : {}) }); }
+    catch (err) { error = String(err); restore(m); }
   }
 
   async function quick(x: string) { expr = x; await sendRoll(); }
@@ -172,13 +180,21 @@
     catch (err) { error = (err as Error).message; }
   }
 
-  async function rollFrom(e: string, l: string, kind?: CardKind, target?: string | number, extra?: object): Promise<boolean> {
+  async function rollFrom(e: string, l: string, kind?: CardKind, target?: string | number, extra?: CardExtra): Promise<boolean> {
     error = "";
-    const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...(extra ?? {}) } } : {};
-    const m = modeFor(e, kind);
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...m });
+    const { mode: cond, ...rest } = extra ?? {};
+    const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...rest } } : {};
+    const m: any = modeFor(e, kind, cond);
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...(m.mode ? { mode: m.mode } : {}) });
           lastRoll = l; return true; }
-    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; return false; }
+    catch (err) { error = String(err); restore(m); return false; }
+  }
+
+  // a spell cast from a sheet (T6.17): the server spends the slot and rolls; the switch applies to an attack
+  async function castFrom(msg: Record<string, unknown>, d20: boolean, cond?: "adv" | "dis"): Promise<string> {
+    const m: any = d20 ? modeFor("d20", "attack", cond) : {};
+    try { await table!.send({ type: "cast", ...msg, ...(m.mode ? { mode: m.mode } : {}) }); return ""; }
+    catch (err) { restore(m); return String(err); }
   }
 
   // a handout the DM shows to the table opens for everyone (T2.13)
@@ -396,6 +412,8 @@
               {:else}<button class="small" onclick={() => rollDamage(e)} data-testid="card-damage">{c.crit ? "Critical damage" : "Damage"}</button>{/if}
             {/if}
             {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
+            {#if c.dc}<span class="tag" data-testid="card-dc">DC {c.dc} {String(c.dc_type ?? "").toUpperCase()} save</span>{/if}
+            {#if c.spell?.concentration}<span class="tag" title="concentration">concentrating</span>{/if}
             {#if c.result}<span class="tag" data-testid="card-result">{c.result}</span>{/if}
             <span class="muted">{e.payload.text}</span>
             {#if c.kind === "damage" && c.target_id}
@@ -490,7 +508,7 @@
       {:else if tab === "codex"}
         <Codex campaign={id} {isGm} changes={codexChanges} />
       {:else if tab === "characters"}
-        <Characters campaign={id} me={myId} {isGm} roll={rollFrom} />
+        <Characters campaign={id} me={myId} {isGm} roll={rollFrom} cast={castFrom} changes={sheetChanges} />
       {:else if tab === "party"}
         <Party campaign={id} changes={partyChanges} />
       {/if}

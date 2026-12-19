@@ -144,6 +144,7 @@ class Compendium:
     def search(self, q: str = "", kind: str | None = None, campaign_id: int | None = None, limit: int = 50,
                cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
                level: int | None = None, school: str | None = None, cls: str | None = None,
+               level_max: int | None = None,
                rarity: str | None = None, category: str | None = None, gm: bool = True) -> list[dict]:
         limit = max(1, min(int(limit), MAX_LIMIT))
         school, cls, category, rarity = (x.lower() if x else x for x in (school, cls, category, rarity))
@@ -171,6 +172,8 @@ class Compendium:
             if cr_min is not None and s.get("cr", -1) < cr_min or cr_max is not None and s.get("cr", 1e9) > cr_max:
                 continue
             if type and s.get("type") != type.lower() or level is not None and s.get("level") != level:
+                continue
+            if level_max is not None and s.get("level", 0) > level_max:     # review S13: before the limit
                 continue
             if school and s.get("school") != school or cls and cls not in s.get("classes", []):
                 continue

@@ -1791,3 +1791,14 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   and the repo carries no font files. Each area has at most one gold primary button; tabs and tool toggles
   have their own styles. On the Table tab the page uses the full width, with initiative and the log in a
   right rail and the reference tools in a Screen drawer.
+
+- **P6-D8. The sheet derives from choices.** A live sheet has to be right without the player doing the
+  arithmetic. The server stores what the player decided and derives the rest from bundled SRD data and the
+  campaign's packs, which are read the same way. The decisions it stores are class levels, subclass, feats and
+  increases, spells known or prepared, resource spends, attunement, inspiration and level-up choices. Numbers
+  a player could get wrong are never typed in, and that includes resource maxima, prepared limits, slot
+  counts and racial bonuses. Book content enters only through private packs (P6-D2), so the public repo holds
+  the schema and SRD numbers, and its tests use invented fixtures. The alternative was to keep the sheet a set
+  of hand-edited fields with a few helpers. That was rejected because the audit found that this is what makes
+  the sheet a numbers card no one plays from.
+

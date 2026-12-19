@@ -3,6 +3,7 @@ returns the sheet after, with a note of what happened for the GM and the event."
 import random
 
 from dmsuite.rules5e import core as R
+from dmsuite.rules5e import play as P
 from dmsuite.rules5e.sheet import DeathSaves, HP, Sheet
 
 DIES = ("d4", "d6", "d8", "d10", "d12")
@@ -25,7 +26,7 @@ def _refused(sheet: Sheet) -> str | None:
 
 def long_rest(sheet: Sheet, derived: dict) -> tuple[Sheet, dict]:
     """All HP, temporary HP gone, half the total hit dice back (at least one, largest first), every spell
-    slot and pact slot, short and long resources, death saves cleared, one level of exhaustion off. A
+    slot and pact slot, short and long resources (class resources too), death saves cleared, one level of exhaustion off. A
     character has to have at least 1 hit point at the start of the rest to gain its benefits."""
     why = _refused(sheet)
     if why is None and sheet.hp.current is not None and sheet.hp.current <= 0:
@@ -39,6 +40,7 @@ def long_rest(sheet: Sheet, derived: dict) -> tuple[Sheet, dict]:
     resources = [r.model_copy(update={"used": 0}) if r.reset in ("short", "long") else r for r in sheet.resources]
     out = _rebuild(sheet, hp=HP(current=derived["max_hp"], temp=0).model_dump(), hit_dice_used=used,
                    slots_used=[], pact_used=0, resources=[r.model_dump() for r in resources],
+                   class_resources_used=P.refill(derived.get("class_resources", []), sheet.class_resources_used, "long"),
                    death_saves=DeathSaves().model_dump(), exhaustion=after["exhaustion"])
     return out, {"benefit": True, "hp_regained": derived["max_hp"] - (sheet.hp.current or 0),
                  "hit_dice_regained": sum(sheet.hit_dice_used.get(d, 0) - used[d] for d in hd_max),
@@ -46,12 +48,13 @@ def long_rest(sheet: Sheet, derived: dict) -> tuple[Sheet, dict]:
 
 
 def short_rest(sheet: Sheet, derived: dict) -> tuple[Sheet, dict]:
-    """Pact slots and short-rest resources come back. Hit dice are spent one at a time (spend_hit_die)."""
+    """Pact slots and short-rest resources come back, class resources by their refill (T6.18). Hit dice are spent one at a time (spend_hit_die)."""
     why = _refused(sheet)
     if why:
         return sheet, {"benefit": False, "reason": why}
     resources = [r.model_copy(update={"used": 0}) if r.reset == "short" else r for r in sheet.resources]
-    out = _rebuild(sheet, pact_used=0, resources=[r.model_dump() for r in resources])
+    out = _rebuild(sheet, pact_used=0, resources=[r.model_dump() for r in resources],
+                   class_resources_used=P.refill(derived.get("class_resources", []), sheet.class_resources_used, "short"))
     return out, {"benefit": True, "hit_dice_left": hit_dice_left(sheet, derived)}
 
 

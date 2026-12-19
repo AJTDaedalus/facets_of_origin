@@ -67,13 +67,14 @@ def build_campaign(app) -> APIRouter:
     def search(cid: int, q: str = Query("", max_length=200), kind: str | None = None, limit: int = 50,
                cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
                level: int | None = None, school: str | None = None, cls: str | None = Query(None, alias="class"),
-               rarity: str | None = None, category: str | None = None, user: User = Depends(current_user)):
+               rarity: str | None = None, category: str | None = None, level_max: int | None = None,
+               user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         ready(cid)
         return search_merged(app.state.compendium, store, cid, q, limit=limit, gm=m.role in ("dm", "codm"),
                              kind=kind, cr_min=cr_min,
                              cr_max=cr_max, type=type, level=level, school=school, cls=cls, rarity=rarity,
-                             category=category)
+                             category=category, level_max=level_max)
 
     @r.get("/compendium/{kind}/{slug}")
     def entry(cid: int, kind: str, slug: str, user: User = Depends(current_user)):
