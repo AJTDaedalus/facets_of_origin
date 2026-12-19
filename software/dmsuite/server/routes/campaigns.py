@@ -8,12 +8,13 @@ from typing import Literal
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from dmsuite.server.auth import admin_user, current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
+from dmsuite.server.routes.auth import drop_resets, reset_hash, reset_problem
 from dmsuite.rules5e.sheet import Macro
-from dmsuite.storage.models import Campaign, Invite, KeyValue, Membership, PasswordReset, User
+from dmsuite.storage.models import Campaign, Invite, KeyValue, Membership, PasswordReset, PlayerReveal, User
 from dmsuite.table.events import PAGE, Viewer, clamp_seq, last_seq, visible_since
 
 INVITE_DAYS = 7
@@ -172,6 +173,7 @@ def build(app) -> APIRouter:
             if m is None:
                 raise HTTPException(404, "not a member")
             m.role = body.role
+            drop_resets(s, uid)
         await db.write(change)
         app.state.hub.refresh_member(cid, uid)
         return {"ok": True}
@@ -181,7 +183,6 @@ def build(app) -> APIRouter:
         """A one-time password reset link for a member (T6.40). The DM passes it on and never sees the password.
         It's refused for an admin, and for someone who is also in a campaign another DM runs, since the link
         would open that campaign too. A newer link replaces an older one."""
-        from dmsuite.server.routes.auth import reset_hash
         require_role(app, user, cid, ("dm",))
         if uid == user.id:
             raise HTTPException(400, "change your own password from the account menu")
@@ -189,20 +190,11 @@ def build(app) -> APIRouter:
         expires = datetime.now(timezone.utc) + timedelta(hours=RESET_HOURS)
 
         def make(s):
-            if membership(s, uid, cid) is None:
-                raise HTTPException(404, "not a member")
+            problem = reset_problem(s, user.id, uid, cid)
+            if problem:
+                raise HTTPException(*problem)
             target = s.get(User, uid)
-            if target.is_admin:
-                raise HTTPException(409, "an admin's password can't be reset from a campaign")
-            runs = set(s.scalars(select(Membership.campaign_id).where(Membership.user_id == user.id,
-                                                                     Membership.role == "dm")))
-            theirs = set(s.scalars(select(Membership.campaign_id).where(Membership.user_id == uid)))
-            if theirs - runs:
-                raise HTTPException(409, f"{target.username} is also in another campaign that someone else runs, "
-                                         "so only the server's admin can reset their password")
-            for old in s.scalars(select(PasswordReset).where(PasswordReset.user_id == uid,
-                                                             PasswordReset.used.is_(None))):
-                s.delete(old)
+            drop_resets(s, uid)
             s.add(PasswordReset(token_hash=reset_hash(code), user_id=uid, campaign_id=cid, created_by=user.id,
                                 expires=expires))
             return target.username
@@ -254,6 +246,12 @@ def build(app) -> APIRouter:
             if target is None:
                 raise HTTPException(404, "not a member")
             s.delete(target)
+            drop_resets(s, uid)
+            # what was theirs in this campaign goes too, so being added back starts clean (review G10)
+            s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.user_id == uid))
+            kv = s.get(KeyValue, f"macros:{cid}:{uid}")
+            if kv is not None:
+                s.delete(kv)
         await db.write(drop)
         app.state.hub.refresh_member(cid, uid)
         return {"ok": True}

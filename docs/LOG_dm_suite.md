@@ -1347,8 +1347,8 @@ What changed:
   move until it is. Saving moves walls, lights, drawings, fog and explored areas so they stay on the
   picture (`dmsuite/table/grid.py`), while tokens and templates keep their squares. The grid lines can be
   hidden for everyone. Export rounds the grid and moves the walls to match.
-- T6.39: a token shows a small lettered badge for each condition (Bl, Pr, Po and so on), up to three and
-  then a count of the rest, and its tooltip names them with the HP or the health word. The HP bar's
+- T6.39: a token shows a small lettered badge for each condition (Bl, Pr, Po and so on), up to four, or
+  three and a count of the rest past four, and its tooltip names them with the HP or the health word. The HP bar's
   hatch pattern from T6.13 was already there and was only checked.
 - T6.40: in the Screen drawer the DM changes a member's role, removes them (with a confirm), or makes a
   one-time reset link that runs out in 48 hours. The link page (`#/reset/<code>`) names the account and
@@ -1377,3 +1377,30 @@ Phase 4 flow's step that ticked "to GM" now picks GM from the new recipient list
 
 There are 36 tests in `tests/dmsuite/test_p6_maps.py`, one or more per row, including the leak tests for
 one-player reveals and whispers.
+
+### 6.7 review fixes (G1–G15), 2026-12-19
+
+The review (`docs/REVIEW_dmsuite_p6_maps.md`) found four important problems, and each now has a regression
+test that failed before the fix. The worst was migration 0013. Turning the grid into a float makes Alembic
+rebuild the `scene` table, and with foreign keys on, dropping the old table deleted every token and explored
+area and cleared the table's current scene. Migrations now run on their own engine with foreign keys off, in
+a real transaction that also holds the DDL, and `PRAGMA foreign_key_check` runs before the commit, so a broken
+reference undoes the upgrade. `tests/dmsuite/test_migrations_data.py` builds a 0012 database full of
+rows, upgrades it and checks that every row and pointer is unchanged, and checks a downgrade and a forced
+violation too. No earlier upgrade rebuilt a table (they only added columns), but several downgrades did, and
+the guard covers those as well. The app had no backup before migrating, so `Database.migrate()` now copies a
+database that's behind head to `<db>.before-<head>` first.
+
+Reset links are checked by one rule when they're made and again inside the write that uses them, and a
+member's open links are deleted when their role or memberships change or they're removed. A condition timer
+belongs to the application that put the condition on: a second timer on the same condition extends it, a
+timer doesn't lift a condition it didn't put on, and a condition taken off or put on afresh by anything else
+ends the old application. Changing the grid moves any token it would strand onto the nearest square inside
+the map and tells the GMs which ones, the grid panel counts them before saving, and a token's HP and
+conditions can be edited wherever it stands.
+
+Most nits are fixed as well: whispers in the timeline, a warning and a player notice when hiding from the
+table erases a private reveal, the reset code kept out of URLs and given its own rate limit, rounding after a
+regrid, member clean-up on removal, accessible names and alerts, badge colours from the palette, and no
+whispers from spectators. The review's Outcomes section lists the ones left and why. The earlier entry said
+36 tests in `test_p6_maps.py` when there were 35. There are now 56, with 5 more in the migration file.

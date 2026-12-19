@@ -5,6 +5,7 @@ Classes, races, armour and weapons are checked against the SRD and the campaign'
 class gives its `hit_die` and, if it casts, `spellcasting_type` (full, half, third or pact) and
 `spellcasting_ability`.
 """
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
@@ -78,6 +79,13 @@ class Macro(BaseModel):
         except DiceError as e:
             raise ValueError(f"the dice don't read: {e}") from None
         return v
+
+    @model_validator(mode="after")
+    def _attack_has_d20(self):
+        # an attack card reads its natural roll off the d20 (review G15)
+        if self.kind == "attack" and not re.search(r"(^|[+-])\d*d20(?![0-9])", self.expr.lower()):
+            raise ValueError("an attack roll needs a d20, such as 1d20+5")
+        return self
 
     @model_validator(mode="after")
     def _typed(self):

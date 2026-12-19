@@ -48,14 +48,37 @@ class Database:
         self._factory = sessionmaker(self.engine, expire_on_commit=False)
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dmsuite-writer")
 
-    def migrate(self) -> None:
+    def migrate(self, target: str = "head") -> None:
         from alembic import command
         from alembic.config import Config
         cfg = Config()
         cfg.set_main_option("script_location", str(MIGRATIONS))
         cfg.set_main_option("sqlalchemy.url", f"sqlite:///{self.path}")
-        cfg.attributes["engine"] = self.engine
-        command.upgrade(cfg, "head")
+        if target == "head":
+            self._backup_before_upgrade(cfg)
+        command.upgrade(cfg, target)
+
+    def _backup_before_upgrade(self, cfg) -> None:
+        """Before an existing database is upgraded, copy it beside itself as `<name>.before-<head>`, readable
+        by the owner only (it holds password hashes). A new database, or one already at head, is left alone."""
+        import os
+        import sqlite3
+        from alembic.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+        with self.engine.connect() as conn:
+            current = MigrationContext.configure(conn).get_current_revision()
+        head = ScriptDirectory.from_config(cfg).get_current_head()
+        if current is None or current == head:
+            return
+        out = Path(f"{self.path}.before-{head}")
+        os.close(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600))
+        os.chmod(out, 0o600)
+        src, dst = sqlite3.connect(self.path), sqlite3.connect(out)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
 
     @contextmanager
     def session(self):

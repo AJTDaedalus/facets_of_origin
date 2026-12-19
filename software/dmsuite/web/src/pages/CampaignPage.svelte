@@ -29,6 +29,11 @@
   let text = $state("");
   // who a chat line goes to: everyone, the GMs, or one member's id as a whisper (T6.42)
   let chatTo = $state("all");
+  // a spectator speaks to everyone or the GMs, and whispers to no player (review G14)
+  const whisperable = $derived(role === "spectator" ? [] :
+    members.filter((m) => m.user_id !== myId && m.role !== "dm" && m.role !== "codm"));
+  // a member removed or made a GM leaves the list: the choice goes back to everyone (review G12)
+  $effect(() => { if (chatTo !== "all" && chatTo !== "gm" && !whisperable.some((m) => String(m.user_id) === chatTo)) chatTo = "all"; });
   let expr = $state("d20");
   let label = $state("");
   let secret = $state(false);
@@ -504,7 +509,7 @@
     <select class="small to" bind:value={chatTo} aria-label="Send to" title="A whisper reaches one person, and the GMs see it too"
             data-testid="chat-to">
       <option value="all">everyone</option><option value="gm">GM</option>
-      {#each members.filter((m) => m.user_id !== myId && m.role !== "dm" && m.role !== "codm") as m (m.user_id)}
+      {#each whisperable as m (m.user_id)}
         <option value={String(m.user_id)}>{charName.get(m.user_id) ?? m.username} (whisper)</option>{/each}
     </select>
     <button data-testid="chat-send">Send</button>
@@ -619,13 +624,14 @@
                       data-testid="member-role">
                 <option value="codm">co-DM</option><option value="player">player</option><option value="spectator">spectator</option></select>
               <button class="small quiet" onclick={() => resetLink(m)} title="A one-time link that lets them set a new password"
-                      data-testid="member-reset">Reset link</button>
-              <button class="small quiet danger-text" onclick={() => removeMember(m)} data-testid="member-remove">Remove</button>
+                      aria-label={`Reset link for ${m.username}`} data-testid="member-reset">Reset link</button>
+              <button class="small quiet danger-text" onclick={() => removeMember(m)} aria-label={`Remove ${m.username}`}
+                      data-testid="member-remove">Remove</button>
               </span>
             {:else}<span class="spacer"></span><span class="chip">{m.role === "codm" ? "co-DM" : m.role}</span>{/if}
           </div>
         {/each}
-        {#if memberError}<p class="error small-text" data-testid="member-error">{memberError}</p>{/if}
+        {#if memberError}<p class="error small-text" role="alert" data-testid="member-error">{memberError}</p>{/if}
         {#if resetFor}
           <div class="stack resetbox" data-testid="reset-box">
             <p class="small-text">Give this link to <b>{resetFor.name}</b> yourself. It works once and runs out in {resetFor.hours} hours.

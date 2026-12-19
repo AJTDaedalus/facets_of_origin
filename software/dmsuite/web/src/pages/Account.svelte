@@ -33,7 +33,7 @@
     <button class="primary" disabled={!current || next.length < 8 || !again} data-testid="pw-change">Change password</button>
   </form>
   {#if done}<p class="ok" role="status" data-testid="pw-done">Your password is changed. Other devices will need to sign in again.</p>{/if}
-  {#if error}<p class="error" data-testid="pw-error">{error}</p>{/if}
+  {#if error}<p class="error" role="alert" data-testid="pw-error">{error}</p>{/if}
 </div>
 
 <style>

@@ -17,11 +17,22 @@ class Frame(tuple):
         return super().__new__(cls, (float(grid), float(ox), float(oy)))
 
 
+# Mapped points are rounded to a millionth of a square, so a grid changed and changed back puts a point at 0
+# back at 0 rather than 5.6e-17 (review G8). Vision works far above that.
+PLACES = 6
+# a drawing's line width, in squares, as the draw route allows it
+MIN_WIDTH, MAX_WIDTH = 0.02, 2
+
+
+def _r(v: float) -> float:
+    return round(v, PLACES) + 0.0                     # + 0.0 turns -0.0 into 0.0
+
+
 def mapper(old: Frame, new: Frame):
     """A function taking a point in `old` squares to the point over the same pixel in `new` squares."""
     (g0, x0, y0), (g1, x1, y1) = old, new
     k = g0 / g1
-    return lambda x, y: (x * k + (x0 - x1) / g1, y * k + (y0 - y1) / g1)
+    return lambda x, y: (_r(x * k + (x0 - x1) / g1), _r(y * k + (y0 - y1) / g1))
 
 
 def size_in_squares(width: int, height: int, f: Frame) -> tuple[float, float]:
@@ -42,7 +53,8 @@ def drawings(ds: list, old: Frame, new: Frame) -> list:
     m = mapper(old, new)
     k = old[0] / new[0]
     return [{**d, "points": [list(m(*p)) for p in d.get("points", [])],
-             **({"width": d["width"] * k} if isinstance(d.get("width"), (int, float)) else {})} for d in ds]
+             **({"width": min(MAX_WIDTH, max(MIN_WIDTH, round(d["width"] * k, 4)))}
+                if isinstance(d.get("width"), (int, float)) else {})} for d in ds]
 
 
 def geometry(raw: dict | None, old: Frame, new: Frame) -> dict | None:
@@ -52,7 +64,18 @@ def geometry(raw: dict | None, old: Frame, new: Frame) -> dict | None:
     (g0, x0, y0), (g1, x1, y1) = old, new
     k = g0 / g1
     moved = affinity.affine_transform(shape(raw), [k, 0, 0, k, (x0 - x1) / g1, (y0 - y1) / g1])
-    return mapping(moved)
+    return _rounded(mapping(moved))
+
+
+def _rounded(v):
+    """A GeoJSON mapping with every number rounded as `mapper` rounds points."""
+    if isinstance(v, float):
+        return _r(v)
+    if isinstance(v, dict):
+        return {k: _rounded(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_rounded(x) for x in v]
+    return v
 
 
 def check(grid: float, ox: float, oy: float) -> str | None:

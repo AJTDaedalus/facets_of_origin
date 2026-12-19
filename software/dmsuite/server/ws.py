@@ -505,6 +505,8 @@ class Hub:
             raise CommandError("whisper to someone in this campaign")
         if m.role in GM_ROLES:                            # to a GM: what "to GM" already does
             return await self.record(conn, "chat", {"text": text, "to": "gm"}, f"gm+{viewer.user_id}")
+        if viewer.role == "spectator":                    # a spectator speaks to all or the GMs, as before (G14)
+            raise CommandError("a spectator can speak to everyone or the GMs, not whisper to a player")
         payload = {"text": text, "to": "user", "to_user": to, "to_name": name}
         if viewer.is_gm:
             return await self.record(conn, "chat", payload, f"gm+{to}")

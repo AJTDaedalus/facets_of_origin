@@ -1805,15 +1805,22 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
 - **P6-D9. Whispers and one-player secrets go through the GMs.** A whisper, a codex entry or secret
   revealed to one player, and a handout shown to one player all carry the audience `gm+<id>`, so the GMs
   see every one of them and the rest of the table sees none. A player's whisper also keeps a `u:<id>` copy
-  for the sender. A whisper to a GM is the old "to GM" chat. The alternative was true private messages
+  for the sender. A whisper to a GM is the old "to GM" chat. A spectator speaks to everyone or the GMs, as
+  before, and can't whisper to a player (review G14). The alternative was true private messages
   between players, which a GM couldn't moderate and which would need a second audience model.
 - **P6-D10. Password resets are the DM's link, not email.** The suite has no mail server and shouldn't
   need one. A DM makes a link for a member (one use, 48 hours, a newer link cancels the older ones), and
   the DM never sees the new password. A link can't reset an admin, or a member who also plays in a
-  campaign someone else runs, since that would let one DM take over an account another DM depends on. A
+  campaign someone else runs, since that would let one DM take over an account another DM depends on. The
+  same rules are checked again when the link is used, and a member's open links are deleted when their role
+  or memberships change or they're removed (review G2). The DM who makes a link could open it first and set
+  a password of their choosing, so a link is the DM's power over a member's account; the refusal for
+  someone who plays elsewhere is what keeps that power inside the DM's own tables. A
   reset or a password change ends every session the user has, open sockets included.
 - **P6-D11. The map's grid is a frame on the picture.** A scene stores its square size in pixels (a
   float) and the picture's offset. Changing them moves walls, lights, drawings, fog and explored areas so
-  they stay on the picture, while tokens and templates keep their squares. Export to `.dd2vtt` rounds the
+  they stay on the picture, while tokens and templates keep their squares. A token the new frame would
+  leave off the map moves onto the nearest square inside it, and the GMs are told which (review G4).
+  Export to `.dd2vtt` rounds the
   grid and moves the walls to match. The alternative, cropping or rescaling the picture on the server, was
   rejected because it loses pixels and makes the preview a round trip.

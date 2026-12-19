@@ -13,7 +13,7 @@
   $effect(() => {
     const c = code;
     checking = true; error = ""; who = null;
-    api("GET", `/api/auth/reset/${encodeURIComponent(c)}`).then((r) => (who = r))
+    api("POST", "/api/auth/reset/lookup", { code: c }).then((r) => (who = r))
       .catch((e) => (error = (e as Error).message)).finally(() => (checking = false));
   });
 
@@ -42,7 +42,7 @@
       <button class="primary" disabled={password.length < 8 || !again} data-testid="reset-submit">Set password and sign in</button>
     </form>
   {/if}
-  {#if error}<p class="error" data-testid="reset-error">{error}</p>{/if}
+  {#if error}<p class="error" role="alert" data-testid="reset-error">{error}</p>{/if}
 </div>
 
 <style>.reset { max-width: 380px; margin: 3rem auto; }</style>

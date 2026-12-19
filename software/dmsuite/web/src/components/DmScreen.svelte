@@ -77,7 +77,7 @@
     if (!Number.isFinite(n) || n === 0) { error = "advance by some time"; return; }
     advance({ minutes: n * UNITS[byUnit] });
   }
-  type Timer = { id: string; label: string; left: number; token: number | null; condition: string | null; tell: boolean };
+  type Timer = { id: string; label: string; left: number; token: number | null; condition: string | null; tell: boolean; lifts?: boolean | null };
   let timers = $state<Timer[]>([]);
   let tLabel = $state("");
   let tN = $state(1);
@@ -184,7 +184,7 @@
       <h4 id="timers-h">Timers</h4>
       {#each timers as t (t.id)}
         <div class="row timer" data-testid="timer">
-          <span class="grow">{t.label}{#if t.tell}<span class="tag" title="The table is told when it ends">table</span>{/if}</span>
+          <span class="grow">{t.label}{#if t.tell}<span class="tag" title="The table is told when it ends">table</span>{/if}{#if t.lifts === false}<span class="tag" title="The condition was already on, so this timer won't take it off">stays</span>{/if}</span>
           <span class="tabular left" data-testid="timer-left">{span(t.left)} left</span>
           <button class="small quiet" onclick={() => dropTimer(t)} aria-label={`Drop the timer ${t.label}`}>✕</button>
         </div>

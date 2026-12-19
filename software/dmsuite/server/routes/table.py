@@ -672,8 +672,10 @@ def build(app) -> APIRouter:
 
     app.state.character_changed = character_changed
 
-    def check_place(sc: Scene, x: float, y: float, size: float) -> None:
+    def check_place(sc: Scene, x: float, y: float, size: float, axes: set[str] = frozenset({"x", "y"})) -> None:
         for v, n, what in ((x, sc.cols, "x"), (y, sc.rows, "y")):
+            if what not in axes:
+                continue
             hi = max(0.0, n - size)
             if not math.isfinite(v) or v < -1e-6 or v > hi + 1e-6:
                 raise HTTPException(422, f"{what} must be from 0 to {hi:g} on this map")
@@ -930,6 +932,7 @@ def build(app) -> APIRouter:
         if not gone:
             return
         drop_clock_timers(s, cid, lambda x: x.get("token") == tid and x.get("condition") in gone)
+        forget_applications(s, cid, tid, gone)
         st = state(s, cid) if tr is None else None
         t = tr or Tracker(st.initiative)
         hit = [ef["id"] for ef in t.effects if ef["token"] == tid and ef["condition"] in gone]
@@ -957,6 +960,33 @@ def build(app) -> APIRouter:
         else:
             kv.value = value
 
+    # Which timer put a condition on a token (review G3): {"<token>:<condition>": application id}. A condition
+    # timer stores the id of the application it belongs to, or none if the condition was already on when it was
+    # made; it takes the condition off only if its application is still the current one and no other live
+    # timer shares it. Any change that takes the condition off or puts it on afresh ends the application.
+    def applications(s, cid: int) -> dict:
+        kv = s.get(KeyValue, f"timer-apps:{cid}")
+        try:
+            got = json.loads(kv.value) if kv else {}
+        except ValueError:
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def put_applications(s, cid: int, apps: dict) -> None:
+        key = f"timer-apps:{cid}"
+        kv = s.get(KeyValue, key)
+        if kv is None:
+            if apps:
+                s.add(KeyValue(key=key, value=json.dumps(apps)))
+        else:
+            kv.value = json.dumps(apps)
+
+    def forget_applications(s, cid: int, tid: int, conds: set[str]) -> None:
+        apps = applications(s, cid)
+        keys = [f"{tid}:{c}" for c in conds if f"{tid}:{c}" in apps]
+        if keys:
+            put_applications(s, cid, {k: v for k, v in apps.items() if k not in keys})
+
     def drop_clock_timers(s, cid: int, which) -> None:
         ts = clock_timers(s, cid)
         keep = [x for x in ts if not which(x)]
@@ -977,12 +1007,15 @@ def build(app) -> APIRouter:
         done = [x for x in ts if x["ends"] <= now]
         if not done:
             return []
-        put_clock_timers(s, cid, [x for x in ts if x["ends"] > now])
+        live = [x for x in ts if x["ends"] > now]
+        put_clock_timers(s, cid, live)
         looks, evs = Looks(cid), []
         for x in sorted(done, key=lambda x: (x["ends"], x["id"])):
             if x.get("condition"):
                 tok = campaign_token(s, cid, x.get("token"))
-                if tok is not None and x["condition"] in conditions_of(s, tok):
+                mine = x.get("app") and applications(s, cid).get(f"{x.get('token')}:{x['condition']}") == x["app"]
+                shared = any(y.get("app") == x.get("app") for y in live)       # a later timer extends it
+                if tok is not None and mine and not shared and x["condition"] in conditions_of(s, tok):
                     evs += lift(s, cid, actor, tok, x["condition"], looks, "{name} is no longer {condition}")
                 continue
             evs.append(as_dict(append(s, cid, actor, "timer.ended", {"id": x["id"], "label": x["label"]},
@@ -997,6 +1030,7 @@ def build(app) -> APIRouter:
         timers. Returns log events."""
         was = set(conditions_of(s, tok)) if was is None else was
         forget_timers(s, cid, tok.id, was - conds, tr)
+        forget_applications(s, cid, tok.id, conds - was)       # put on afresh: no old timer owns it (review G3)
         got = pc_sheet(s, tok)
         if got:
             put_sheet(*got, conditions=sorted(conds))
@@ -1336,6 +1370,13 @@ def build(app) -> APIRouter:
         """A map sent from the browser (T6.37): a PNG, JPEG or WebP picture with its grid in pixels, or a
         .dd2vtt or .uvtt file with its own. It becomes a scene, as an import from maps/ does."""
         require_role(app, user, cid, GM)
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > MAX_UVTT_BYTES:                  # refused before a byte is read (review G13)
+            raise HTTPException(413, f"map files are limited to {MAX_UVTT_BYTES // (1024 * 1024)} MB, "
+                                     f"and pictures to {MAX_IMAGE_BYTES // (1024 * 1024)} MB")
         body, kind = bytearray(), None
         async for chunk in request.stream():
             body += chunk
@@ -1412,29 +1453,37 @@ def build(app) -> APIRouter:
             for k in ("light", "vision", "show_grid"):
                 if k in fields:
                     setattr(sc, k, fields[k])
+            moved = []
             if framing:
-                regrid(s, sc, GR.Frame(fields.get("grid", sc.grid), fields.get("offset_x", sc.offset_x or 0),
-                                       fields.get("offset_y", sc.offset_y or 0)))
+                moved = regrid(s, sc, GR.Frame(fields.get("grid", sc.grid), fields.get("offset_x", sc.offset_x or 0),
+                                               fields.get("offset_y", sc.offset_y or 0)))
+            names = [full_token(s, t, looks)["name"] for t in moved]
             evs = []
+            if names:                                                   # the GMs only: a hidden token stays hidden
+                evs.append(as_dict(append(s, cid, user.id, "note", {"text": (
+                    f"The new grid left {len(names)} token{'s' if len(names) > 1 else ''} off the map, moved onto "
+                    f"the map's nearest squares: {', '.join(names)}")}, "gm")))
             if set(fields) & {"light", "vision", "show_grid"} or framing:
                 evs = [as_dict(append(s, cid, user.id, "scene.settings", {"scene": sid, "light": sc.light,
                                                                           "vision": sc.vision}, "gm"))]
                 if set(fields) & {"show_grid"} or framing:
                     evs.append(table_notice(s, cid, user.id))          # every player draws the new grid
                 evs += scene_notices(s, cid, user.id, sid, snap, looks)
-            return scene_for_gm(sc), evs
+            return {**scene_for_gm(sc), "moved": names}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
 
-    def regrid(s, sc: Scene, new: "GR.Frame") -> None:
-        """Move the scene to a new grid frame (T6.38): what's drawn on the picture stays over the same pixels."""
+    def regrid(s, sc: Scene, new: "GR.Frame") -> list[Token]:
+        """Move the scene to a new grid frame (T6.38): what's drawn on the picture stays over the same pixels.
+        Tokens keep their squares, but one the new frame leaves off the map moves onto its nearest square
+        inside (review G4). Returns the tokens moved."""
         why = GR.check(*new)
         if why:
             raise HTTPException(422, why)
         old = GR.Frame(sc.grid, sc.offset_x or 0, sc.offset_y or 0)
         if old == new:
-            return
+            return []
         sc.walls = W.bump(GR.walls(W.normalize(sc.walls), old, new))
         sc.drawings = GR.drawings(list(sc.drawings or []), old, new)
         fog = dict(sc.fog or {})
@@ -1444,6 +1493,15 @@ def build(app) -> APIRouter:
             row.area = GR.geometry(row.area, old, new)
         sc.grid, sc.offset_x, sc.offset_y = new
         sc.cols, sc.rows = GR.size_in_squares(sc.width, sc.height, new)
+        moved = []
+        for tok in s.scalars(select(Token).where(Token.scene_id == sc.id).order_by(Token.id)):
+            x = min(max(tok.x, 0.0), max(0.0, sc.cols - tok.size))
+            y = min(max(tok.y, 0.0), max(0.0, sc.rows - tok.size))
+            x, y = (float(math.floor(v)) if v != t else v for v, t in ((x, tok.x), (y, tok.y)))
+            if (x, y) != (tok.x, tok.y):
+                tok.x, tok.y = x, y
+                moved.append(tok)
+        return moved
 
     @r.delete("/scenes/{sid}/explored")
     async def forget_explored(cid: int, sid: int, user: int | None = None, me: User = Depends(current_user)):
@@ -1823,7 +1881,11 @@ def build(app) -> APIRouter:
                 raise HTTPException(422, "change a PC's numbers on their character sheet")
             sc = s.get(Scene, tok.scene_id)
             size = fields.get("size", tok.size)
-            check_place(sc, fields.get("x", tok.x), fields.get("y", tok.y), size)
+            # only what the request moves is checked, so a token left off the map can still be healed or hurt
+            # (review G4); a new size checks both
+            axes = {"x", "y"} if "size" in fields else {"x", "y"} & set(fields)
+            if axes:
+                check_place(sc, fields.get("x", tok.x), fields.get("y", tok.y), size, axes)
             if not gm and ("x" in fields or "y" in fields):            # walls stop players (P3-D4)
                 w = W.normalize(sc.walls)
                 if not can_move(W.blocking(w, "move"), (tok.x, tok.y), (fields.get("x", tok.x), fields.get("y", tok.y)),
@@ -2029,6 +2091,9 @@ def build(app) -> APIRouter:
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
             s.delete(tok)
             s.flush()
+            drop_clock_timers(s, cid, lambda x: x.get("token") == tid)                # review G11
+            forget_applications(s, cid, tid, {k.split(":", 1)[1] for k in applications(s, cid)
+                                               if k.split(":", 1)[0] == str(tid)})
             evs = token_events(s, cid, user.id, tid, sid, before, None, snap, looks=looks)
             if fighting:
                 for e in [e for e in tr.entries if e.get("token") == tid]:
@@ -2268,7 +2333,8 @@ def build(app) -> APIRouter:
 
     def timer_view(x: dict, now: int) -> dict:
         return {"id": x["id"], "label": x["label"], "left": x["ends"] - now, "token": x.get("token"),
-                "condition": x.get("condition"), "tell": bool(x.get("tell"))}
+                "condition": x.get("condition"), "tell": bool(x.get("tell")),
+                "lifts": bool(x.get("app")) if x.get("condition") else None}
 
     @r.get("/timers")
     def list_timers(cid: int, user: User = Depends(current_user)):
@@ -2302,10 +2368,19 @@ def build(app) -> APIRouter:
                 if immune(s, tok, cond, looks):
                     raise HTTPException(422, f"{tok.name} is immune to {cond}")
                 name = full_token(s, tok, looks)["name"]
-                x.update(token=tok.id, condition=cond, label=label or f"{name}: {cond}")
+                x.update(token=tok.id, condition=cond, label=label or f"{name}: {cond}", app=None)
+                key = f"{tok.id}:{cond}"
                 if cond not in conditions_of(s, tok):
                     evs = changing(s, cid, user.id, tok, looks,
                                    lambda n: set_conditions(s, cid, user.id, tok, set(conditions_of(s, tok)) | {cond}, n))
+                    x["app"] = secrets.token_hex(5)
+                    put_applications(s, cid, {**applications(s, cid), key: x["app"]})
+                else:
+                    # already on: a live timer that put it on is extended by this one; a condition put on by
+                    # hand, or by a timer that is gone, is never taken off by a clock timer (review G3)
+                    current = applications(s, cid).get(key)
+                    if current and any(y.get("app") == current for y in clock_timers(s, cid)):
+                        x["app"] = current
             put_clock_timers(s, cid, clock_timers(s, cid) + [x])
             return timer_view(x, now), evs
         out, evs = await db.write(save)

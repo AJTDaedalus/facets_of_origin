@@ -15,6 +15,9 @@ depends_on = None
 
 
 def upgrade():
+    # Changing `grid` to a float rebuilds `scene` on SQLite. That is safe only because env.py runs every
+    # migration with foreign keys off and checks them before committing (review G1); with them on, dropping
+    # the old table deleted every token and explored area and cleared the table's current scene.
     with op.batch_alter_table('scene') as b:
         b.alter_column('grid', existing_type=sa.Integer(), type_=sa.Float(), existing_nullable=False)
         b.add_column(sa.Column('offset_x', sa.Float(), nullable=False, server_default='0'))

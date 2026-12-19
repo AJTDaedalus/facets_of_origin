@@ -97,8 +97,11 @@ def build(app) -> APIRouter:
                            if p not in present})
             if gone:
                 s.execute(delete(Reveal).where(Reveal.campaign_id == cid, Reveal.path.in_(gone)))
-            s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.path.not_in(present)))
-            return gone
+            alone = sorted({p for p in s.scalars(select(PlayerReveal.path).where(PlayerReveal.campaign_id == cid))
+                            if p not in present})
+            if alone:                                   # listed with the table's on the status page (review G6)
+                s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.path.in_(alone)))
+            return sorted(set(gone) | set(alone))
         gone = db.write_sync(clear)
         if gone:
             cleared[cid] = sorted(set(cleared.get(cid, [])) | set(gone))
@@ -484,15 +487,21 @@ def build(app) -> APIRouter:
                 s.execute(delete(Reveal).where(*where))
                 if body.secret is None:                     # hiding an entry hides its revealed secrets too
                     s.execute(delete(Reveal).where(Reveal.campaign_id == cid, Reveal.path == path))
-                # hiding from the table hides it from each player it was shown to alone, too (T6.42)
+                # hiding from the table hides it from each player it was shown to alone, too (T6.42); each of
+                # them is told, so their open codex drops it, and the GMs' line names them (review G6)
                 mine = (PlayerReveal.campaign_id == cid, PlayerReveal.path == path)
-                s.execute(delete(PlayerReveal).where(*mine) if body.secret is None else
-                          delete(PlayerReveal).where(*mine, PlayerReveal.secret == body.secret))
+                if body.secret is not None:
+                    mine = (*mine, PlayerReveal.secret == body.secret)
+                alone = sorted(set(s.scalars(select(PlayerReveal.user_id).where(*mine))))
+                s.execute(delete(PlayerReveal).where(*mine))
             kind = "codex.revealed" if on else "codex.hidden"
             payload = {"path": path, "title": e.title, "secret": body.secret is not None}
-            return as_dict(append(s, cid, user.id, kind, payload, "all" if on else "gm"))
-        ev = await db.write(change)
-        await app.state.hub.broadcast(cid, ev)
+            if on:
+                return [as_dict(append(s, cid, user.id, kind, payload, "all"))]
+            evs = [as_dict(append(s, cid, user.id, kind, {**payload, "players": alone}, "gm"))]
+            return evs + [as_dict(append(s, cid, user.id, kind, payload, f"u:{u}")) for u in alone]
+        for ev in await db.write(change):
+            await app.state.hub.broadcast(cid, ev)
         return {"ok": True}
 
     async def set_private_reveal(cid: int, path: str, e, body: RevealBody, user: User, on: bool):

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
+  import { ask } from "../lib/confirm.svelte";
   import { renderCodex } from "../lib/markdown";
   import { tabKeys } from "../lib/tabs";
   import { onDestroy } from "svelte";
@@ -58,6 +59,14 @@
     } catch (err) { entry = null; if (report) error = (err as Error).message; }
   }
   async function toggle(on: boolean, secret: string | null = null) {
+    // hiding from the table also hides it from anyone it was shown to alone (T6.42): say so first (review G6)
+    if (!on) {
+      const alone = secret === null ? aloneList(entry)
+        : (entry.secrets.find((s: any) => s.id === secret)?.shown_to ?? []).map(nameOf).join(", ");
+      if (alone && !await ask({ title: secret === null ? "Hide this from everyone?" : "Hide this secret from everyone?",
+                                body: `It was also shown alone to ${alone}. Hiding it from the table hides it from them too.`,
+                                ok: "Hide from everyone", danger: true })) return;
+    }
     await api("POST", `/api/campaigns/${campaign}/codex/${enc(entry.path)}/${on ? "reveal" : "hide"}`, { secret });
     await load();
   }

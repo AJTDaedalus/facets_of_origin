@@ -287,6 +287,13 @@
   const gridProblem = $derived(!gridDraft ? "" : !(gridDraft.grid >= 8 && gridDraft.grid <= 1024) ? "a square is 8 to 1024 px"
     : !(gridDraft.ox >= 0 && gridDraft.ox < gridDraft.grid && gridDraft.oy >= 0 && gridDraft.oy < gridDraft.grid)
       ? "an offset is from 0 up to one square" : "");
+  // tokens keep their squares, so a bigger square can leave some off the map; the server moves them onto its
+  // nearest squares on save (review G4), and the panel says how many before then
+  const offMap = $derived.by(() => {
+    if (!gridDraft || !scene || gridProblem) return 0;
+    const cols = (scene.width - gridDraft.ox) / gridDraft.grid, rows = (scene.height - gridDraft.oy) / gridDraft.grid;
+    return tokens.filter((t) => t.x > Math.max(0, cols - (t.size ?? 1)) + 1e-6 || t.y > Math.max(0, rows - (t.size ?? 1)) + 1e-6).length;
+  });
   function nudge(k: "grid" | "ox" | "oy", by: number) {
     if (!gridDraft) return;
     const v = Math.round((gridDraft[k] + by) * 100) / 100;
@@ -632,7 +639,7 @@
               {#if !gridDraft}<button class="small" onclick={startGrid} data-testid="grid-align">Line up the grid…</button>{/if}
             </div>
             {#if gridDraft}
-              <p class="muted">Move the yellow lines onto the picture's own grid. Walls, lights and drawings stay on the picture; tokens keep their squares.</p>
+              <p class="muted">Move the yellow lines onto the picture's own grid. Walls, lights and drawings stay on the picture; tokens keep their squares unless the new map is too small for them.</p>
               {#each [["grid", "Square", "px", 0.25], ["ox", "Offset across", "px", 1], ["oy", "Offset down", "px", 1]] as [k, l, u, step] (k)}
                 <div class="row nudge">
                   <label class="row grow" for={`grid-${k}`}>{l}</label>
@@ -644,7 +651,8 @@
                   <span class="muted">{u}</span>
                 </div>
               {/each}
-              {#if gridProblem}<p class="error" data-testid="grid-problem">{gridProblem}</p>{/if}
+              {#if gridProblem}<p class="error" role="alert" data-testid="grid-problem">{gridProblem}</p>{/if}
+              {#if offMap}<p class="muted" role="status" data-testid="grid-offmap">{offMap} token{offMap === 1 ? "" : "s"} would be off this map; saving moves {offMap === 1 ? "it" : "them"} onto the nearest squares.</p>{/if}
               <div class="row">
                 <button class="primary small" disabled={!!gridProblem} onclick={saveGrid} data-testid="grid-save">Save the grid</button>
                 <button class="quiet small" onclick={() => (gridDraft = null)} data-testid="grid-cancel">Cancel</button>
@@ -910,14 +918,14 @@
               <g transform={`translate(${-((Math.min(cs.length, 4) - 1) * bw * 1.06) / 2} ${-r * 0.98})`} data-testid="cond-marks">
                 {#each shown as c, i (c)}
                   <g transform={`translate(${i * bw * 1.06} 0)`} data-testid="cond-mark" data-cond={c}>
-                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} fill="#1d1a16" stroke="#e9d9b4" stroke-width={g * 0.018} />
-                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.17} font-weight="700" fill="#f3e7cc">{markOf(c)}</text>
+                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} class="cbadge-box" stroke-width={g * 0.018} />
+                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.17} font-weight="700" class="cbadge-text">{markOf(c)}</text>
                     <title>{c}</title></g>
                 {/each}
                 {#if cs.length > 4}
                   <g transform={`translate(${3 * bw * 1.06} 0)`} data-testid="cond-more">
-                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} fill="#1d1a16" stroke="#e9d9b4" stroke-width={g * 0.018} />
-                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.16} font-weight="700" fill="#f3e7cc">+{cs.length - 3}</text>
+                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} class="cbadge-box" stroke-width={g * 0.018} />
+                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.16} font-weight="700" class="cbadge-text">+{cs.length - 3}</text>
                     <title>{cs.slice(3).join(", ")}</title></g>
                 {/if}
               </g>
@@ -1153,4 +1161,7 @@
     .scene-title { display: none; }
     .firstrun { margin: var(--s2) 0; padding: var(--s4); }
   }
+  /* condition badges (T6.39): palette colours, so the contrast test covers them (review G12) */
+  .cbadge-box { fill: var(--surface); stroke: var(--parch-hi); }
+  .cbadge-text { fill: var(--parchment); }
 </style>

@@ -221,14 +221,14 @@ def test_t640_a_reset_link_works_once_and_is_stored_as_a_hash(world, client, app
         rows = s.scalars(select(PasswordReset)).all()
         assert len(rows) == 1 and rows[0].token_hash == hashlib.sha256(code.encode()).hexdigest()
         assert code not in json.dumps([{c.name: str(getattr(x, c.name)) for c in x.__table__.columns} for x in rows])
-    assert client.get(f"/api/auth/reset/{code}").json() == {"username": "player_user", "expires": r.json()["expires"]}
+    assert client.post("/api/auth/reset/lookup", json={"code": code}).json() == {"username": "player_user", "expires": r.json()["expires"]}
     got = client.post("/api/auth/reset", json={"code": code, "password": "brand new words"})
     assert got.status_code == 200 and got.json()["username"] == "player_user"
     assert client.get("/api/me", headers=auth(world["tokens"]["player"])).status_code == 401   # old sessions end
     assert client.post("/api/auth/login", json={"username": "player_user", "password": "brand new words"}).status_code == 200
     again = client.post("/api/auth/reset", json={"code": code, "password": "another one here"})
     assert again.status_code == 400 and "used" in again.json()["detail"]
-    assert client.get(f"/api/auth/reset/{code}").status_code == 400
+    assert client.post("/api/auth/reset/lookup", json={"code": code}).status_code == 400
 
 
 def test_t640_a_newer_link_replaces_an_older_one_and_links_expire(world, client, app):
@@ -270,7 +270,7 @@ def test_t640_who_may_make_a_link_and_for_whom(world, client, app):
         s.add(Membership(user_id=ids["spectator_user"], campaign_id=c.id, role="player"))
     app.state.db.write_sync(elsewhere)
     r = make_link(client, world, ids["spectator_user"])
-    assert r.status_code == 409 and "another campaign" in r.json()["detail"]
+    assert r.status_code == 409 and "only the server's admin" in r.json()["detail"]
 
     def promote(s):
         s.get(User, ids["codm_user"]).is_admin = True
@@ -590,3 +590,269 @@ def test_t640_a_link_dies_with_the_membership(world, client):
     code = code_of(make_link(client, world, pid))
     client.delete(f"/api/campaigns/{world['cid']}/members/{pid}", headers=auth(world["tokens"]["dm"]))
     assert client.post("/api/auth/reset", json={"code": code, "password": "brand new words"}).status_code == 400
+
+
+# === review fixes (docs/REVIEW_dmsuite_p6_maps.md) =======================================================
+def other_campaign(app, *members):
+    """A campaign another DM runs, with `members` as players in it."""
+    from dmsuite.storage.models import Campaign
+
+    def add(s):
+        other = User(username="other_dm", password_hash="x")
+        c = Campaign(slug="elsewhere", title="Elsewhere", folder="/nowhere")
+        s.add_all([other, c])
+        s.flush()
+        s.add(Membership(user_id=other.id, campaign_id=c.id, role="dm"))
+        for uid in members:
+            s.add(Membership(user_id=uid, campaign_id=c.id, role="player"))
+    app.state.db.write_sync(add)
+
+
+def test_g2_a_link_stops_working_once_its_member_plays_elsewhere(world, client, app):
+    pid = member_ids(client, world)["player_user"]
+    code = code_of(make_link(client, world, pid))
+    other_campaign(app, pid)
+    assert client.post("/api/auth/reset/lookup", json={"code": code}).status_code == 400
+    r = client.post("/api/auth/reset", json={"code": code, "password": "brand new words"})
+    assert r.status_code == 400 and "ask your DM" in r.json()["detail"]
+    assert client.post("/api/auth/login", json={"username": "player_user", "password": "hunter2hunter2"}).status_code == 200
+
+
+def test_g2_a_link_stops_working_once_its_member_is_an_admin(world, client, app):
+    cid = member_ids(client, world)["codm_user"]
+    code = code_of(make_link(client, world, cid))
+
+    def promote(s):
+        s.get(User, cid).is_admin = True
+    app.state.db.write_sync(promote)
+    assert client.post("/api/auth/reset", json={"code": code, "password": "brand new words"}).status_code == 400
+
+
+def test_g2_removing_a_member_deletes_their_links_so_re_adding_doesnt_revive_one(world, client, app):
+    pid = member_ids(client, world)["player_user"]
+    code = code_of(make_link(client, world, pid))
+    assert client.delete(f"/api/campaigns/{world['cid']}/members/{pid}", headers=auth(world["tokens"]["dm"])).status_code == 200
+    with app.state.db.session() as s:
+        assert s.scalars(select(PasswordReset).where(PasswordReset.user_id == pid)).all() == []
+    app.state.db.write_sync(lambda s: s.add(Membership(user_id=pid, campaign_id=world["cid"], role="player")))
+    assert client.post("/api/auth/reset", json={"code": code, "password": "brand new words"}).status_code == 400
+
+
+def test_g2_a_role_change_or_joining_another_campaign_deletes_open_links(world, client, app):
+    ids = member_ids(client, world)
+    pid = ids["player_user"]
+    code = code_of(make_link(client, world, pid))
+    r = client.patch(f"/api/campaigns/{world['cid']}/members/{pid}", json={"role": "spectator"},
+                     headers=auth(world["tokens"]["dm"]))
+    assert r.status_code == 200
+    assert client.post("/api/auth/reset", json={"code": code, "password": "brand new words"}).status_code == 400
+    # joining a campaign through an invite drops the member's open links too
+    sid = ids["spectator_user"]
+    make_link(client, world, sid)
+    inv = client.post(f"/api/campaigns/{world['cid']}/invites", json={"role": "player"},
+                      headers=auth(world["tokens"]["dm"])).json()["code"]
+    from dmsuite.server.routes.auth import use_invite
+    with pytest.raises(Exception):                                    # already a member here: refused, nothing dropped
+        app.state.db.write_sync(lambda s: use_invite(s, inv, sid))
+    with app.state.db.session() as s:
+        assert s.scalars(select(PasswordReset).where(PasswordReset.user_id == sid)).all()
+    other_campaign(app)
+    with app.state.db.session() as s:
+        from dmsuite.storage.models import Campaign, Invite
+        other = s.scalar(select(Campaign).where(Campaign.slug == "elsewhere")).id
+        odm = s.scalar(select(User).where(User.username == "other_dm")).id
+    app.state.db.write_sync(lambda s: s.add(Invite(code="elsewhere-code", campaign_id=other, role="player",
+                                                   created_by=odm, expires=datetime.now(timezone.utc) + timedelta(days=1))))
+    app.state.db.write_sync(lambda s: use_invite(s, "elsewhere-code", sid))
+    with app.state.db.session() as s:
+        assert s.scalars(select(PasswordReset).where(PasswordReset.user_id == sid)).all() == []
+
+
+def test_g7_the_refusal_names_no_other_table(world, client, app):
+    sid = member_ids(client, world)["spectator_user"]
+    other_campaign(app, sid)
+    r = make_link(client, world, sid)
+    assert r.status_code == 409 and "admin" in r.json()["detail"]
+    assert "another campaign" not in r.json()["detail"] and "someone else" not in r.json()["detail"]
+
+
+def conds_of(client, tb, tid):
+    return next(t for t in view(client, tb, "dm")["tokens"] if t["id"] == tid)["conditions"]
+
+
+def test_g3_a_second_timer_on_the_same_condition_extends_it(table, client):
+    tok = add(client, table, kind="npc", name="Mira").json()
+    new_timer(client, table, minutes=60, token=tok["id"], condition="poisoned")
+    new_timer(client, table, minutes=8 * 60, token=tok["id"], condition="poisoned")
+    advance(client, table, hours=2)
+    assert "poisoned" in conds_of(client, table, tok["id"])
+    assert [x["left"] for x in timers(client, table).json()] == [6 * 60]
+    advance(client, table, hours=6)
+    assert "poisoned" not in conds_of(client, table, tok["id"])
+    assert timers(client, table).json() == []
+
+
+def test_g3_a_timer_never_lifts_a_condition_it_didnt_put_on(table, client):
+    tok = add(client, table, kind="npc", name="Mira").json()
+    client.patch(f"{table['base']}/tokens/{tok['id']}", json={"conditions": ["prone"]}, headers=h(table, "dm"))
+    r = new_timer(client, table, minutes=5, token=tok["id"], condition="prone")
+    assert r.status_code == 200 and r.json()["lifts"] is False
+    advance(client, table, minutes=5)
+    assert "prone" in conds_of(client, table, tok["id"])
+    assert timers(client, table).json() == []
+
+
+def test_g3_a_stale_timer_doesnt_lift_the_condition_put_on_again(table, client, app):
+    """The condition comes off by a path that doesn't drop its timer, then goes on again some other way: the
+    old timer belongs to the first application and must leave the second alone."""
+    from dmsuite.storage.models import Token
+    tok = add(client, table, kind="npc", name="Mira").json()
+    new_timer(client, table, minutes=10, token=tok["id"], condition="poisoned")
+
+    def strip(s):                                            # straight to the row, past every hook
+        s.get(Token, tok["id"]).conditions = []
+    app.state.db.write_sync(strip)
+    client.patch(f"{table['base']}/tokens/{tok['id']}", json={"conditions": ["poisoned"]}, headers=h(table, "dm"))
+    advance(client, table, minutes=10)
+    assert "poisoned" in conds_of(client, table, tok["id"])
+
+
+def test_g3_taking_the_condition_off_cancels_only_its_own_timers(table, client):
+    a = add(client, table, kind="npc", name="Mira").json()
+    b = add(client, table, kind="npc", name="Zed").json()
+    new_timer(client, table, minutes=10, token=a["id"], condition="poisoned")
+    new_timer(client, table, minutes=10, token=a["id"], condition="prone")
+    new_timer(client, table, minutes=10, token=b["id"], condition="poisoned")
+    client.patch(f"{table['base']}/tokens/{a['id']}", json={"conditions": ["prone"]}, headers=h(table, "dm"))
+    assert sorted(x["label"] for x in timers(client, table).json()) == ["Mira: prone", "Zed: poisoned"]
+    advance(client, table, minutes=10)
+    assert conds_of(client, table, a["id"]) == [] and conds_of(client, table, b["id"]) == []
+
+
+def test_g11_deleting_a_token_drops_its_timers(table, client):
+    tok = add(client, table, kind="npc", name="Zed").json()
+    new_timer(client, table, minutes=500, token=tok["id"], condition="prone")
+    new_timer(client, table, minutes=500, label="Torch")
+    assert client.delete(f"{table['base']}/tokens/{tok['id']}", headers=h(table, "dm")).status_code == 200
+    assert [x["label"] for x in timers(client, table).json()] == ["Torch"]
+
+
+def test_g4_a_bigger_grid_brings_stranded_tokens_onto_the_map_and_tells_the_gm(table, client):
+    far = add(client, table, kind="npc", name="Far", x=9, y=7).json()
+    near = add(client, table, kind="npc", name="Near", x=2, y=1).json()
+    r = regrid(client, table, grid=40)                                  # 10 x 8 squares become 5 x 4
+    assert r.status_code == 200, r.text
+    assert r.json()["moved"] == ["Far"]
+    toks = {t["id"]: t for t in view(client, table, "dm")["tokens"]}
+    assert (toks[far["id"]]["x"], toks[far["id"]]["y"]) == (4, 3)
+    assert (toks[near["id"]]["x"], toks[near["id"]]["y"]) == (2, 1)
+    notes = [e["payload"]["text"] for e in events(client, table, "dm") if e["type"] == "note"]
+    assert any("Far" in n and "onto the map" in n for n in notes)
+    assert not [e for e in events(client, table, "player") if e["type"] == "note" and "Far" in e["payload"]["text"]]
+    assert regrid(client, table, grid=39).json()["moved"] == []                 # 5.1 x 4.1: everyone fits
+
+
+def test_g4_hp_and_conditions_change_without_a_position_check(table, client, app):
+    """A token left off the map some other way (an old database, a hand edit) can still take damage."""
+    from dmsuite.storage.models import Token
+    tok = add(client, table, kind="npc", name="Out", x=1, y=1, hp=7).json()
+
+    def strand(s):
+        t = s.get(Token, tok["id"])
+        t.x, t.y = 40, 40
+    app.state.db.write_sync(strand)
+    r = client.patch(f"{table['base']}/tokens/{tok['id']}", json={"hp": 3}, headers=h(table, "dm"))
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{table['base']}/tokens/{tok['id']}", json={"conditions": ["prone"]}, headers=h(table, "dm"))
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{table['base']}/tokens/{tok['id']}", json={"x": 40}, headers=h(table, "dm"))
+    assert r.status_code == 422                                         # a move still has to land on the map
+
+
+def test_g5_the_timeline_marks_whispers():
+    from dmsuite.table import timeline as TL
+    e = {"seq": 1, "ts": "2026-12-18T20:00:00", "actor": 2, "type": "chat", "audience": "gm+3", "session": 1,
+         "payload": {"text": "Flank left", "to": "user", "to_user": 3, "to_name": "bram"}}
+    names = {1: "dm", 2: "aria", 3: "bram"}
+    assert TL.describe(e, names) == ("chat", "aria (whisper to bram): Flank left")
+    assert TL.describe(e, names, viewer=3) == ("chat", "aria (whisper to you): Flank left")
+
+
+def test_g6_hiding_from_the_table_tells_each_player_who_had_it_alone(book, client):
+    reveal_to(client, book, book["p1"])
+    client.post(f"{book['base']}/codex/letter/hide", json={}, headers=h(book, "dm"))
+    mine = [e for e in events(client, book, "player") if e["type"] == "codex.hidden"]
+    assert [e["payload"]["path"] for e in mine] == ["letter"] and mine[0]["audience"] == f"u:{book['p1']}"
+    assert not [e for e in events(client, book, "player2") if e["type"] == "codex.hidden"]
+    gm = [e for e in events(client, book, "dm") if e["type"] == "codex.hidden"]
+    assert gm[-1]["payload"]["players"] == [book["p1"]]
+
+
+def test_g8_regridding_leaves_no_float_noise_and_keeps_widths_in_range(table, client):
+    base, sid = table["base"], table["sid"]
+    add_wall(client, table, [0, 0], [3, 0])
+    client.post(f"{base}/scenes/{sid}/drawings", json={"points": [[1, 1], [2, 2]], "color": "#ffffff", "width": 2},
+                headers=h(table, "dm"))
+    regrid(client, table, grid=33.3)
+    regrid(client, table, grid=20)
+    gm = view(client, table, "dm")
+    assert gm["scene"]["walls"]["segments"][-1]["a"] == [0, 0]
+    regrid(client, table, grid=8)                                      # squares 2.5 times smaller
+    assert 0.02 <= view(client, table, "dm")["drawings"][0]["width"] <= 2
+
+
+def test_g9_a_reset_lookup_takes_the_code_in_the_body_and_has_its_own_limit(world, client):
+    pid = member_ids(client, world)["player_user"]
+    code = code_of(make_link(client, world, pid))
+    r = client.post("/api/auth/reset/lookup", json={"code": code})
+    assert r.status_code == 200 and r.json()["username"] == "player_user"
+    assert client.get(f"/api/auth/reset/{code}").status_code in (404, 405)       # never in a URL
+    for _ in range(12):
+        client.post("/api/auth/reset/lookup", json={"code": "nonsense"})
+    # registrations share an address with the reset page, but not its limit
+    assert client.post("/api/auth/register", json={"username": "newbie", "password": "long enough", "invite": "x"}).status_code == 400
+
+
+def test_g10_removing_a_member_clears_their_private_reveals_and_saved_rolls(book, client, app):
+    from dmsuite.storage.models import KeyValue, PlayerReveal
+    reveal_to(client, book, book["p1"])
+    client.put(f"{book['base']}/macros", json=[{"name": "Hit", "expr": "1d20+5", "kind": "attack"}], headers=h(book, "player"))
+    assert client.delete(f"{book['base']}/members/{book['p1']}", headers=h(book, "dm")).status_code == 200
+    with app.state.db.session() as s:
+        assert s.scalars(select(PlayerReveal).where(PlayerReveal.user_id == book["p1"])).all() == []
+        assert s.get(KeyValue, f"macros:{book['cid']}:{book['p1']}") is None
+
+
+def test_g13_an_upload_too_big_by_its_header_is_refused_before_reading(table, client):
+    r = client.post(f"{table['base']}/scenes/upload?grid=70", content=png(),
+                    headers={**h(table, "dm"), "content-type": "application/octet-stream",
+                             "content-length": str(61 * 1024 * 1024)})
+    assert r.status_code == 413 and "MB" in r.json()["detail"]
+
+
+def test_g14_a_spectator_speaks_to_all_or_the_gms_but_whispers_to_no_player(two, client):
+    t, cid = two["tokens"], two["cid"]
+    ws, spec, _ = connect(client, t["spectator"], cid)
+    got = whisper(spec, two["p1"], "psst")
+    assert got["type"] == "error" and "spectator" in got["message"]
+    assert whisper(spec, two["members"]["dungeonmaster"], "to the DM")["type"] == "ack"
+    ws.__exit__(None, None, None)
+    assert "psst" not in [e["payload"]["text"] for e in chats(client, two, "dm")]
+
+
+def test_g15_an_attack_roll_needs_a_d20():
+    from pydantic import ValidationError
+    from dmsuite.rules5e.sheet import Macro
+    with pytest.raises(ValidationError, match="d20"):
+        Macro(name="Bite", expr="1d6+2", kind="attack")
+    assert Macro(name="Bite", expr="1d20+4", kind="attack").expr == "1d20+4"
+    assert Macro(name="Bite", expr="1d6+2", kind="damage").expr == "1d6+2"
+
+
+def test_g12_condition_badges_take_their_colours_from_the_palette():
+    from pathlib import Path
+    import re
+    src = (Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src" / "components" / "MapView.svelte").read_text()
+    block = src[src.index('data-testid="cond-marks"'):src.index("{/if}", src.index('data-testid="cond-more"'))]
+    assert not re.findall(r"#[0-9a-fA-F]{3,6}\b", block)
+    assert ".cbadge-box { fill: var(--surface)" in src
