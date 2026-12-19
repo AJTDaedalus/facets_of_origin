@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from dmsuite.rules5e import attacks as A
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 from dmsuite.rules5e.dice import DiceError, crit as crit_dice, parse as parse_dice, roll, with_mode
 from dmsuite.server.auth import token_claims, user_from_token
@@ -332,29 +333,74 @@ class Hub:
     async def roll(self, conn: Conn, viewer: Viewer, msg: dict, extra_card: dict | None = None) -> int:
         if viewer.role == "spectator":
             raise CommandError("spectators can't roll")
-        mode = msg.get("mode") or None
+        target = None
+        raw_card = msg.get("card")
+        if target_id(raw_card) is not None:
+            with self.app.state.db.session() as s:
+                target = self.app.state.target_of(s, conn.campaign_id, viewer.user_id, viewer.is_gm,
+                                                  target_id(raw_card))
+            if target is None:
+                raise CommandError("no such target")
+        elif isinstance(raw_card, dict) and isinstance(raw_card.get("target"), bool):
+            raise CommandError("a card's target is a name or a token id")
+        by = self.monster_by(conn, viewer, raw_card)
+        cover, ctx = self.attack_setup(conn, viewer, raw_card, target, by)
+        mode = msg.get("mode") or None              # the roller's own pick
+        if mode is not None and mode not in ("adv", "dis"):
+            raise CommandError("a roll mode is adv or dis")
+        own = msg.get("own") or None                # the roller's conditions, from the sheet, when it can't be told here
+        if own is not None and own not in ("adv", "dis"):
+            raise CommandError("a roll's own mode is adv or dis")
+        effects, nat20 = [], None
+        if ctx is not None:
+            # every source of advantage and disadvantage counts once: the roller's pick, the attacker's
+            # conditions (or `own` when the attacker isn't known) and the target's (review N4, N5)
+            att = ctx.get("attacker")
+            side = A.by_attacker(att["conditions"], att["exhaustion"]) if att is not None else []
+            aimed = A.against(ctx["conditions"], ctx["near"])
+            if cover == A.TOTAL:
+                aimed.append({"mode": None, "why": A.TOTAL_WHY})
+            effects = side + aimed
+            roller = [mode, *([own] if att is None else []), *(e["mode"] for e in side)]
+            every = roller + [e["mode"] for e in aimed]
+            if {"adv", "dis"} <= set(every):
+                effects.append({"mode": None, "why": "advantage and disadvantage cancel"})
+            mine, mode = A.net(roller), A.net(every)
+        else:
+            mode = mine = A.net([mode, own])
         try:
-            expr = with_mode(str(msg.get("expr", ""))[:300], mode if mode is None or isinstance(mode, str) else "?")
-            if wants_crit(msg.get("card")):
+            raw = str(msg.get("expr", ""))[:300]
+            try:
+                expr = with_mode(raw, mode)
+            except DiceError:
+                if msg.get("mode") or not (effects or own):
+                    raise
+                mode = mine = None                       # a mode the roller didn't pick, on a roll with no single d20
+                expr = raw
+            if wants_crit(raw_card):
                 expr = crit_dice(expr)
             result = roll(expr)
         except DiceError as e:
             raise CommandError(str(e)) from None
-        target = None
-        if target_id(msg.get("card")) is not None:
-            with self.app.state.db.session() as s:
-                target = self.app.state.target_of(s, conn.campaign_id, viewer.user_id, viewer.is_gm,
-                                                  target_id(msg.get("card")))
-            if target is None:
-                raise CommandError("no such target")
-        elif isinstance(msg.get("card"), dict) and isinstance(msg["card"].get("target"), bool):
-            raise CommandError("a card's target is a name or a token id")
-        by = self.monster_by(conn, viewer, msg.get("card"))
-        card = roll_card(msg.get("card"), result.parts, result.expr, target, result.total)
+        judged = {**target, "ac": target["ac"] + A.COVER.get(cover, 0)} if target and target["ac"] is not None else target
+        card = roll_card(raw_card, result.parts, result.expr, judged, result.total)
         if card and extra_card:                       # a cast's own fields (T6.17), from the server
             card.update(extra_card)
         if card and by is not None:
             card["by"] = by
+        if card and ctx is not None:
+            if effects:
+                card["effects"] = effects
+            if cover:
+                card["cover"] = cover
+            if ctx["from"] is not None:
+                card["from"] = ctx["from"]
+            why = A.crit_against(ctx["conditions"], ctx["near"])
+            nat20 = card.get("crit")
+            if cover == A.TOTAL:                         # no verdict on a target that can't be targeted (review N11)
+                card.pop("hit", None)
+            elif why and card.get("hit"):
+                card["crit"], card["crit_why"] = True, why
         secret = bool(msg.get("secret"))
         audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
         dice = sum(len(p["dice"]) for p in result.parts)
@@ -369,10 +415,20 @@ class Hub:
             # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
             # one who can't gets the bare roll, so a hidden token isn't named
             # a GM's attack keeps its damage dice from players too (review F3)
-            hide = {"ac", "by"} | ({"damage"} if viewer.is_gm else set())
+            hide = {"ac", "by", "from"} | ({"damage"} if viewer.is_gm else set())
             cut = numbers_off({**payload, "card": {k: v for k, v in card.items() if k not in hide}}, by)
-            blind = numbers_off({**payload, "card": {k: v for k, v in card.items()
-                                                     if k not in hide | {"hit", "target", "target_id"}}}, by)
+            # a player who can't see the target learns nothing of it: no verdict, conditions or cover (T6.29)
+            blind = numbers_off({**payload, "card": {**{k: v for k, v in card.items() if k not in
+                                                        hide | {"hit", "target", "target_id", "effects", "cover", "crit_why"}},
+                                                     **({"crit": nat20} if "crit_why" in card else {})}}, by)
+            if ctx is not None:
+                # nor from the roll itself (review N2): the roller's own mode and expression, never the dice, which
+                # the target's conditions may have doubled
+                blind = {k: v for k, v in blind.items() if k not in ("mode", "parts", "text")}
+                if "expr" in blind:
+                    blind["expr"] = with_mode(crit_dice(raw) if wants_crit(raw_card) else raw, mine)
+                if mine:
+                    blind["mode"] = mine
             payload["card"] = card
             copies = [(payload, "gm")]
             if not secret:
@@ -391,6 +447,34 @@ class Hub:
                 shown = numbers_off({**payload, "card": {k: v for k, v in card.items() if k not in ("damage", "by")}}, by)
                 return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
         return await self.record(conn, "roll", payload, audience)
+
+    def attack_setup(self, conn: Conn, viewer: Viewer, card, target: dict | None, by: int | None):
+        """An attack card's cover and the table around it (T6.29): the target's conditions, the attacker
+        (`from`, or the monster `by`) and whether it's within 5 ft. None for a card that isn't an attack on a
+        token."""
+        if not isinstance(card, dict):
+            return None, None
+        cover = card.get("cover")
+        if cover is not None:
+            if card.get("kind") != "attack" or target is None:
+                raise CommandError("cover goes on an attack card aimed at a token")
+            if cover not in A.COVER and cover != A.TOTAL:
+                raise CommandError(f"cover is {', '.join(A.COVER)} or {A.TOTAL}")
+        fid = card.get("from")
+        if fid is not None and (card.get("kind") != "attack" or target is None):
+            raise CommandError("from goes on an attack card aimed at a token")
+        if card.get("kind") != "attack" or target is None:
+            return None, None
+        if by is not None:
+            if fid is not None and fid != by:
+                raise CommandError("a card's from and by name one token")
+            fid = by
+        with self.app.state.db.session() as s:
+            try:
+                ctx = self.app.state.attack_context(s, conn.campaign_id, viewer.user_id, viewer.is_gm, target["id"], fid)
+            except ValueError as e:
+                raise CommandError(f"from: {e}") from None
+        return cover, ctx
 
     def monster_by(self, conn: Conn, viewer: Viewer, card) -> int | None:
         """A card's `by`: the monster token a GM rolls for (T6.26), checked. Players' copies of its rolls keep

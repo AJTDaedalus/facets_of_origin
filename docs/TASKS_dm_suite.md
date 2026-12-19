@@ -276,5 +276,6 @@ Running a monster's turn shouldn't mean searching the compendium and doing the a
 | T6.30 | A monster at 0 HP, and stabilising | A monster that drops to 0 is marked dead (or knocked out when the attacker chose that), leaves the initiative after its turn ends, and its token is shown as fallen until the GM removes it. A dying PC can be stabilised from the sheet or token (a Medicine check at DC 10, or a GM button for spare the dying or a healer's kit), which sets stable and stops death saves |
 | T6.31 | Spawning encounters | A saved encounter can be placed on the active scene as numbered tokens, near a point the GM clicks. HP is average by default or rolled per token, each roll shown to the GM. Monsters of one kind can share one initiative roll. A surprise toggle per side marks the surprised entries, and the tracker skips their first turn with a note |
 
-- T6.26–T6.28 done on `feat/dmsuite-p6-monsters` (LOG "Phase 6.3a"), awaiting review.
+- T6.26–T6.28 merged as #78 after review M1–M14. Open: a recharge attack used through its attack button isn't marked spent; lair actions aren't added to initiative; monster spell slots aren't counted.
+- T6.29–T6.31 done on `feat/dmsuite-p6-monsters-b`, with M14 (PCs auto-fail Str and Dex saves while paralyzed, petrified, stunned or unconscious); LOG "Phase 6.3b", awaiting review.
 

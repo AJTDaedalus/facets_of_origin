@@ -2,11 +2,11 @@
   // A monster token's stat block at the table (T6.26-T6.28), over the map beside the token panel: the GM rolls
   // its attacks at the panel's target, asks its saves, and marks recharge, uses and legendary actions.
   import { api } from "../lib/api";
-  import type { LiveBlock, Roller } from "../lib/fmt";
+  import type { AttackCover, LiveBlock, Roller } from "../lib/fmt";
   import StatBlock from "./StatBlock.svelte";
 
-  let { campaign, token, roll, target, askSave, changed, close, ownTurn = false }:
-    { campaign: number; token: any; roll: Roller; target: () => number | undefined;
+  let { campaign, token, roll, target, cover, askSave, changed, close, ownTurn = false }:
+    { campaign: number; token: any; roll: Roller; target: () => number | undefined; cover?: () => AttackCover | undefined;
       askSave: (p: Record<string, any>) => void; changed: () => void; close: () => void; ownTurn?: boolean } = $props();
   const INCAPACITATING = ["incapacitated", "paralyzed", "petrified", "stunned", "unconscious"];
   // SRD 5.1, Legendary Actions: at the end of another creature's turn, and not while incapacitated (review M8)
@@ -36,7 +36,7 @@
   }
   const live = $derived<LiveBlock | undefined>(block ? {
     by: token.id, who: token.name, features: block.features, state: token.monster_state ?? {},
-    target, act, askSave, noLegendary,
+    target, cover, act, askSave, noLegendary,
   } : undefined);
 </script>
 

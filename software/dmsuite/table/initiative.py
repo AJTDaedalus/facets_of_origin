@@ -14,6 +14,11 @@ Condition timers (T3.14, DECISIONS P3-D10) live here too, in "effects":
 
 Moving the turn records turn boundaries; `tick()` counts them against the timers. A combatant's turn
 starts and ends at most once a round ("marks"), so a delay or a step back never counts twice.
+
+An entry may carry "group" (monsters of one kind sharing one initiative roll, T6.31): `share()` gives them one
+number, Dexterity and tiebreak, so they sit together under the usual order. An entry marked "surprised" loses
+its first turn: when the turn comes to it, the turn passes on (its turn still starts and ends, for timers) and
+the mark goes; `take_skipped()` lists who was passed over.
 """
 import random
 
@@ -29,6 +34,7 @@ class Tracker:
         self.marks: dict[str, dict] = {k: dict(v) for k, v in (data.get("marks") or {}).items()}
         self.fired: list[tuple[str, str, int]] = []         # boundaries not yet ticked (not stored)
         self.dropped: list[dict] = []                       # timers dropped since the last take_dropped()
+        self.skipped: list[dict] = []                       # surprised entries passed over (not stored)
 
     def to_dict(self) -> dict:
         return {"active": self.active, "round": self.round, "current": self.cur, "entries": self.order(),
@@ -94,13 +100,35 @@ class Tracker:
         self.fired = []
         return expired, due
 
+    def take_skipped(self) -> list[dict]:
+        out, self.skipped = self.skipped, []
+        return out
+
+    def _skip_surprised(self) -> None:
+        """A surprised combatant's first turn passes at once (SRD 5.1, Surprise)."""
+        e = self.current()
+        if self.active and e is not None and e.pop("surprised", None):
+            self.skipped.append({"id": e["id"], "name": e["name"], "token": e.get("token")})
+            self.next()
+
+    def share(self, eids: list[str], init: int) -> None:
+        """One initiative for a group (T6.31): the first entry's Dexterity and tiebreak go to all of them, so
+        the order keeps them together, in the order given ("sub" breaks the tie inside the group)."""
+        group = [self.find(x) for x in eids]
+        group = [e for e in group if e is not None]
+        if not group:
+            return
+        first = group[0]
+        for k, e in enumerate(group):
+            e["init"], e["dex"], e["tie"], e["sub"] = init, first.get("dex", 0), first.get("tie", 0), k
+
     def take_dropped(self) -> list[dict]:
         out, self.dropped = self.dropped, []
         return out
 
     @staticmethod
     def key(e: dict):
-        return (e.get("init") is None, -(e.get("init") or 0), -(e.get("dex") or 0), -(e.get("tie") or 0))
+        return (e.get("init") is None, -(e.get("init") or 0), -(e.get("dex") or 0), -(e.get("tie") or 0), e.get("sub") or 0)
 
     def order(self) -> list[dict]:
         return sorted(self.entries, key=self.key)
@@ -124,6 +152,7 @@ class Tracker:
         self.cur = order[0]["id"] if order else None
         self.marks = {}
         self._boundary("start", self.cur)
+        self._skip_surprised()
 
     def end(self) -> None:
         self.dropped += self.effects
@@ -147,6 +176,7 @@ class Tracker:
             self.round += 1 if i >= 0 else 0
             self.cur = order[0]["id"]
         self._boundary("start", self.cur)
+        self._skip_surprised()
 
     def prev(self) -> None:
         order = self.order()
@@ -177,6 +207,7 @@ class Tracker:
         if self.cur == eid:                         # the turn passes on without ending (P3-D10)
             self.cur = nxt["id"]
             self._boundary("start", self.cur)
+            self._skip_surprised()
 
     def remove(self, eid: str) -> None:
         order = self.order()
@@ -202,6 +233,7 @@ class Tracker:
             self.active, self.round, self.cur = False, 0, None
         elif self.active and self.cur is not None and self.cur != eid and i_held:
             self._boundary("start", self.cur)
+            self._skip_surprised()
 
 
 def describe(ef: dict, anchor: str | None, gm: bool = True) -> str:

@@ -4,7 +4,7 @@
   // (the GM can roll for anyone), and the GM applies the damage: in full on a failure, by half on a success.
   import { untrack } from "svelte";
   import { api } from "../lib/api";
-  import { DAMAGE_TYPES } from "../lib/fmt";
+  import { COVERS, DAMAGE_TYPES, type Cover } from "../lib/fmt";
 
   let { campaign, isGm, saves, tokens, templates, scene, changed, prefill = null }:
     { campaign: number; isGm: boolean; saves: any[]; tokens: any[]; templates: any[]; scene: number | null;
@@ -27,6 +27,7 @@
   let half = $state(true);
   let condition = $state("");
   let adv = $state<number[]>([]);
+  let cover = $state<Record<number, Cover | "">>({});          // per token, on a Dex save (T6.29)
   let source = $state<{ token: number; action: string } | null>(null);
   let formEl: HTMLElement | undefined = $state();
   $effect(() => {
@@ -35,11 +36,11 @@
     untrack(() => {
       ability = p.ability ?? "dex"; dc = p.dc ?? 13; label = p.label ?? ""; amount = p.dice ?? null;
       dtype = p.type ?? ""; half = !!p.half; condition = p.condition ?? ""; source = p.source ?? null;
-      picked = []; adv = []; from = ""; asking = true;
+      picked = []; adv = []; cover = {}; from = ""; asking = true;
       queueMicrotask(() => formEl?.scrollIntoView({ block: "nearest" }));
     });
   });
-  function close() { asking = false; source = null; condition = ""; adv = []; }
+  function close() { asking = false; source = null; condition = ""; adv = []; cover = {}; }
   let mode = $state<Record<string, string>>({});          // per save card (review C14)
   // a picked token or template that has gone is dropped, so Ask doesn't send a stale id (review C14)
   $effect(() => {
@@ -61,6 +62,8 @@
     if (condition) body.condition = condition;
     const advIds = adv.filter((x) => from || picked.includes(x));
     if (advIds.length && !from) body.advantage = advIds;
+    const covered = Object.entries(cover).filter(([t, c]) => c && picked.includes(Number(t)));
+    if (covered.length && !from && ability === "dex") body.cover = Object.fromEntries(covered);
     if (source) body.source = source;
     run(async () => { await api("POST", base(), body); close(); picked = []; from = ""; label = ""; amount = null; });
   }
@@ -95,7 +98,9 @@
                 {t.name}</label>
                 {#if picked.includes(t.id)}<label class="adv" title="Advantage on this save (Magic Resistance and the like)">
                   <input type="checkbox" checked={adv.includes(t.id)} data-testid="save-adv" data-name={t.name}
-                         onchange={(e) => (adv = (e.target as HTMLInputElement).checked ? [...adv, t.id] : adv.filter((x) => x !== t.id))} /> adv</label>{/if}</span>
+                         onchange={(e) => (adv = (e.target as HTMLInputElement).checked ? [...adv, t.id] : adv.filter((x) => x !== t.id))} /> adv</label>
+                  {#if ability === "dex"}<select class="cov" bind:value={cover[t.id]} aria-label={`${t.name}'s cover`} data-testid="save-cover" data-name={t.name}>
+                    {#each COVERS as [v, l]}<option value={v}>{l}</option>{/each}</select>{/if}{/if}</span>
             {/each}
           </div>
         {/if}
@@ -128,6 +133,7 @@
           <span class="grow">{e.name}</span>
           {#if e.mode}<span class="muted small-text">{e.mode === "advantage" ? "adv" : "dis"}</span>{/if}
           {#if e.advantage && e.roll === null}<span class="muted small-text">adv</span>{/if}
+          {#if e.cover}<span class="muted small-text" data-testid="save-entry-cover">{e.cover === "half" ? "half cover +2" : "¾ cover +5"}</span>{/if}
           {#if e.roll?.auto}<span class="muted" data-testid="save-auto">auto-fail ({e.roll.auto})</span>
           {:else if e.roll}<span class="muted">{e.roll.total}</span>{/if}
           {#if e.lr_used}<span class="tag" title="Legendary Resistance">LR</span>{/if}
@@ -161,6 +167,7 @@
 
 <style>
   .wrap { flex-wrap: wrap; }
+  .cov { font-size: var(--fs-sm); padding: 0 0.2rem; }
   .saves .panel { padding: 0.4rem; }
   .saves > button { align-self: flex-start; }
   .pick { display: inline-flex; gap: 0.3rem; align-items: center; margin-right: 0.5rem; }

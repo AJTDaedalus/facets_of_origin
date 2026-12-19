@@ -4,10 +4,11 @@
   import { ask } from "../lib/confirm.svelte";
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
+  import Stabilise from "./Stabilise.svelte";
 
-  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, onChanged }:
+  let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, me = 0, onChanged }:
     { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
-      isGm?: boolean; onChanged?: () => void } = $props();
+      isGm?: boolean; me?: number; onChanged?: () => void } = $props();
   const ABIL = ["str", "dex", "con", "int", "wis", "cha"];
   const CONDS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
@@ -223,17 +224,28 @@
   const featOf = (slug: string) => preview?.feats?.find((f: any) => f.slug === slug);
   const featChooses = (slug: string) => featOf(slug)?.increase?.from as string[] | undefined;
   function resetPicks() { asiKind = ""; asiA = ""; asiB = ""; featPick = ""; featAbility = ""; picks = {}; spellPicks = []; }
+  // a newer preview (a subclass picked while the first loads) wins, and picks made meanwhile are kept: the
+  // reply used to reset them, so a choice made before it landed was lost (the packs flow failed half the time)
+  let previewSeq = 0;
   async function previewLevel() {
     error = "";
     const sub = subclass ? `&subclass=${encodeURIComponent(subclass)}` : "";
+    const seq = ++previewSeq;
     try {
-      preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`);
-      picks = Object.fromEntries((preview.choices ?? []).map((ch: any) => [ch.feature, Array(ch.count).fill("")]));
+      const got = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`);
+      if (seq !== previewSeq) return;
+      preview = got;
+      const before = picks;
+      picks = Object.fromEntries((preview.choices ?? []).map((ch: any) => [ch.feature, Array.from({ length: ch.count }, (_, i) => {
+        const v = before[ch.feature]?.[i] ?? "";
+        return (ch.options ?? []).some((o: any) => o.slug === v) ? v : "";
+      })]));
       const sp = preview.spells;
       const n = sp ? sp.new_spells + sp.new_cantrips : 0;
       spellPicks = Array(n).fill("");
-      spellList = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
-    } catch (err) { preview = null; error = (err as Error).message; }
+      const list = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
+      if (seq === previewSeq) spellList = list;
+    } catch (err) { if (seq === previewSeq) { preview = null; error = (err as Error).message; } }
   }
   function advanceBody() {
     if (!preview?.asi || !asiKind) return null;
@@ -531,7 +543,9 @@
           <div class="line">
             <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check", cm)}>
               {a.toUpperCase()} <span title={sourceLine(a) ? `${s.abilities[a]} base, ${sourceLine(a)}` : undefined} data-testid={`score-${a}`}>{d.abilities?.[a] ?? s.abilities[a]}{#if sourceLine(a)}<sup aria-hidden="true">↑</sup><span class="visually-hidden">, raised: {sourceLine(a)}</span>{/if}</span> ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+            <!-- a Str or Dex save while paralyzed, petrified, stunned or unconscious fails with no roll (review M14) -->
             <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
+                    disabled={sm?.auto === "fail"} title={sm?.auto === "fail" ? modeWord(sm) : undefined}
                     data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
@@ -562,6 +576,9 @@
         <!-- rolled from the initiative tracker, which keeps the count (T3.15) -->
         <div class="line" data-testid="sheet-death"><span>✓ {s.death_saves.success} ✗ {s.death_saves.failure}
           {#if s.death_saves.dead}<b>dead</b>{:else if s.death_saves.stable}stable{/if}</span></div>
+        {#if s.hp.current === 0 && !s.death_saves.stable && !s.death_saves.dead}
+          <Stabilise {campaign} char={id} {isGm} {me} tries={s.death_saves.tries ?? 0} changed={() => { queue = queue.then(() => load(id)).catch(() => {}); }} />
+        {/if}
       </section>
     </div>
 

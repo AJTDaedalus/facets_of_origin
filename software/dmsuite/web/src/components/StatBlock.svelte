@@ -44,7 +44,8 @@
               .filter((x: any) => x.name || x.desc);
   });
   const atk = (a: any) => roll(`d20${signed(a.attack_bonus)}`, `${live?.who ?? d.name}: ${a.name} attack`, "attack", live?.target(),
-                               { ...(hits(a).length ? { damage: hits(a) } : {}), ...(live ? { by: live.by } : {}) });
+                               { ...(hits(a).length ? { damage: hits(a) } : {}), ...(live ? { by: live.by } : {}),
+                                 ...(live?.target() !== undefined && live?.cover?.() ? { cover: live.cover() } : {}) });
   // a multiattack is one button: each attack in turn, against the one target (T6.26)
   let rolling = $state(false);
   async function multi() {

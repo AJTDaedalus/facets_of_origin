@@ -3,6 +3,7 @@
 A token's full form is what GMs get. Players get `project_token(tok, gm=False)`: nothing for hidden or
 GM-layer tokens, and for monsters and NPCs a health word instead of numbers (DESIGN D-S4).
 """
+import math
 import re
 
 KINDS = ("pc", "npc", "monster", "marker")
@@ -55,6 +56,22 @@ def square_distance(dx: int, dy: int, rule: str = "five") -> int:
     a, b = abs(int(dx)), abs(int(dy))
     long, short = max(a, b), min(a, b)
     return long + short // 2 if rule == "alternating" else long
+
+
+def _cells(at: float, size: float) -> tuple[int, int]:
+    """The first and last squares a footprint covers along one axis (a tiny token covers the square it's in)."""
+    first = math.floor(at + 1e-9)
+    return first, max(first, math.ceil(at + max(size, 0) - 1e-9) - 1)
+
+
+def edge_feet(a: tuple, b: tuple, rule: str = "five") -> int:
+    """Feet between the nearest squares of two footprints (x, y, size), under the diagonal rule the ruler uses
+    (T6.29): side by side is 5 ft, sharing a square is 0."""
+    (ax0, ax1), (ay0, ay1) = _cells(a[0], a[2]), _cells(a[1], a[2])
+    (bx0, bx1), (by0, by1) = _cells(b[0], b[2]), _cells(b[1], b[2])
+    dx = max(0, bx0 - ax1, ax0 - bx1)
+    dy = max(0, by0 - ay1, ay0 - by1)
+    return 5 * square_distance(dx, dy, rule)
 
 
 def armor_class(data: dict) -> int | None:
