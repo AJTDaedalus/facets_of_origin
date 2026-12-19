@@ -68,6 +68,46 @@
     catch (err) { error = (err as Error).message; }
   }
 
+  // the clock by a typed amount, and timers on it (T6.41)
+  const UNITS: Record<string, number> = { min: 1, h: 60, days: 24 * 60 };
+  let byN = $state(5);
+  let byUnit = $state("min");
+  function advanceBy() {
+    const n = Math.round(Number(byN));
+    if (!Number.isFinite(n) || n === 0) { error = "advance by some time"; return; }
+    advance({ minutes: n * UNITS[byUnit] });
+  }
+  type Timer = { id: string; label: string; left: number; token: number | null; condition: string | null; tell: boolean };
+  let timers = $state<Timer[]>([]);
+  let tLabel = $state("");
+  let tN = $state(1);
+  let tUnit = $state("h");
+  let tTell = $state(false);
+  async function loadTimers() {
+    if (!isGm) return;
+    try { timers = await api("GET", `/api/campaigns/${campaign}/timers`); } catch { /* keep the old list */ }
+  }
+  $effect(() => { today; if (isGm && pane === "today") loadTimers(); });
+  async function addTimer(e: SubmitEvent) {
+    e.preventDefault();
+    error = "";
+    try {
+      await api("POST", `/api/campaigns/${campaign}/timers`, { label: tLabel.trim(), minutes: Math.round(Number(tN) * UNITS[tUnit]), tell: tTell });
+      tLabel = ""; tTell = false;
+      await loadTimers();
+    } catch (err) { error = (err as Error).message; }
+  }
+  async function dropTimer(t: Timer) {
+    error = "";
+    try { await api("DELETE", `/api/campaigns/${campaign}/timers/${t.id}`); await loadTimers(); }
+    catch (err) { error = (err as Error).message; }
+  }
+  function span(min: number): string {
+    if (min <= 0) return "now";
+    const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60), m = min % 60;
+    return [d ? `${d} d` : "", h ? `${h} h` : "", m ? `${m} min` : ""].filter(Boolean).join(" ");
+  }
+
   const html = $derived(open ? renderCodex(open.text, []) : "");
 </script>
 
@@ -128,11 +168,40 @@
   {:else if pane === "today"}
     {#if today}<p data-testid="screen-date">{today.weekday}, {today.label}, {today.time}</p>{/if}
     <div class="row">
+      <button class="small" onclick={() => advance({ minutes: 1 })} data-testid="time-1m">+1 min</button>
       <button class="small" onclick={() => advance({ minutes: 10 })} data-testid="time-10m">+10 min</button>
       <button class="small" onclick={() => advance({ hours: 1 })} data-testid="time-1h">+1 hour</button>
       <button class="small" onclick={() => advance({ hours: 8 })} data-testid="time-8h">+8 hours</button>
       <button class="small" onclick={() => advance({ days: 1 })} data-testid="time-1d">+1 day</button>
     </div>
+    <form class="row" onsubmit={(e) => { e.preventDefault(); advanceBy(); }}>
+      <label class="row small-text">Advance by <input class="num" type="number" min="-9999" max="9999" bind:value={byN} data-testid="time-n" /></label>
+      <select bind:value={byUnit} aria-label="Unit of time" data-testid="time-unit">
+        <option value="min">minutes</option><option value="h">hours</option><option value="days">days</option></select>
+      <button class="small" data-testid="time-by">Advance</button>
+    </form>
+    <section class="timers stack" aria-labelledby="timers-h" data-testid="timers">
+      <h4 id="timers-h">Timers</h4>
+      {#each timers as t (t.id)}
+        <div class="row timer" data-testid="timer">
+          <span class="grow">{t.label}{#if t.tell}<span class="tag" title="The table is told when it ends">table</span>{/if}</span>
+          <span class="tabular left" data-testid="timer-left">{span(t.left)} left</span>
+          <button class="small quiet" onclick={() => dropTimer(t)} aria-label={`Drop the timer ${t.label}`}>✕</button>
+        </div>
+      {:else}
+        <p class="muted small-text">None running. A timer ends when the clock passes it, by hand or by a rest.</p>
+      {/each}
+      <form class="stack add-timer" onsubmit={addTimer}>
+        <input placeholder="What runs out, e.g. Torch" aria-label="Timer name" maxlength="80" bind:value={tLabel} data-testid="timer-label" />
+        <div class="row">
+        <input class="num" type="number" min="1" aria-label="Timer length" bind:value={tN} data-testid="timer-n" />
+        <select bind:value={tUnit} aria-label="Timer unit" data-testid="timer-unit">
+          <option value="min">min</option><option value="h">hours</option><option value="days">days</option></select>
+        <label class="row small-text" title="Tell the table when it ends, not only the GM"><input type="checkbox" bind:checked={tTell} /> tell the table</label>
+        <button class="small" disabled={!tLabel.trim()} data-testid="timer-add">Start</button>
+        </div>
+      </form>
+    </section>
     <p>Weather: <span data-testid="screen-weather">{weather ?? "not set"}</span></p>
     <form class="row" onsubmit={(e) => { e.preventDefault(); if (weatherText.trim()) setWeather({ text: weatherText.trim() }); }}>
       <input placeholder="Set the weather" aria-label="Set the weather" bind:value={weatherText} data-testid="weather-input" />
@@ -156,11 +225,17 @@
 </div>
 
 <style>
-  .screen { max-height: 60vh; }
+  .screen { max-height: 60vh; overflow-y: auto; flex: none; }   /* a long Today pane scrolls instead of running under the next panel */
   .scroll { overflow-y: auto; max-height: 36vh; display: flex; flex-direction: column; gap: 0.2rem; }
   .item { text-align: left; justify-content: space-between; }
   .panes button { font-size: 0.8rem; padding: 0.15rem 0.45rem; }
   .tag { margin-left: 0.3rem; }
   .tiny { font-size: 0.75rem; }
   .result { border-left: 3px solid var(--accent); padding-left: 0.4rem; }
+  .num { width: 4.6rem; }
+  .timers { gap: var(--s2); border-top: 1px solid var(--hairline); padding-top: var(--s2); }
+  .timers h4 { margin: 0; }
+  .timer { gap: var(--s2); }
+  .add-timer { gap: var(--s1); }
+  .left { color: var(--brass); font-size: var(--fs-sm); }
 </style>

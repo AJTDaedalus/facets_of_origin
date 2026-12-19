@@ -136,6 +136,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .visually-hidden {
   position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
 }
+/* a file picker shown as a small button (T6.37): the label is the face, the input inside stays reachable */
+label.filebtn {
+  display: inline-flex; align-items: center; border: 1px solid var(--control); border-radius: var(--r-control);
+  padding: 0.15rem 0.5rem; font-size: var(--fs-sm); cursor: pointer; line-height: 1.25;
+  position: relative;   /* keeps the hidden input inside its scrolling panel, or it stretches the page */
+}
+label.filebtn:hover { background: var(--raised); }
+label.filebtn:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* Phones (T5.8, DECISIONS P5-D6): big enough to tap, and nothing wider than the screen. */
 @media (max-width: 600px) {

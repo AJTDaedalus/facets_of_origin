@@ -18,7 +18,7 @@ from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.server.routes.campaigns import ANY, require_role
-from dmsuite.storage.models import Campaign, Reveal, User
+from dmsuite.storage.models import Campaign, Membership, PlayerReveal, Reveal, User
 from dmsuite.table.events import append, as_dict
 
 GM = ("dm", "codm")
@@ -26,6 +26,7 @@ GM = ("dm", "codm")
 
 class RevealBody(BaseModel):
     secret: str | None = Field(None, max_length=60)
+    to: int | None = None                        # one player only (T6.42)
 
 
 def first_words(text: str, n: int = 6) -> str:
@@ -96,15 +97,21 @@ def build(app) -> APIRouter:
                            if p not in present})
             if gone:
                 s.execute(delete(Reveal).where(Reveal.campaign_id == cid, Reveal.path.in_(gone)))
+            s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.path.not_in(present)))
             return gone
         gone = db.write_sync(clear)
         if gone:
             cleared[cid] = sorted(set(cleared.get(cid, [])) | set(gone))
 
-    def reveals(cid: int) -> dict[str, set]:
-        """path -> revealed secret ids, for every revealed entry."""
+    def reveals(cid: int, uid: int | None = None) -> dict[str, set]:
+        """path -> revealed secret ids, for every revealed entry: the table's, and with `uid` also what was
+        revealed to that one player (T6.42)."""
         with db.session() as s:
-            rows = s.execute(select(Reveal.path, Reveal.secret).where(Reveal.campaign_id == cid)).all()
+            rows = list(s.execute(select(Reveal.path, Reveal.secret).where(Reveal.campaign_id == cid)).all())
+            if uid is not None:
+                rows += [(p, sec or None) for p, sec in s.execute(
+                    select(PlayerReveal.path, PlayerReveal.secret).where(PlayerReveal.campaign_id == cid,
+                                                                         PlayerReveal.user_id == uid))]
         out: dict[str, set] = {}
         entries = {p for p, sec in rows if sec is None}
         for p, sec in rows:
@@ -123,7 +130,7 @@ def build(app) -> APIRouter:
     @r.get("/codex")
     def listing(cid: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
-        snap, vis = book(cid).snap, reveals(cid)
+        snap, vis = book(cid).snap, reveals(cid, user.id)
         if m.role in GM:
             return [summary(e, e.path in vis) for e in sorted(snap.entries.values(), key=lambda e: e.path)]
         return [summary(snap.entries[p]) for p in sorted(vis) if p in snap.entries]
@@ -132,7 +139,7 @@ def build(app) -> APIRouter:
     def search(cid: int, q: str = Query("", max_length=200), user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         b = book(cid)
-        return b.search(q, gm=m.role in GM, visible=reveals(cid), snap=b.snap)
+        return b.search(q, gm=m.role in GM, visible=reveals(cid, user.id), snap=b.snap)
 
     @r.get("/codex-status")
     def status(cid: int, refresh: bool = False, user: User = Depends(current_user)):
@@ -154,7 +161,7 @@ def build(app) -> APIRouter:
     def read(cid: int, path: str, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
-        b, vis = book(cid), reveals(cid)
+        b, vis = book(cid), reveals(cid, None if gm else user.id)
         snap = b.snap
         e = snap.entries.get(path)
         if e is None:
@@ -179,7 +186,30 @@ def build(app) -> APIRouter:
         if gm:
             out["revealed"] = path in vis
             out["front"] = e.front
+            # who has been shown it alone (T6.42), for the entry and each secret
+            shown = private_reveals(cid, path)
+            out["shown_to"] = shown.get("", [])
+            for sec in out["secrets"]:          # a secret keeps its old shape unless someone has it alone
+                if shown.get(sec["id"]):
+                    sec["shown_to"] = shown[sec["id"]]
         return out
+
+    def private_reveals(cid: int, path: str) -> dict[str, list[int]]:
+        """secret id ("" for the entry) -> the players it was revealed to alone."""
+        with db.session() as s:
+            rows = s.execute(select(PlayerReveal.secret, PlayerReveal.user_id).where(
+                PlayerReveal.campaign_id == cid, PlayerReveal.path == path).order_by(PlayerReveal.user_id)).all()
+        out: dict[str, list[int]] = {}
+        for sec, u in rows:
+            out.setdefault(sec, []).append(u)
+        return out
+
+    def check_player(cid: int, uid: int) -> None:
+        """Something for one player goes to a player or spectator of this campaign; GMs see it all anyway."""
+        with db.session() as s:
+            m = s.scalar(select(Membership).where(Membership.campaign_id == cid, Membership.user_id == uid))
+        if m is None or m.role in GM:
+            raise HTTPException(422, "choose a player or spectator in this campaign")
 
     # --- print (T5.10, DECISIONS P5-D7) --------------------------------------------------------------
     @r.get("/codex-print")
@@ -199,7 +229,7 @@ def build(app) -> APIRouter:
             raise HTTPException(403, "only GMs print the GM version")
         if (path is None) == (kind is None):
             raise HTTPException(422, "choose entries by path or by kind")
-        b, vis = book(cid), reveals(cid)
+        b, vis = book(cid), reveals(cid, None if gm else user.id)
         snap = b.snap
         if path is not None:
             wanted = list(dict.fromkeys(p for p in path if p))
@@ -231,19 +261,26 @@ def build(app) -> APIRouter:
     # --- handouts shown to the table (T2.13) ---------------------------------------------------------
     class ShowBody(BaseModel):
         path: str = Field(max_length=300)
+        to: int | None = None                    # one player only (T6.42)
 
     @r.post("/handouts/show")
     async def show_handout(cid: int, body: ShowBody, user: User = Depends(current_user)):
         require_role(app, user, cid, GM)
         b = book(cid)
         e = entry_or_404(b, body.path)
-        if body.path not in reveals(cid):
+        if body.to is not None:
+            check_player(cid, body.to)
+            if body.path not in reveals(cid, body.to):
+                raise HTTPException(409, "reveal the entry to that player before showing it to them")
+        elif body.path not in reveals(cid):
             raise HTTPException(409, "reveal the entry before showing it")
         if image_path(b, e) is None:
             raise HTTPException(422, "that entry has no image to show")
+        payload = {"path": body.path, "title": e.title, **({"to": body.to} if body.to is not None else {})}
 
         def save(s):
-            return as_dict(append(s, cid, user.id, "handout.shown", {"path": body.path, "title": e.title}, "all"))
+            return as_dict(append(s, cid, user.id, "handout.shown", payload,
+                                  "all" if body.to is None else f"gm+{body.to}"))
         ev = await db.write(save)
         await app.state.hub.broadcast(cid, ev)
         return {"ok": True}
@@ -255,7 +292,7 @@ def build(app) -> APIRouter:
         names them. Players see only revealed quests and revealed clues."""
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
-        b, vis = book(cid), reveals(cid)
+        b, vis = book(cid), reveals(cid, None if gm else user.id)
         snap = b.snap
         out = []
         for path, e in sorted(snap.entries.items()):
@@ -297,7 +334,7 @@ def build(app) -> APIRouter:
         m = require_role(app, user, cid, ANY)
         b = book(cid)
         e = b.snap.entries.get(path)
-        if e is None or not (m.role in GM or path in reveals(cid)):
+        if e is None or not (m.role in GM or path in reveals(cid, user.id)):
             raise HTTPException(404, "no such image")
         p = image_path(b, e)
         if p is None:
@@ -346,12 +383,14 @@ def build(app) -> APIRouter:
         if delta == 0:
             raise HTTPException(422, "advance by some time")
 
-        ev, desc = await db.write(lambda s: advance_in(s, cid, user.id, cal, delta))
-        await app.state.hub.broadcast(cid, ev)
+        evs, desc = await db.write(lambda s: advance_in(s, cid, user.id, cal, delta))
+        for ev in evs:
+            await app.state.hub.broadcast(cid, ev)
         return {"today": desc}
 
-    def advance_in(s, cid: int, actor: int, cal: Calendar, delta: int, why: str | None = None) -> tuple[dict, dict]:
-        """Inside a write: move the clock by `delta` minutes and record `time.advanced`. Rests use it too (T4.8)."""
+    def advance_in(s, cid: int, actor: int, cal: Calendar, delta: int, why: str | None = None) -> tuple[list, dict]:
+        """Inside a write: move the clock by `delta` minutes and record `time.advanced`, then end the timers it
+        passed (T6.41). Rests use it too (T4.8). Returns the events and the new moment."""
         # read the time inside the write, so concurrent advances add up (review Q1)
         key = f"calendar:{cid}"
         kv = s.get(KeyValue, key)
@@ -368,7 +407,9 @@ def build(app) -> APIRouter:
         payload = {"minutes": applied, "label": desc["label"], "weekday": desc["weekday"], "time": desc["time"]}
         if why:
             payload["why"] = why
-        return as_dict(append(s, cid, actor, "time.advanced", payload, "all")), desc
+        ev = as_dict(append(s, cid, actor, "time.advanced", payload, "all"))
+        s.flush()
+        return [ev] + app.state.clock_tick(s, cid, actor), desc
 
     app.state.calendar_of = calendar_of
     app.state.advance_in = advance_in
@@ -415,7 +456,7 @@ def build(app) -> APIRouter:
     def timeline(cid: int, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         gm = m.role in GM
-        b, vis, cal = book(cid), reveals(cid), calendar_of(cid)
+        b, vis, cal = book(cid), reveals(cid, None if gm else user.id), calendar_of(cid)
         rows = []
         for path, e in b.snap.entries.items():
             d = cal.parse(str(e.front.get("date", ""))) if "date" in e.front else None
@@ -428,6 +469,8 @@ def build(app) -> APIRouter:
         e = entry_or_404(book(cid), path)
         if body.secret is not None and body.secret not in {s.id for s in e.secrets}:
             raise HTTPException(404, "no such secret in this entry")
+        if body.to is not None:
+            return await set_private_reveal(cid, path, e, body, user, on)
         if on and body.secret is not None and path not in reveals(cid):
             raise HTTPException(409, "reveal the entry before its secrets")       # review X3: no title leak
 
@@ -441,9 +484,37 @@ def build(app) -> APIRouter:
                 s.execute(delete(Reveal).where(*where))
                 if body.secret is None:                     # hiding an entry hides its revealed secrets too
                     s.execute(delete(Reveal).where(Reveal.campaign_id == cid, Reveal.path == path))
+                # hiding from the table hides it from each player it was shown to alone, too (T6.42)
+                mine = (PlayerReveal.campaign_id == cid, PlayerReveal.path == path)
+                s.execute(delete(PlayerReveal).where(*mine) if body.secret is None else
+                          delete(PlayerReveal).where(*mine, PlayerReveal.secret == body.secret))
             kind = "codex.revealed" if on else "codex.hidden"
             payload = {"path": path, "title": e.title, "secret": body.secret is not None}
             return as_dict(append(s, cid, user.id, kind, payload, "all" if on else "gm"))
+        ev = await db.write(change)
+        await app.state.hub.broadcast(cid, ev)
+        return {"ok": True}
+
+    async def set_private_reveal(cid: int, path: str, e, body: RevealBody, user: User, on: bool):
+        """Reveal an entry or one of its secrets to one player, or hide it from them again (T6.42). The event
+        goes to that player and the GMs only."""
+        to = body.to
+        check_player(cid, to)
+        if on and body.secret is not None and path not in reveals(cid, to):
+            raise HTTPException(409, "reveal the entry to that player before its secrets")
+        sec = body.secret or ""
+
+        def change(s):
+            where = (PlayerReveal.campaign_id == cid, PlayerReveal.user_id == to, PlayerReveal.path == path)
+            if on:
+                if s.scalar(select(PlayerReveal).where(*where, PlayerReveal.secret == sec)) is None:
+                    s.add(PlayerReveal(campaign_id=cid, user_id=to, path=path, secret=sec, by=user.id))
+            else:
+                s.execute(delete(PlayerReveal).where(*where) if body.secret is None else
+                          delete(PlayerReveal).where(*where, PlayerReveal.secret == sec))
+            payload = {"path": path, "title": e.title, "secret": body.secret is not None, "to": to}
+            return as_dict(append(s, cid, user.id, "codex.revealed" if on else "codex.hidden", payload,
+                                  f"gm+{to}" if on else "gm"))
         ev = await db.write(change)
         await app.state.hub.broadcast(cid, ev)
         return {"ok": True}

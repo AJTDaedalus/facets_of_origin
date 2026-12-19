@@ -1,7 +1,9 @@
-"""Account routes: one-time bootstrap, invite registration, login, logout, me."""
+"""Account routes: one-time bootstrap, invite registration, login, logout, me, a password change, and the
+one-time reset links a DM makes for a member (T6.40)."""
 from datetime import datetime, timezone
 
 import asyncio
+import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -9,7 +11,7 @@ from sqlalchemy import func, select
 
 from dmsuite.server.auth import (DUMMY_HASH, RateLimiter, check_password, client_key, current_user,
                                  hash_password, make_token)
-from dmsuite.storage.models import Invite, Membership, User
+from dmsuite.storage.models import Invite, Membership, PasswordReset, User
 
 USERNAME = r"^[A-Za-z0-9_\-]{3,32}$"
 
@@ -24,6 +26,44 @@ class Credentials(BaseModel):
         if len(v.encode("utf-8")) > 72:
             raise ValueError("passwords are limited to 72 bytes (about 72 plain letters)")
         return v
+
+
+def fits_bcrypt(v: str) -> str:
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("passwords are limited to 72 bytes (about 72 plain letters)")
+    return v
+
+
+class NewPassword(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+    _fits = field_validator("new")(classmethod(lambda cls, v: fits_bcrypt(v)))
+
+
+class ResetBody(BaseModel):
+    code: str = Field(max_length=100)
+    password: str = Field(min_length=8, max_length=200)
+    _fits = field_validator("password")(classmethod(lambda cls, v: fits_bcrypt(v)))
+
+
+def reset_hash(code: str) -> str:
+    """Reset links are stored only as this hash (T6.40)."""
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def live_reset(s, code: str) -> PasswordReset:
+    """A reset link that can still be used, or a readable refusal."""
+    row = s.scalar(select(PasswordReset).where(PasswordReset.token_hash == reset_hash(code[:100])))
+    if row is None:
+        raise HTTPException(400, "this reset link isn't valid; ask your DM for a new one")
+    if row.used is not None:
+        raise HTTPException(400, "this reset link was already used; ask your DM for a new one")
+    if as_utc(row.expires) < datetime.now(timezone.utc):
+        raise HTTPException(400, "this reset link has expired; ask your DM for a new one")
+    if s.scalar(select(Membership).where(Membership.user_id == row.user_id,
+                                         Membership.campaign_id == row.campaign_id)) is None:
+        raise HTTPException(400, "this reset link isn't valid any more; ask your DM for a new one")
+    return row
 
 
 class Login(BaseModel):
@@ -144,6 +184,51 @@ def build(app) -> APIRouter:
         await db.write(bump)
         app.state.hub.drop_user(user.id, "you logged out")
         return {"ok": True}
+
+    @r.post("/auth/password")
+    async def change_password(body: NewPassword, user: User = Depends(current_user)):
+        """Change your own password (T6.40). Every other session ends; the reply carries a fresh login."""
+        keys = (f"user:{user.username.lower()}",)
+        if failures.blocked(*keys):
+            raise HTTPException(429, "too many failed attempts; wait a minute")
+        ok = await asyncio.to_thread(check_password, body.current, user.password_hash)
+        if not ok:
+            failures.hit(*keys)
+            raise HTTPException(403, "that isn't your current password")
+        hashed = await asyncio.to_thread(hash_password, body.new, settings.bcrypt_rounds)
+
+        def save(s):
+            u = s.get(User, user.id)
+            u.password_hash, u.token_epoch = hashed, u.token_epoch + 1
+            return u
+        u = await db.write(save)
+        app.state.hub.drop_user(user.id, "your password was changed; sign in again on this device")
+        return token_for(u)
+
+    @r.get("/auth/reset/{code}")
+    def reset_info(code: str, request: Request):
+        signups.check(client_key(request))
+        with db.session() as s:
+            row = live_reset(s, code)
+            return {"username": s.get(User, row.user_id).username, "expires": as_utc(row.expires).isoformat()}
+
+    @r.post("/auth/reset")
+    async def reset(body: ResetBody, request: Request):
+        """Set a new password through a DM's one-time link (T6.40): it works once, and ends every session."""
+        signups.check(client_key(request))
+        with db.session() as s:
+            live_reset(s, body.code)
+        hashed = await asyncio.to_thread(hash_password, body.password, settings.bcrypt_rounds)
+
+        def save(s):
+            row = live_reset(s, body.code)               # again inside the write, so a link works only once
+            row.used = datetime.now(timezone.utc)
+            u = s.get(User, row.user_id)
+            u.password_hash, u.token_epoch = hashed, u.token_epoch + 1
+            return u
+        u = await db.write(save)
+        app.state.hub.drop_user(u.id, "your password was reset; sign in again")
+        return token_for(u)
 
     @r.get("/me")
     def me(user: User = Depends(current_user)):

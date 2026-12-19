@@ -145,7 +145,7 @@ class Scene(Base):
     asset: Mapped[str] = mapped_column(String(64))
     width: Mapped[int] = mapped_column(Integer)
     height: Mapped[int] = mapped_column(Integer)
-    grid: Mapped[int] = mapped_column(Integer)
+    grid: Mapped[float] = mapped_column()                                # pixels a square; fractions allowed (T6.38)
     cols: Mapped[float] = mapped_column()
     rows: Mapped[float] = mapped_column()
     source: Mapped[str] = mapped_column(String(300), default="")
@@ -156,6 +156,10 @@ class Scene(Base):
     fog: Mapped[dict] = mapped_column(JSON, default=dict)
     light: Mapped[str] = mapped_column(String(8), default="bright")       # ambient: bright, dim or dark
     vision: Mapped[str] = mapped_column(String(8), default="manual")      # manual fog, or dynamic vision
+    # T6.38: where square (0, 0) starts on the picture, in its pixels, and whether grid lines are drawn
+    offset_x: Mapped[float] = mapped_column(default=0)
+    offset_y: Mapped[float] = mapped_column(default=0)
+    show_grid: Mapped[bool] = mapped_column(default=True)
     created: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -206,3 +210,30 @@ class Explored(Base):
     scene_id: Mapped[int] = mapped_column(ForeignKey("scene.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
     area: Mapped[dict | None] = mapped_column(JSON, default=None)
+
+
+class PasswordReset(Base):
+    """A one-time password reset link a DM made for a member (T6.40). Only the SHA-256 of the link's code is
+    stored; the DM is shown the link once and never the password."""
+    __tablename__ = "password_reset"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"))
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("user.id", ondelete="SET NULL"), default=None)
+    created: Mapped[datetime] = mapped_column(default=now)
+    expires: Mapped[datetime] = mapped_column()
+    used: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class PlayerReveal(Base):
+    """A codex entry (secret "") or one of its secrets, revealed to one player only (T6.42)."""
+    __tablename__ = "player_reveal"
+    __table_args__ = (UniqueConstraint("campaign_id", "user_id", "path", "secret"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaign.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(String(300))
+    secret: Mapped[str] = mapped_column(String(60), default="")
+    by: Mapped[int | None] = mapped_column(ForeignKey("user.id", ondelete="SET NULL"), default=None)
+    ts: Mapped[datetime] = mapped_column(default=now)

@@ -7,7 +7,9 @@ A client opens /ws and sends {"type": "hello", "token", "campaign", "since"}. Th
 
 Commands carry an optional client id `cid` (a short string), answered with {"type": "ack", "cid", "seq"}
 or {"type": "error", "cid", "message"}:
-  {"type": "chat", "text", "to": "all" | "gm"}
+  {"type": "chat", "text", "to": "all" | "gm" | <user id>}   a user id whispers to one member (T6.42): they and
+      the GMs get it, and the sender keeps a copy of their own ("u:<sender>"); nobody else does. A whisper to a
+      GM is a message to the GMs.
   {"type": "roll", "expr", "label"?, "secret"?, "card"?}   card: {"kind", "target"?}; attack cards get
                                                              "nat", "crit" and "fumble" from the first d20.
       A target is a label or a token id the roller can see (T3.10). With an id, the card names the token,
@@ -49,7 +51,7 @@ from dmsuite.rules5e.dice import DiceError, crit as crit_dice, parse as parse_di
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
 from dmsuite.storage.models import TableState
-from dmsuite.table.events import PAGE, Viewer, append, as_dict, backlog, can_see, clamp_seq
+from dmsuite.table.events import GM_ROLES, PAGE, Viewer, append, as_dict, backlog, can_see, clamp_seq
 
 HELLO_TIMEOUT = 10
 MAX_CHAT = 2000
@@ -491,6 +493,23 @@ class Hub:
                 raise CommandError("no such monster token")
         return by
 
+    async def whisper(self, conn: Conn, viewer: Viewer, text: str, to: int) -> int:
+        """Chat to one member (T6.42). The GMs see every whisper; another player or a spectator sees none."""
+        from dmsuite.storage.models import User
+        if to == viewer.user_id:
+            raise CommandError("you can't whisper to yourself")
+        with self.app.state.db.session() as s:
+            m = membership(s, to, conn.campaign_id)
+            name = s.get(User, to).username if m is not None else None
+        if m is None:
+            raise CommandError("whisper to someone in this campaign")
+        if m.role in GM_ROLES:                            # to a GM: what "to GM" already does
+            return await self.record(conn, "chat", {"text": text, "to": "gm"}, f"gm+{viewer.user_id}")
+        payload = {"text": text, "to": "user", "to_user": to, "to_name": name}
+        if viewer.is_gm:
+            return await self.record(conn, "chat", payload, f"gm+{to}")
+        return await self.record_many(conn, "chat", [(payload, f"u:{viewer.user_id}"), (payload, f"gm+{to}")])
+
     async def command(self, conn: Conn, msg: dict) -> int | None:
         kind = msg.get("type")
         if kind == "ping":
@@ -503,8 +522,10 @@ class Hub:
             if len(text) > MAX_CHAT:
                 raise CommandError(f"messages are limited to {MAX_CHAT} characters")
             to = msg.get("to", "all")
+            if isinstance(to, int) and not isinstance(to, bool):
+                return await self.whisper(conn, viewer, text, to)
             if to not in ("all", "gm"):
-                raise CommandError("chat goes to 'all' or 'gm'")
+                raise CommandError("chat goes to 'all', 'gm' or one member's id")
             audience = "all" if to == "all" else f"gm+{viewer.user_id}"
             return await self.record(conn, "chat", {"text": text, "to": to}, audience)
         if kind == "roll":

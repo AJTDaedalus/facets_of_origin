@@ -1329,3 +1329,51 @@ the old packs had no mark. With `--replace`, and once more with no extra flags, 
 and loads with no errors. The shares read, skipped and matched against the SRD are the same as before. The
 new checks flag about 3% of the monster blocks for their numbers, and they mark about half of the monster
 blocks and about four in five of the spells and magic items as replacing an SRD entry.
+
+## Phase 6.7: maps and table extras (T6.37–T6.44), 2026-12-19
+
+On `feat/dmsuite-p6-maps`, under P6-D9 to P6-D11. These are the things a home group runs into every session
+that the earlier slices left out.
+
+What changed:
+
+- T6.37: the GM uploads a map from the Table tab (PNG, JPEG, WebP, `.dd2vtt` or `.uvtt`) and it becomes a
+  scene. `POST /scenes/upload` reads the body as it streams, sniffs the type from the bytes, and refuses a
+  picture over 20 MB or a map file over 60 MB with a `detail` that names the limit. A picture needs its
+  square size in pixels. Token art is picked in the token panel, sent through the existing `POST /assets`,
+  and can be cleared. The browser checks the type and size before it sends anything (`lib/uploads.ts`).
+- T6.38: migration 0013 makes a scene's grid a float and adds `offset_x`, `offset_y` and `show_grid`. The
+  grid panel on the map previews the new grid in yellow before it's saved, and a player's map doesn't
+  move until it is. Saving moves walls, lights, drawings, fog and explored areas so they stay on the
+  picture (`dmsuite/table/grid.py`), while tokens and templates keep their squares. The grid lines can be
+  hidden for everyone. Export rounds the grid and moves the walls to match.
+- T6.39: a token shows a small lettered badge for each condition (Bl, Pr, Po and so on), up to three and
+  then a count of the rest, and its tooltip names them with the HP or the health word. The HP bar's
+  hatch pattern from T6.13 was already there and was only checked.
+- T6.40: in the Screen drawer the DM changes a member's role, removes them (with a confirm), or makes a
+  one-time reset link that runs out in 48 hours. The link page (`#/reset/<code>`) names the account and
+  signs the member in once the new password is set. Anyone can change their own password from the
+  account menu. Both end the user's other sessions, open sockets included. Links are stored as a hash,
+  and a newer link cancels the older ones.
+- T6.41: the clock goes forward by one minute, by the existing buttons, or by a typed amount in minutes,
+  hours or days. Timers run on the clock and end when it passes them, by hand or by a rest. A plain timer
+  tells the GM, or the table if asked. A timed condition on a token goes on at once and comes off when
+  its time is up. If someone took it off by hand first, its timer ends without a message. Combat doesn't move the
+  clock, and moving the clock back doesn't bring timers back.
+- T6.42: the GM can reveal a codex entry and its secrets to one player, and show that player its handout.
+  The entry lists who has seen what alone. Chat has a recipient list, and a whisper reaches one person
+  and the GMs. Reveals for one player reach the listing, search, reading, print, images, timeline and
+  quests for that player only, and the events go nowhere else (tested over REST, the socket and the
+  reconnect backlog).
+- T6.43: saved rolls (a name, dice, a kind, and a damage type for damage) live on a character's sheet
+  and, for each member, as buttons in the quick-roll row, with an editor that opens below it. The server checks the dice when they're saved, and a roll
+  goes out as an ordinary roll card with its type.
+- T6.44: the Playwright flow `test_phase6_maps` runs the slice end to end with three browsers.
+
+Fixed on the way: the Screen drawer's Today pane had a height cap but no scroll, so a long pane ran under
+the next panel. It scrolls now. The hidden file inputs inside the new upload buttons first made the DM's page
+52 px too tall at 1440 by 900, which `test_phase6_look` caught, so the button label now anchors its input. The
+Phase 4 flow's step that ticked "to GM" now picks GM from the new recipient list, with the same check after it.
+
+There are 36 tests in `tests/dmsuite/test_p6_maps.py`, one or more per row, including the leak tests for
+one-player reveals and whispers.

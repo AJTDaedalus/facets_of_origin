@@ -4,7 +4,20 @@
   import { tabKeys } from "../lib/tabs";
   import { onDestroy } from "svelte";
 
-  let { campaign, isGm, changes }: { campaign: number; isGm: boolean; changes: number } = $props();
+  let { campaign, isGm, changes, members = [] }:
+    { campaign: number; isGm: boolean; changes: number; members?: { user_id: number; username: string; role: string }[] } = $props();
+  // one player at a time (T6.42): a reveal, a secret or a handout for them alone
+  const players = $derived(members.filter((m) => m.role === "player" || m.role === "spectator"));
+  let one = $state("");
+  // "aria (the entry, secret 1), bram (secret 2)"
+  function aloneList(e: any): string {
+    const by = new Map<number, string[]>();
+    const add = (u: number, what: string) => by.set(u, [...(by.get(u) ?? []), what]);
+    (e.shown_to ?? []).forEach((u: number) => add(u, "the entry"));
+    e.secrets.forEach((s: any, i: number) => (s.shown_to ?? []).forEach((u: number) => add(u, `secret ${i + 1}`)));
+    return [...by].map(([u, w]) => `${nameOf(u)} (${w.join(", ")})`).join("; ");
+  }
+  const nameOf = (uid: number) => members.find((m) => m.user_id === uid)?.username ?? `user ${uid}`;
   type Row = { path: string; title: string; kind: string; revealed?: boolean };
   let rows = $state<Row[]>([]);
   let q = $state("");
@@ -48,6 +61,21 @@
     await api("POST", `/api/campaigns/${campaign}/codex/${enc(entry.path)}/${on ? "reveal" : "hide"}`, { secret });
     await load();
   }
+  async function toggleFor(on: boolean, secret: string | null = null) {
+    if (!one) return;
+    error = "";
+    try {
+      await api("POST", `/api/campaigns/${campaign}/codex/${enc(entry.path)}/${on ? "reveal" : "hide"}`, { secret, to: Number(one) });
+      await open(entry.path);
+    } catch (e) { error = (e as Error).message; }
+  }
+  async function showToOne() {
+    error = "";
+    try { await api("POST", `/api/campaigns/${campaign}/handouts/show`, { path: entry.path, to: Number(one) }); }
+    catch (e) { error = (e as Error).message; }
+  }
+  const forOne = $derived(one ? Number(one) : null);
+  const oneSees = $derived(!!entry && (entry.revealed || (forOne !== null && (entry.shown_to ?? []).includes(forOne))));
   // Handout images are fetched with the login token, then shown from a local object URL.
   async function showToTable() {
     error = "";
@@ -159,6 +187,30 @@
                       data-testid={`codex-secret-${s.id}`}>{s.revealed ? "Hide" : "Reveal"} secret {i + 1}{#if s.first}: <i>“{s.first}”</i>{/if}</button>
             {/each}
           </div>
+          {#if players.length}
+            <div class="row gm one small-text" data-testid="codex-one">
+              <label class="row">For one player <select bind:value={one} data-testid="codex-one-who"><option value="">choose…</option>
+                {#each players as p (p.user_id)}<option value={String(p.user_id)}>{p.username}</option>{/each}</select></label>
+              {#if forOne !== null}
+                {#if !entry.revealed}
+                  {@const has = (entry.shown_to ?? []).includes(forOne)}
+                  <button class="small" onclick={() => toggleFor(!has)} data-testid="codex-one-toggle">{has ? "Hide from them" : "Reveal to them"}</button>
+                {/if}
+                {#each entry.secrets as s, i}
+                  {#if !s.revealed}
+                    {@const has = (s.shown_to ?? []).includes(forOne)}
+                    <button class="small ghost secret-btn" disabled={!oneSees} onclick={() => toggleFor(!has, s.id)}
+                            data-testid={`codex-one-secret-${s.id}`}>{has ? "Hide" : "Show"} secret {i + 1} {has ? "from" : "to"} them</button>
+                  {/if}
+                {/each}
+                {#if entry.image && oneSees}<button class="small" onclick={showToOne} data-testid="codex-one-show">Show them the handout</button>{/if}
+              {/if}
+            </div>
+          {/if}
+          {#if (entry.shown_to ?? []).length || entry.secrets.some((s: any) => (s.shown_to ?? []).length)}
+            <p class="muted small-text" data-testid="codex-shown-to">Shown alone to:
+              {aloneList(entry)}</p>
+          {/if}
         {/if}
         <!-- markdown-it with html off: book text is escaped, never run -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -185,6 +237,7 @@
   .row-btn { display: flex; justify-content: space-between; text-align: left; }
   .entry { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.25rem; }
   .gm { margin-bottom: 0.5rem; }
+  .one { border-top: 1px dashed var(--hairline); padding-top: var(--s2); }
   .warn { color: var(--accent); font-size: 0.85rem; }
   .quest { padding: 0.4rem; }
   .clue { display: block; text-align: left; font-size: 0.85rem; padding: 0.1rem 0.5rem; }

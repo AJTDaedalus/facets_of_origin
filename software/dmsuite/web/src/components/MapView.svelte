@@ -6,7 +6,9 @@
   // The table's map (TASKS T2.4-T2.8), drawn in SVG (DECISIONS P2-D1): the scene image and grid, tokens,
   // drawings, a ruler and pings, with pan and zoom. GMs also get the map library and the scene list, and
   // choose what everyone, or one player, is shown. Positions from the server are in squares.
-  import { api, ApiError, token } from "../lib/api";
+  import { api, ApiError, token, upload } from "../lib/api";
+  import { isPicture, mapProblem } from "../lib/uploads";
+  import { markOf } from "../lib/conditions";
   import { ask } from "../lib/confirm.svelte";
   import { assetUrl } from "../lib/assets";
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
@@ -19,6 +21,7 @@
   type Member = { user_id: number; username: string; role: string };
   type Scene = { id: number; name: string; asset: string; width: number; height: number; grid: number;
                  cols: number; rows: number; source?: string; light?: string; vision?: string;
+                 offset_x?: number; offset_y?: number; show_grid?: boolean;
                  walls?: { segments: Seg[]; lights: Light[]; rev: string } };
   type Point = { scene: number; x: number; y: number; user: number; at: number };
   let { campaign, isGm, members, changes, me, send, point, roll, ownPcs = $bindable([]), mapChanges = 0,
@@ -142,6 +145,13 @@
     if (t.hp === undefined || t.hp === null || !t.hp_max) return null;
     return t.hp <= 0 ? "down" : t.hp * 2 <= t.hp_max ? "bloodied" : t.hp < t.hp_max ? "hurt" : "unhurt";
   };
+  // a token's tooltip (T6.39): its name, its state, its conditions in full, and HP for those who get numbers
+  function tokenTip(t: any, hw: string | null): string {
+    const parts = [`${t.name}${t.fallen ? ` (${t.fallen})` : hw ? ` (${hw})` : ""}${t.hidden ? ", hidden" : ""}`];
+    if (t.hp !== undefined && t.hp !== null && t.hp_max) parts.push(`${t.hp}/${t.hp_max} HP${t.temp_hp ? ` +${t.temp_hp} temporary` : ""}`);
+    if ((t.conditions ?? []).length) parts.push(t.conditions.join(", "));
+    return parts.join(" · ");
+  }
   // the page's turn banner (T6.11): whose turn it is, when the token is one of this user's PCs
   $effect(() => {
     const cur = initiative?.active ? initiative.entries.find((e: any) => e.id === initiative.current) : null;
@@ -242,8 +252,61 @@
 
   function fit() {
     if (!scene) return;
-    vx = 0; vy = 0; vw = scene.width; vh = scene.height;
+    vx = -(scene.offset_x ?? 0); vy = -(scene.offset_y ?? 0); vw = scene.width; vh = scene.height;
   }
+
+  // a map from the GM's computer (T6.37): checked here first, then by the server, which has the last word
+  let mapFile = $state<File | null>(null);
+  let mapName = $state("");
+  let uploading = $state(false);
+  let mapInput: HTMLInputElement | undefined = $state();
+  const mapFileProblem = $derived(mapFile ? mapProblem(mapFile) : "");
+  async function uploadMap() {
+    if (!mapFile || mapFileProblem) return;
+    error = ""; uploading = true;
+    const q = new URLSearchParams();
+    if (mapName.trim()) q.set("name", mapName.trim());
+    else q.set("name", mapFile.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").slice(0, 80));
+    if (isPicture(mapFile)) q.set("grid", String(gridPx));
+    try {
+      const sc = await upload(`/api/campaigns/${campaign}/scenes/upload?${q}`, mapFile);
+      mapFile = null; mapName = "";
+      if (mapInput) mapInput.value = "";
+      preview = sc.id;
+      await load();
+    } catch (e) { error = (e as Error).message; }
+    finally { uploading = false; }
+  }
+
+  // lining the grid up with the picture (T6.38): a draft previewed on the map until it's saved
+  let gridDraft = $state<{ grid: number; ox: number; oy: number } | null>(null);
+  $effect(() => { scene?.id; untrack(() => { gridDraft = null; }); });
+  function startGrid() {
+    if (scene) gridDraft = { grid: scene.grid, ox: scene.offset_x ?? 0, oy: scene.offset_y ?? 0 };
+  }
+  const gridProblem = $derived(!gridDraft ? "" : !(gridDraft.grid >= 8 && gridDraft.grid <= 1024) ? "a square is 8 to 1024 px"
+    : !(gridDraft.ox >= 0 && gridDraft.ox < gridDraft.grid && gridDraft.oy >= 0 && gridDraft.oy < gridDraft.grid)
+      ? "an offset is from 0 up to one square" : "");
+  function nudge(k: "grid" | "ox" | "oy", by: number) {
+    if (!gridDraft) return;
+    const v = Math.round((gridDraft[k] + by) * 100) / 100;
+    gridDraft = { ...gridDraft, [k]: k === "grid" ? v : ((v % gridDraft.grid) + gridDraft.grid) % gridDraft.grid };
+  }
+  async function saveGrid() {
+    if (!gridDraft || gridProblem) return;
+    const d = gridDraft;
+    await sceneSet({ grid: d.grid, offset_x: d.ox, offset_y: d.oy });
+    if (!error) { gridDraft = null; fit(); }
+  }
+  // where the picture sits on the map, in map pixels: moved by the offset, and during a preview scaled so the
+  // drafted squares fall on the current ones
+  const pic = $derived.by(() => {
+    if (!scene) return { x: 0, y: 0, w: 1, h: 1 };
+    const d = gridDraft, k = d ? scene.grid / d.grid : 1;
+    const ox = d ? d.ox : scene.offset_x ?? 0, oy = d ? d.oy : scene.offset_y ?? 0;
+    return { x: -ox * k, y: -oy * k, w: scene.width * k, h: scene.height * k };
+  });
+  const gridShown = $derived(!!gridDraft || scene?.show_grid !== false);
 
   async function importMap(path: string) {
     error = "";
@@ -560,6 +623,35 @@
           {#if scene.vision === "dynamic" && !viewAs}<button class="ghost small" onclick={forgetExplored}>Forget explored</button>{/if}
           {#if viewAs}<b class="feet" data-testid="viewing-as">Viewing as {players.find((p) => String(p.user_id) === viewAs)?.username}</b>{/if}
         </div>
+        {#if !viewAs}
+          <div class="gridbox stack small-text" data-testid="grid-panel">
+            <div class="row">
+              <label class="row"><input type="checkbox" checked={scene.show_grid !== false}
+                     onchange={(e) => sceneSet({ show_grid: (e.target as HTMLInputElement).checked })} data-testid="grid-show" /> grid lines</label>
+              <span class="grow"></span>
+              {#if !gridDraft}<button class="small" onclick={startGrid} data-testid="grid-align">Line up the grid…</button>{/if}
+            </div>
+            {#if gridDraft}
+              <p class="muted">Move the yellow lines onto the picture's own grid. Walls, lights and drawings stay on the picture; tokens keep their squares.</p>
+              {#each [["grid", "Square", "px", 0.25], ["ox", "Offset across", "px", 1], ["oy", "Offset down", "px", 1]] as [k, l, u, step] (k)}
+                <div class="row nudge">
+                  <label class="row grow" for={`grid-${k}`}>{l}</label>
+                  <button class="small quiet" onclick={() => nudge(k as any, -(step as number))} aria-label={`${l} smaller`}>−</button>
+                  <input id={`grid-${k}`} type="number" min="0" max="1024" step={step} value={gridDraft[k as "grid"]}
+                         oninput={(e) => { const v = Number((e.target as HTMLInputElement).value); if (Number.isFinite(v)) gridDraft = { ...gridDraft!, [k as string]: v }; }}
+                         data-testid={`grid-${k}`} />
+                  <button class="small quiet" onclick={() => nudge(k as any, step as number)} aria-label={`${l} larger`}>+</button>
+                  <span class="muted">{u}</span>
+                </div>
+              {/each}
+              {#if gridProblem}<p class="error" data-testid="grid-problem">{gridProblem}</p>{/if}
+              <div class="row">
+                <button class="primary small" disabled={!!gridProblem} onclick={saveGrid} data-testid="grid-save">Save the grid</button>
+                <button class="quiet small" onclick={() => (gridDraft = null)} data-testid="grid-cancel">Cancel</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         {/if}
         <h4>Scenes</h4>
         {#each scenes as s (s.id)}
@@ -582,7 +674,22 @@
           </div>
         {/if}
         <h4>Map library</h4>
-        <label class="row small-text">Grid for images <input type="number" min="8" max="1024" bind:value={gridPx} /> px</label>
+        <label class="row small-text">Grid for images <input type="number" min="8" max="1024" bind:value={gridPx} data-testid="grid-px" /> px</label>
+        <div class="upload stack small-text" data-testid="map-upload">
+          <div class="row">
+            <label class="filebtn">Upload a map…
+              <input class="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.dd2vtt,.uvtt" bind:this={mapInput}
+                     onchange={(e) => { mapFile = (e.target as HTMLInputElement).files?.[0] ?? null; mapName = ""; }} data-testid="map-file" /></label>
+            {#if mapFile}<span class="fname" title={mapFile.name}>{mapFile.name}</span>{/if}
+          </div>
+          {#if !mapFile}<span class="muted">PNG, JPEG or WebP up to 20 MB; .dd2vtt or .uvtt up to 60 MB.</span>{/if}
+          {#if mapFile}
+            <input placeholder="Scene name" aria-label="Scene name" bind:value={mapName} data-testid="map-name" />
+            {#if mapFileProblem}<p class="error" data-testid="map-file-problem">{mapFileProblem}</p>
+            {:else}<p class="muted">{isPicture(mapFile) ? `A picture: its squares are ${gridPx} px, as set above. You can line the grid up after.` : "A Universal VTT file brings its own grid and walls."}</p>{/if}
+            <button class="small" disabled={!!mapFileProblem || uploading} onclick={uploadMap} data-testid="map-upload-send">{uploading ? "Uploading…" : "Upload"}</button>
+          {/if}
+        </div>
         <MapLibrary {campaign} changes={mapChanges} {library} onimport={importMap} />
         {#if scene}
           <h4>Add tokens</h4>
@@ -701,29 +808,32 @@
             <rect width={scene.grid * 0.05} height={scene.grid * 0.12} fill="#6a0d0d" />
           </pattern>
           <pattern id="grid-{campaign}" width={scene.grid} height={scene.grid} patternUnits="userSpaceOnUse">
-            <path d={`M ${scene.grid} 0 L 0 0 0 ${scene.grid}`} fill="none" stroke="rgba(0,0,0,0.25)" stroke-width="1" />
+            <!-- while the grid is being lined up its lines are bright and thicker, so they read over any picture -->
+            <path d={`M ${scene.grid} 0 L 0 0 0 ${scene.grid}`} fill="none" stroke={gridDraft ? "#ffd84a" : "rgba(0,0,0,0.25)"}
+                  stroke-width={gridDraft ? Math.max(1.5, scene.grid / 40) : 1} />
           </pattern>
         </defs>
-        {#if image}<image href={image} x="0" y="0" width={scene.width} height={scene.height} data-testid="map-image" />{/if}
+        {#if image}<image href={image} x={pic.x} y={pic.y} width={pic.w} height={pic.h} preserveAspectRatio="none" data-testid="map-image" />{/if}
         {#if fog?.enabled}
           <mask id={`fogmask-${campaign}`}>
-            <rect x="0" y="0" width={scene.width} height={scene.height} fill="white" />
+            <rect x={pic.x} y={pic.y} width={pic.w} height={pic.h} fill="white" />
             <path d={fogPath(fog.revealed, scene.grid)} fill="black" fill-rule="evenodd" />
           </mask>
-          <rect x="0" y="0" width={scene.width} height={scene.height} fill="#0b0b10" opacity={asPlayer ? 1 : 0.5}
+          <rect x={pic.x} y={pic.y} width={pic.w} height={pic.h} fill="#0b0b10" opacity={asPlayer ? 1 : 0.5}
                 mask={`url(#fogmask-${campaign})`} pointer-events="none" data-testid="fog" />
         {/if}
         {#if vision}
           <!-- explored but not in sight now: the map shows, dimmed, and the server sends no tokens there -->
           <mask id={`dimmask-${campaign}`}>
-            <rect x="0" y="0" width={scene.width} height={scene.height} fill="black" />
+            <rect x={pic.x} y={pic.y} width={pic.w} height={pic.h} fill="black" />
             <path d={fogPath(vision.explored, scene.grid)} fill="white" fill-rule="evenodd" />
             <path d={fogPath(vision.visible, scene.grid)} fill="black" fill-rule="evenodd" />
           </mask>
-          <rect x="0" y="0" width={scene.width} height={scene.height} fill="#0b0b10" opacity="0.6"
+          <rect x={pic.x} y={pic.y} width={pic.w} height={pic.h} fill="#0b0b10" opacity="0.6"
                 mask={`url(#dimmask-${campaign})`} pointer-events="none" data-testid="fog-explored" />
         {/if}
-        <rect x="0" y="0" width={scene.width} height={scene.height} fill={`url(#grid-${campaign})`} pointer-events="none" />
+        {#if gridShown}<rect x={pic.x} y={pic.y} width={pic.w} height={pic.h} fill={`url(#grid-${campaign})`} pointer-events="none"
+                              data-testid="grid-lines" />{/if}
         {#each drawings as d (d.id)}
           <polyline points={d.points.map((p: number[]) => `${p[0] * scene!.grid},${p[1] * scene!.grid}`).join(" ")}
                     fill="none" stroke={d.color} stroke-width={d.width * scene.grid} stroke-linecap="round" stroke-linejoin="round"
@@ -792,12 +902,27 @@
                 <title>hidden from players</title></g>
             {/if}
             {#if (t.conditions ?? []).length}
-              <g transform={`translate(${r * 0.7} ${-r * 0.7})`} data-testid="cond-mark">
-                <circle r={g * 0.15} fill="#7a3fb0" stroke="#fff" stroke-width={g * 0.02} />
-                <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.2} fill="#fff">{t.conditions.length}</text>
-                <title>{t.conditions.join(", ")}</title></g>
+              <!-- a lettered badge per condition along the top edge (T6.39), so prone and blinded read apart
+                   without colour; past four, the last says how many more -->
+              {@const cs = t.conditions as string[]}
+              {@const shown = cs.length > 4 ? cs.slice(0, 3) : cs}
+              {@const bw = g * 0.34}
+              <g transform={`translate(${-((Math.min(cs.length, 4) - 1) * bw * 1.06) / 2} ${-r * 0.98})`} data-testid="cond-marks">
+                {#each shown as c, i (c)}
+                  <g transform={`translate(${i * bw * 1.06} 0)`} data-testid="cond-mark" data-cond={c}>
+                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} fill="#1d1a16" stroke="#e9d9b4" stroke-width={g * 0.018} />
+                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.17} font-weight="700" fill="#f3e7cc">{markOf(c)}</text>
+                    <title>{c}</title></g>
+                {/each}
+                {#if cs.length > 4}
+                  <g transform={`translate(${3 * bw * 1.06} 0)`} data-testid="cond-more">
+                    <rect x={-bw / 2} y={-g * 0.13} width={bw} height={g * 0.26} rx={g * 0.06} fill="#1d1a16" stroke="#e9d9b4" stroke-width={g * 0.018} />
+                    <text text-anchor="middle" dominant-baseline="central" font-size={g * 0.16} font-weight="700" fill="#f3e7cc">+{cs.length - 3}</text>
+                    <title>{cs.slice(3).join(", ")}</title></g>
+                {/if}
+              </g>
             {/if}
-            <title>{t.name}{t.fallen ? ` (${t.fallen})` : hw ? ` (${hw})` : ""}{t.hidden ? ", hidden" : ""}</title>
+            <title>{tokenTip(t, hw)}</title>
           </g>
         {/each}
         {#if isGm && !viewAs && (showWalls || tool === "walls")}
@@ -947,6 +1072,13 @@
   .scene { gap: 0.3rem; }
   .vis { gap: var(--s2); }
   .vis label { display: flex; align-items: center; gap: var(--s1); }
+  /* lining up the grid (T6.38) and the map upload (T6.37) */
+  .gridbox, .upload { border-top: 1px solid var(--hairline); padding-top: var(--s2); gap: var(--s2); }
+  .gridbox p { margin: 0; }
+  .nudge { gap: var(--s1); flex-wrap: nowrap; }
+  .nudge input { width: 5.2rem; }
+  .nudge button { min-width: 2rem; }
+  .upload .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
   .name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
   /* in the sidebar's column a flex: 1 button shrank to a sliver (T6.4): the pick list keeps its size, and a
      scene's name takes its own line above its buttons */

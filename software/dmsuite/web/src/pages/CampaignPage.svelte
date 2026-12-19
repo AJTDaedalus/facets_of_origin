@@ -13,6 +13,8 @@
   import AudioPlayer from "../components/AudioPlayer.svelte";
   import AudioPanel from "../components/AudioPanel.svelte";
   import MapView from "../components/MapView.svelte";
+  import Macros from "../components/Macros.svelte";
+  import { ask } from "../lib/confirm.svelte";
   import { renderCodex, type CodexLink } from "../lib/markdown";
   import { crumb } from "../lib/crumb.svelte";
   import { tabKeys } from "../lib/tabs";
@@ -25,7 +27,8 @@
   let events = $state<TableEvent[]>([]);
   let status = $state("connecting");
   let text = $state("");
-  let toGm = $state(false);
+  // who a chat line goes to: everyone, the GMs, or one member's id as a whisper (T6.42)
+  let chatTo = $state("all");
   let expr = $state("d20");
   let label = $state("");
   let secret = $state(false);
@@ -46,7 +49,8 @@
   // Event types drawn in the log; table events only update the map (DECISIONS P2-D2).
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
                                 "session.started", "session.ended", "rolltable.rolled", "weather.changed",
-                                "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted", "recap.published"]);
+                                "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted", "recap.published",
+                                "timer.ended", "handout.shown"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -57,6 +61,7 @@
   const onLogScroll = () => { if (logEl) stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40; };
   const logged = $derived(events.filter((e) => LOGGED.has(e.type) &&
     !(e.type === "initiative.changed" && !e.payload.turn) &&
+    !(e.type === "handout.shown" && !e.payload.to) &&              // a handout for the table opens; one for a player is logged (T6.42)
     !(e.type === "scene.changed" && (e.payload.unchanged_for ?? []).includes(myId))));     // review S12
   let today = $state<{ label: string; weekday: string; time?: string } | null>(null);
   let weather = $state<string | null>(null);
@@ -141,7 +146,8 @@
     e.preventDefault();
     if (!text.trim()) return;
     error = "";
-    try { await table!.send({ type: "chat", text, to: toGm ? "gm" : "all" }); text = ""; }
+    const to = chatTo === "all" || chatTo === "gm" ? chatTo : Number(chatTo);
+    try { await table!.send({ type: "chat", text, to }); text = ""; }
     catch (err) { error = String(err); }
   }
 
@@ -243,6 +249,39 @@
       handoutEl.querySelector<HTMLButtonElement>("[data-testid=handout-close]")?.focus();
     }
   });
+
+  // members (T6.40): the DM changes a role, removes someone, or makes a one-time password reset link
+  let resetFor = $state<{ uid: number; name: string; url: string; hours: number } | null>(null);
+  let memberError = $state("");
+  async function setRole(m: Member, r: string) {
+    memberError = "";
+    try { await api("PATCH", `/api/campaigns/${id}/members/${m.user_id}`, { role: r }); await load(id); }
+    catch (err) { memberError = (err as Error).message; await load(id); }
+  }
+  async function removeMember(m: Member) {
+    if (!await ask({ title: `Remove ${m.username}?`, body: "They leave this campaign at once. Their characters stay with the campaign.",
+                     ok: "Remove", danger: true })) return;
+    memberError = "";
+    try { await api("DELETE", `/api/campaigns/${id}/members/${m.user_id}`); await load(id); }
+    catch (err) { memberError = (err as Error).message; }
+  }
+  async function resetLink(m: Member) {
+    memberError = ""; resetFor = null;
+    try {
+      const r = await api("POST", `/api/campaigns/${id}/members/${m.user_id}/reset-link`);
+      resetFor = { uid: m.user_id, name: m.username, url: r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url, hours: r.hours };
+    } catch (err) { memberError = (err as Error).message; }
+  }
+
+  // this member's own saved rolls, beside the dice box (T6.43)
+  let myMacros = $state<any[]>([]);
+  let macrosOpen = $state(false);
+  $effect(() => { const cid = id; api("GET", `/api/campaigns/${cid}/macros`).then((m) => (myMacros = m)).catch(() => {}); });
+  async function saveMacros(next: any[]): Promise<boolean> {
+    error = "";
+    try { myMacros = await api("PUT", `/api/campaigns/${id}/macros`, next); return true; }
+    catch (err) { error = (err as Error).message; return false; }
+  }
 
   async function makeInvite() {
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
@@ -367,12 +406,15 @@
   <section class="talkbox panel" aria-label="Log, chat and dice">
   <div class="panel log" data-testid="log" bind:this={logEl} onscroll={onLogScroll}>
     {#each logged as e (e.seq)}
-      <div class="line" class:private={e.audience === "gm" || e.audience.startsWith("gm+")} data-testid="log-line">
+      <div class="line" class:private={e.audience === "gm" || (isGm && e.audience.startsWith("gm+") && e.payload?.to !== "user")}
+           class:whisper={e.payload?.to === "user" || (!isGm && e.audience.startsWith("gm+"))} data-testid="log-line">
         <span class="who" data-testid="log-who">{who(e)}{#if account(e)}<span class="acct">{account(e)}</span>{/if}</span>
         {#if e.type === "chat"}
-          <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
+          <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>
+          {:else if e.payload.to === "user"}<span class="tag gm" data-testid="log-whisper">{e.payload.to_user === myId ? "whispers to you" : `whisper to ${e.payload.to_name}`}</span>{/if}
         {:else if e.type === "codex.revealed"}
-          <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex</span>
+          <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex{e.payload.to
+            ? (e.payload.to === myId ? ", to you alone" : ` to ${names.get(e.payload.to) ?? "one player"} alone`) : ""}</span>
         {:else if e.type === "scene.changed"}
           <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
         {:else if e.type === "time.advanced"}
@@ -401,6 +443,11 @@
           <span class="turn" data-testid="log-level">a new level for {e.payload.chars.map((c: any) => c.name).join(", ")}</span>
         {:else if e.type === "recap.published"}
           <span class="turn" data-testid="log-recap">the recap of session {e.payload.number} is published</span>
+        {:else if e.type === "timer.ended"}
+          <span class="turn" data-testid="log-timer">time's up: {e.payload.label}</span>
+          {#if e.audience === "gm"}<span class="tag">GM only</span>{/if}
+        {:else if e.type === "handout.shown"}
+          <span class="muted" data-testid="log-handout">shows {e.payload.to ? (e.payload.to === myId ? "you" : names.get(e.payload.to) ?? "one player") : "the table"} “{e.payload.title}”</span>
         {:else if e.type === "note"}
           <span class="muted" data-testid="log-note">{e.payload.text}</span>
         {:else if e.type === "initiative.changed"}
@@ -452,8 +499,14 @@
     {/each}
   </div>
   <form class="row talk" onsubmit={sendChat}>
-    <input class="grow" placeholder="Say something" aria-label="Chat message" bind:value={text} data-testid="chat-input" />
-    <label class="row check"><input type="checkbox" bind:checked={toGm} /> to GM</label>
+    <input class="grow" placeholder={chatTo === "all" ? "Say something" : chatTo === "gm" ? "To the GM" : "A whisper"} aria-label="Chat message"
+           bind:value={text} data-testid="chat-input" />
+    <select class="small to" bind:value={chatTo} aria-label="Send to" title="A whisper reaches one person, and the GMs see it too"
+            data-testid="chat-to">
+      <option value="all">everyone</option><option value="gm">GM</option>
+      {#each members.filter((m) => m.user_id !== myId && m.role !== "dm" && m.role !== "codm") as m (m.user_id)}
+        <option value={String(m.user_id)}>{charName.get(m.user_id) ?? m.username} (whisper)</option>{/each}
+    </select>
     <button data-testid="chat-send">Send</button>
   </form>
   {#if role !== "spectator"}
@@ -467,7 +520,19 @@
       {#each ["d20", "d20adv", "d20dis", "d4", "d6", "d8", "d10", "d12", "d100"] as d}
         <button class="small" onclick={() => quick(d)}>{d}</button>
       {/each}
+      <!-- saved rolls sit with the quick rolls, so they cost the rail no height until edited (T6.43) -->
+      {#each myMacros as m, i (i + m.name)}
+        <button class="small mine" title={m.expr} data-testid="my-macro-quick"
+                onclick={() => rollFrom(m.expr, m.name, m.kind || undefined, undefined, m.type ? { type: m.type } : undefined)}>{m.name}</button>
+      {/each}
+      <button class="small quiet" aria-expanded={macrosOpen} onclick={() => (macrosOpen = !macrosOpen)}
+              title="Save a roll you make often" data-testid="my-macros-toggle">{myMacros.length ? "edit saved" : "+ saved roll"}</button>
     </div>
+    {#if macrosOpen}
+      <div class="saved" data-testid="my-macros-box">
+        <Macros macros={myMacros} save={saveMacros} roll={rollFrom} tid="my-macro" />
+      </div>
+    {/if}
   {/if}
     {#if error}<p class="error">{error}</p>{/if}
   </section>
@@ -523,7 +588,7 @@
       {:else if tab === "sessions"}
         <Sessions campaign={id} {isGm} changes={sessionChanges} record={recordChanges} />
       {:else if tab === "codex"}
-        <Codex campaign={id} {isGm} changes={codexChanges} />
+        <Codex campaign={id} {isGm} changes={codexChanges} {members} />
       {:else if tab === "characters"}
         <Characters campaign={id} me={myId} {isGm} roll={rollFrom} cast={castFrom} changes={sheetChanges} />
       {:else if tab === "party"}
@@ -545,7 +610,31 @@
       <div class="panel stack">
         <h3>At the table</h3>
         {#if today}<p class="muted small-text when">{today.weekday}, {today.label}{today.time ? `, ${today.time}` : ""}{weather ? ` · ${weather}` : ""}</p>{/if}
-        {#each members as m (m.user_id)}<div class="row"><span>{m.username}</span>{#if charName.get(m.user_id)}<span class="muted">{charName.get(m.user_id)}</span>{/if}<span class="chip">{m.role}</span></div>{/each}
+        {#each members as m (m.user_id)}
+          <div class="row member" data-testid="member" data-name={m.username}>
+            <span>{m.username}</span>{#if charName.get(m.user_id)}<span class="muted">{charName.get(m.user_id)}</span>{/if}
+            {#if role === "dm" && m.user_id !== myId}
+              <span class="ctl row">
+              <select class="small" value={m.role} aria-label={`${m.username}'s role`} onchange={(e) => setRole(m, (e.target as HTMLSelectElement).value)}
+                      data-testid="member-role">
+                <option value="codm">co-DM</option><option value="player">player</option><option value="spectator">spectator</option></select>
+              <button class="small quiet" onclick={() => resetLink(m)} title="A one-time link that lets them set a new password"
+                      data-testid="member-reset">Reset link</button>
+              <button class="small quiet danger-text" onclick={() => removeMember(m)} data-testid="member-remove">Remove</button>
+              </span>
+            {:else}<span class="spacer"></span><span class="chip">{m.role === "codm" ? "co-DM" : m.role}</span>{/if}
+          </div>
+        {/each}
+        {#if memberError}<p class="error small-text" data-testid="member-error">{memberError}</p>{/if}
+        {#if resetFor}
+          <div class="stack resetbox" data-testid="reset-box">
+            <p class="small-text">Give this link to <b>{resetFor.name}</b> yourself. It works once and runs out in {resetFor.hours} hours.
+              You never see their new password.</p>
+            <input readonly value={resetFor.url} aria-label={`Password reset link for ${resetFor.name}`} data-testid="reset-url"
+                   onfocus={(e) => (e.target as HTMLInputElement).select()} />
+            <button class="small quiet" onclick={() => (resetFor = null)}>Done</button>
+          </div>
+        {/if}
       </div>
       {#if isGm}
         <div class="panel stack">
@@ -616,7 +705,7 @@
          padding: var(--s2); }
   .line { line-height: 1.45; }
   .line > :global(*) { margin-right: 0.3rem; }
-  .line.private { color: var(--arcane); }
+  .line.private, .line.whisper { color: var(--arcane); }
   .line.private::before { content: "GM"; font-size: 0.65rem; border: 1px solid var(--arcane); border-radius: 3px; padding: 0 0.2rem;
                           margin-right: 0.3rem; }
   .who { font-weight: 600; color: var(--text); }
@@ -626,6 +715,15 @@
   .check { gap: 0.25rem; font-size: var(--fs-sm); }
   .quick { gap: var(--s1); }
   .quick button { padding: 0.1rem 0.45rem; }
+  .talk select.to { max-width: 9rem; }
+  .quick .mine { border-color: var(--brass); color: var(--brass); }
+  .saved { padding-top: var(--s1); }
+  .member { gap: var(--s1) var(--s2); }
+  .member .ctl { margin-left: auto; gap: var(--s1); flex-wrap: nowrap; }
+  .member .ctl button { padding-inline: 0.35rem; }
+  .danger-text { color: var(--blood); }
+  .resetbox { border-left: 3px solid var(--brass); padding-left: var(--s2); gap: var(--s2); }
+  .resetbox p { margin: 0; }
   .card { border-left: 3px solid var(--brass); padding-left: 0.4rem; }
   .card.crit { border-color: var(--verdigris); }
   .card.fumble { border-color: var(--blood); }

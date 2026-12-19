@@ -52,6 +52,44 @@ class DeathSaves(BaseModel):
         return out
 
 
+class Macro(BaseModel):
+    """A saved roll (T6.43), such as "Sneak Attack 1d8+3d6 piercing": rolled as a card of its kind."""
+    model_config = {"extra": "forbid"}
+    name: str = Field(min_length=1, max_length=60)
+    expr: str = Field(min_length=1, max_length=100)
+    kind: Literal["attack", "damage", "check", "save"] | None = None
+    type: DamageType | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("a saved roll needs a name")
+        return v
+
+    @field_validator("expr")
+    @classmethod
+    def _dice(cls, v):
+        from dmsuite.rules5e.dice import DiceError, parse
+        v = v.replace(" ", "")
+        try:
+            parse(v)
+        except DiceError as e:
+            raise ValueError(f"the dice don't read: {e}") from None
+        return v
+
+    @model_validator(mode="after")
+    def _typed(self):
+        if self.type is not None and self.kind != "damage":
+            raise ValueError("only a damage roll has a damage type")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+
 class Resource(BaseModel):
     name: str = Field(max_length=60)
     max: int = Field(ge=0, le=99)
@@ -191,6 +229,7 @@ class Sheet(BaseModel):
     advances: list[Advance] = Field([], max_length=20)         # T6.23: increases and feats, from level-up
     choices: list[Choice] = Field([], max_length=60)           # T6.25: named choices, from level-up
     languages: list[str] = Field([], max_length=30)            # T6.24: picked beyond what race and background give
+    macros: list[Macro] = Field([], max_length=30)             # T6.43: saved rolls
     tools: list[str] = Field([], max_length=30)
 
     @field_validator("languages", "tools")

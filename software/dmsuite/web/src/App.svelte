@@ -5,6 +5,8 @@
   import Campaigns from "./pages/Campaigns.svelte";
   import CampaignPage from "./pages/CampaignPage.svelte";
   import PrintPage from "./pages/PrintPage.svelte";
+  import Reset from "./pages/Reset.svelte";
+  import Account from "./pages/Account.svelte";
   import ConfirmHost from "./components/ConfirmHost.svelte";
   import { crumb } from "./lib/crumb.svelte";
 
@@ -37,6 +39,7 @@
   }
 
   const inviteCode = $derived(route.startsWith("/invite/") ? route.slice(8) : null);
+  const resetCode = $derived(route.startsWith("/reset/") ? route.slice(7) : null);       // T6.40
   const campaignMatch = $derived(route.match(/^\/campaign\/(\d+)(\/print)?(?:\?(.*))?$/));
   const campaignId = $derived(campaignMatch ? Number(campaignMatch[1]) : null);
   const printQuery = $derived(campaignMatch?.[2] ? campaignMatch[3] ?? "" : null);    // T5.10
@@ -72,6 +75,7 @@
         <div class="menu panel stack" id="account-menu" data-testid="account-menu">
           <span class="muted small-text">Signed in as <b>{me.username}</b>{me.is_admin ? " (admin)" : ""}</span>
           <a href="#/" onclick={() => (menuOpen = false)}>Your campaigns</a>
+          <a href="#/account" onclick={() => (menuOpen = false)} data-testid="account-link">Change password</a>
           <button class="small" onclick={logout} data-testid="logout">Log out</button>
         </div>
       {/if}
@@ -82,10 +86,14 @@
 <main>
   {#if !ready}
     <p class="muted">Loading…</p>
+  {:else if resetCode}
+    <Reset code={resetCode} onDone={loadMe} />
   {:else if inviteCode}
     <Invite code={inviteCode} {me} onDone={loadMe} />
   {:else if !me}
     <Login onDone={loadMe} />
+  {:else if route === "/account"}
+    <Account {me} />
   {:else if campaignId && printQuery !== null}
     <PrintPage campaign={campaignId} query={printQuery} />
   {:else if campaignId}

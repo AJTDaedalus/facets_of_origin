@@ -1,7 +1,8 @@
 <script lang="ts">
   // The selected token (TASKS T2.8): HP, conditions and damage for those allowed; a health word otherwise.
   import { untrack } from "svelte";
-  import { api } from "../lib/api";
+  import { api, upload } from "../lib/api";
+  import { artProblem } from "../lib/uploads";
   import { ask } from "../lib/confirm.svelte";
   import { ATTACK_COVERS, signed, type AttackCover, type Roller } from "../lib/fmt";
   import Stabilise from "./Stabilise.svelte";
@@ -76,6 +77,27 @@
     patch({ vision: { darkvision: n } });
   }
 
+  // the token's picture (T6.37): a file from the GM's computer, checked here and then by the server
+  let artInput: HTMLInputElement | undefined = $state();
+  async function pickArt(f: File | null | undefined) {
+    error = "";
+    if (!f) return;
+    const why = artProblem(f);
+    if (why) { error = why; if (artInput) artInput.value = ""; return; }
+    await run(async () => {
+      const a = await upload(`/api/campaigns/${campaign}/assets`, f);
+      await api("PATCH", url, { art: a.hash });
+    });
+    if (artInput) artInput.value = "";
+  }
+
+  // a condition for a length of in-game time (T6.41): a timer on the clock takes it off again
+  let tCond = $state("poisoned");
+  let tN = $state(1);
+  let tUnit = $state("60");
+  const timed = () => run(() => api("POST", `/api/campaigns/${campaign}/timers`,
+                                    { token: token.id, condition: tCond, minutes: Math.round(Number(tN) * Number(tUnit)) }));
+
   // concentration (T3.16): GMs for any token, a player for their own PC
   let spell = $state("");
   $effect(() => { tokId; untrack(() => { spell = token.concentration ?? ""; }); });
@@ -133,6 +155,14 @@
         {/each}</div>
       </details>
     {/if}
+    <form class="row small-text timed" onsubmit={(e) => { e.preventDefault(); timed(); }} data-testid="tp-timed">
+      <select bind:value={tCond} aria-label="Condition for a time" data-testid="tp-timed-cond">
+        {#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select>
+      <label class="row">for <input type="number" min="1" max="9999" bind:value={tN} aria-label="How long" data-testid="tp-timed-n" /></label>
+      <select bind:value={tUnit} aria-label="Unit of time" data-testid="tp-timed-unit">
+        <option value="1">min</option><option value="60">hours</option><option value="1440">days</option></select>
+      <button class="small" data-testid="tp-timed-add" title="Puts the condition on now; the in-game clock takes it off">Start</button>
+    </form>
     <div class="row small-text" data-testid="tp-vision">
       <label>light <select value={lightName} onchange={async (e) => { const el = e.target as HTMLSelectElement;
                               await patch({ vision: { light: el.value || null } });
@@ -143,6 +173,13 @@
       <label>darkvision <input type="text" inputmode="numeric" size="4" bind:value={dv}
                                placeholder={String(token.senses?.darkvision ?? 0)} onchange={setDarkvision}
                                data-testid="tp-darkvision" /> ft</label>
+    </div>
+    <div class="row small-text art" data-testid="tp-art">
+      <label class="filebtn">{token.art ? "Change picture" : "Add a picture"}
+        <input class="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+               bind:this={artInput} onchange={(e) => pickArt((e.target as HTMLInputElement).files?.[0])} data-testid="tp-art-file" /></label>
+      {#if token.art}<button class="small quiet" onclick={() => patch({ art: null })} data-testid="tp-art-clear">Remove picture</button>{/if}
+      <span class="muted">PNG, JPEG or WebP, up to 20 MB</span>
     </div>
     <div class="row">
       <button class="small ghost" onclick={() => patch({ hidden: !token.hidden })} data-testid="tp-hide">{token.hidden ? "Reveal" : "Hide"}</button>
@@ -208,4 +245,6 @@
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
   .tp-name { font-size: var(--fs-md); }
   .tag.fallen { border-color: var(--blood); color: var(--blood); }
+  .art { gap: var(--s2); }
+  .timed { gap: var(--s1) var(--s2); }
 </style>
