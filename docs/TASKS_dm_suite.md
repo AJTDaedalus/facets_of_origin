@@ -202,5 +202,5 @@ that T5.12 needs all of them.
 - T5.7–T5.8 (backup and restore, phone-sized player views) merged as #67 after review B1–B16.
 - T5.10–T5.11 (print) merged as #69 after review P1–P7. #68 fixed two races behind a flaky Phase 4 flow.
 - T5.9 (performance) merged as #70 after review T1–T7. Median ~250 ms, p95 306–333 ms: over target after
-  three rounds, so with the owner (P5-D5).
+  three rounds; the owner accepted it (P5-D5, 2026-12-18).
 - T5.12 (the Phase 5 exit flow) on `feat/dmsuite-p5-exit`. With it, Phase 5 is complete.
