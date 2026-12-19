@@ -1265,3 +1265,67 @@ Two assertions in this branch's own 6.3b tests changed, both from review rulings
   The note that the PC loses the first turn is still checked.
 - `test_t629_bad_cover_and_attackers_are_refused`: the case that refused `"total"` cover now refuses `"full"`,
   because total cover is accepted as a reminder (N11). The check that bad cover gets an error is the same.
+
+## Phase 6.4: importers (T6.32–T6.36), 2026-12-19
+
+What changed:
+
+- `python -m dmsuite import <book> --kind <kind> --pack <name> --campaign <folder>` reads a PDF (through
+  `pdftotext -layout`) or a text file into `packs/<name>.yaml`, with `audience: gm`, and writes a report beside
+  it. It refuses any folder inside a git repository before it reads the book, writes nothing with
+  `--dry-run`, and replaces a pack in one atomic write when it's run again. A book with nothing of the kind
+  in it writes no pack. DESIGN has a short "Importing your books" section.
+- In `dmsuite/importer/`, `text.py` splits two-column pages at the gutter and drops page numbers, running
+  feet and scan specks. `mend.py` fixes misread letters and digits against the SRD's own vocabulary.
+  `monsters.py`, `spells.py` and `entries.py` read stat blocks, spells, magic items, feats, subclasses, races
+  and backgrounds into the SRD's data shape and the pack schema's keys. No model is in the loop.
+- `packs.write_pack()` writes a whole pack atomically, through the same atomic write the homebrew editor uses.
+
+There are 32 tests in `tests/dmsuite/test_p6_import.py`. Every bundled SRD monster and spell is set as text by
+`tests/dmsuite/srd_text.py`, laid out in two columns with page breaks, parsed back, and compared with the
+bundled numbers through the engine's own reader. The allow-list holds SRD entries whose data and text
+disagree, each with its reason. Invented blocks cover split columns, a block broken across a page, two
+blocks set in bands, legendary actions, spellcasting, recharge, per-day uses, scan noise and an untitled
+block. Invented entries cover spells, items, feats, subclasses (with and without `--class`), races,
+subraces and backgrounds, and each kind goes through the command into a pack that loads with no errors.
+The refusal, dry-run, atomic re-run and empty-book cases have their own tests.
+
+The private run (T6.36) wrote one pack per book and kind to a campaign folder outside any repository, with
+a coverage report beside them. All its packs load through `PackStore` with no errors. Pass rates, as shares
+only:
+
+- Monsters: 95% of the stat blocks read. Where a block's name matches an SRD monster, the key numbers (AC,
+  hit points, hit dice, scores, speed, CR) match on 95%, and 79% match on saves, skills, attack bonuses and
+  XP as well. The rest are misread header lines, titles missing from the scan's text layer (so a block is
+  named from a nearby heading or left "Untitled" for the GM), and actions the scan broke. Some differences
+  are the printing against the SRD text.
+- Spells: 99% read. On SRD names the header fields match on 94% and the class lists on 97%.
+- Items: every entry with a type-and-rarity line was read. On SRD names the rarity matches on 96%.
+- Feats: about 90% of the feats found.
+- Races and subraces: all found, with a few increases left as text where the scan garbled them.
+- Backgrounds: about 70% found. The rest lost their labels in the scan.
+- Subclasses: about nine in ten found. Some sidebars come through as extra features, and a feature whose
+  text names no level takes the level before it, with a warning.
+
+Before the commit: `pytest tests/test_no_private_canon.py` passed, and the staged diff was searched for every
+name in the private packs that isn't in the bundled SRD. The few hits were ordinary words or SRD names.
+
+### 6.4 review fixes, 2026-12-19
+
+The review (`docs/REVIEW_dmsuite_p6_import.md`) found five important problems, and all five are fixed with
+regression tests in `tests/dmsuite/test_p6_import_review.py`. The git-repository refusal now follows links,
+and `write_pack` checks the pack folder, the pack file and the report itself. An imported pack carries an
+`imported` mark, and an import won't overwrite a pack without it (a hand-made pack, or one edited in the
+homebrew editor, which drops the mark) unless `--replace` is given. A re-run keeps the pack's audience unless
+told otherwise, and the report says when it's `all` or has changed. One unreadable block or entry is now
+skipped with its page named, where before a bad challenge rating could end the run. The monster
+parser warns, keeping the value it read, when hit points aren't the dice's average, XP doesn't fit the
+challenge rating, a modifier doesn't fit its score, or an AC or attack bonus is out of range. The report
+lists every entry that replaces a bundled SRD entry or shares a slug with another pack. Most nits are fixed
+too. The review's Outcomes section says which were left and why.
+
+The private run was repeated. With the first run's flags every pack was refused, as it should be, because
+the old packs had no mark. With `--replace`, and once more with no extra flags, every pack was rewritten
+and loads with no errors. The shares read, skipped and matched against the SRD are the same as before. The
+new checks flag about 3% of the monster blocks for their numbers, and they mark about half of the monster
+blocks and about four in five of the spells and magic items as replacing an SRD entry.

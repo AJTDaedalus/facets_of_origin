@@ -4,6 +4,7 @@
 
     pack: homebrew
     audience: gm             # gm (default): DM prep, only GMs can look it up; all: the whole table can
+    imported: {book: b.pdf, kind: monster}   # only in a pack the importer wrote (T6.32); an edit removes it
     entries:
       - kind: monster
         slug: mist-wraith
@@ -32,6 +33,7 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9\-]{0,63}")
 PACK_NAME = re.compile(r"[a-z0-9][a-z0-9_\-]{0,47}")
 AUDIENCES = ("gm", "all")
 MAX_ENTRY_BYTES = 64 * 1024
+IMPORT_MARK = "imported"         # top-level key the importer writes; the loader reads past it
 
 
 class PackFileError(ValueError):
@@ -164,12 +166,84 @@ def write_entry(store: PackStore, folder: Path, pack: str, entry: dict | None, k
                                                             and e.get("slug") == slug)]
         if entry is not None:
             doc["entries"].append(entry)
-        path.parent.mkdir(exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{pack}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        doc.pop(IMPORT_MARK, None)        # edited by hand now, so a re-import mustn't replace it silently
+        _atomic_write(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """A unique temp file beside `path`, flushed to disk, then a rename, so a reader never sees half a file."""
+    path.parent.mkdir(exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def git_root(path: Path) -> Path | None:
+    """The nearest folder at or above `path` (links followed) holding a .git (a folder, or a worktree's file)."""
+    p = Path(path).expanduser().resolve()
+    for d in (p, *p.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def repo_problem(*paths: Path) -> str | None:
+    """Why one of `paths` can't take book content: it resolves, through any link, into a git repository."""
+    for p in paths:
+        root = git_root(p)
+        if root is not None:
+            return (f"{Path(p).expanduser().resolve()} is inside a git repository ({root}); book content goes only "
+                    "to a private folder outside any repository")
+    return None
+
+
+def pack_paths(folder: Path, pack: str) -> tuple[Path, Path, Path]:
+    """The packs folder, the pack file and its import report."""
+    d = Path(folder) / "packs"
+    return d, d / f"{pack}.yaml", d / f"{pack}.report.txt"
+
+
+def existing_pack(path: Path) -> dict | None:
+    """The pack document at `path` if there is one that reads as a mapping, else None."""
+    if not path.exists():
+        return None
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError, OSError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def was_imported(doc: dict | None) -> bool:
+    """Whether the importer wrote this pack (it marks one with `imported: {book, kind}`)."""
+    return isinstance(doc, dict) and isinstance(doc.get(IMPORT_MARK), dict)
+
+
+def write_pack(folder: Path, pack: str, entries: list[dict], audience: str = "gm", imported: dict | None = None,
+               replace: bool = False, report: str | None = None) -> Path:
+    """Write packs/<pack>.yaml whole, replacing any file there in one rename (the importers, T6.32). Refuses a
+    pack folder, pack file or report that resolves into a git repository, and an existing pack the importer
+    didn't write unless `replace`. The report, when given, is written first, beside the pack."""
+    if not PACK_NAME.fullmatch(pack):
+        raise PackFileError(f"pack name {pack!r} must be lowercase letters, digits, dashes and underscores")
+    if audience not in AUDIENCES:
+        raise PackFileError("audience must be gm or all")
+    d, path, report_path = pack_paths(folder, pack)
+    why = repo_problem(d, path, report_path)
+    if why:
+        raise PackFileError(why)
+    if path.exists() and not replace and not was_imported(existing_pack(path)):
+        raise PackFileError(f"{path.name} wasn't written by the importer (a hand-made or edited pack); pass "
+                            "--replace to overwrite it, or import into another pack name")
+    doc = {"pack": pack, "audience": audience, **({IMPORT_MARK: imported} if imported else {}), "entries": entries}
+    if report is not None:
+        _atomic_write(report_path, report)
+    _atomic_write(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+    return path
