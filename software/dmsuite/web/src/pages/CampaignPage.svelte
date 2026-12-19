@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
+  import { takesMode, type AttackDamage, type CardKind } from "../lib/fmt";
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
@@ -111,7 +112,7 @@
                         (s, detail) => {
                           status = s;
                           if (s === "open" && detail) { role = detail; myId = t.userId; tableChanges += 1; }
-                          if (s === "closed" && detail) error = detail;
+                          if (s === "closed" && detail) { error = detail; ended = true; }
                         });
     t.onTransient = (m) => { if (m.type === "point") lastPoint = { ...m, at: performance.now() }; };
     t.start();
@@ -127,11 +128,21 @@
     catch (err) { error = String(err); }
   }
 
+  // advantage or disadvantage for the next d20 roll, from anywhere; back to normal after one (P6-D3)
+  let rollMode = $state<"" | "adv" | "dis">("");
+  function modeFor(x: string, kind?: CardKind): { mode?: "adv" | "dis" } {
+    if (!rollMode || !takesMode(x, kind)) return {};
+    const m = rollMode;
+    rollMode = "";
+    return { mode: m };
+  }
+
   async function sendRoll(e?: SubmitEvent) {
     e?.preventDefault();
     error = "";
-    try { await table!.send({ type: "roll", expr, label, secret }); }
-    catch (err) { error = String(err); }
+    const m = modeFor(expr);
+    try { await table!.send({ type: "roll", expr, label, secret, ...m }); }
+    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; }
   }
 
   async function quick(x: string) { expr = x; await sendRoll(); }
@@ -149,12 +160,13 @@
     catch (err) { error = (err as Error).message; }
   }
 
-  async function rollFrom(e: string, l: string, kind?: string, target?: string | number, extra?: object) {
+  async function rollFrom(e: string, l: string, kind?: CardKind, target?: string | number, extra?: object): Promise<boolean> {
     error = "";
     const card = kind ? { card: { kind, ...(target !== undefined && target !== "" ? { target } : {}), ...(extra ?? {}) } } : {};
-    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card });
-          lastRoll = l; }
-    catch (err) { error = String(err); }
+    const m = modeFor(e, kind);
+    try { await table!.send({ type: "roll", expr: e, label: l, secret: isGm && secret, ...card, ...m });
+          lastRoll = l; return true; }
+    catch (err) { error = String(err); if (m.mode) rollMode = m.mode; return false; }
   }
 
   // a handout the DM shows to the table opens for everyone (T2.13)
@@ -179,6 +191,24 @@
     inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
   }
 
+  // the damage under an attack card, rolled once, at the attack's target, doubled on a natural 20 (P6-D4)
+  let damaged = $state(new Set<string>());
+  async function rollDamage(e: TableEvent) {
+    const c = e.payload.card;
+    damaged = new Set([...damaged, c.id]);
+    const base = String(e.payload.label ?? "").replace(/ attack$/, "");
+    let sent = 0;
+    for (const d of c.damage as AttackDamage[])
+      if (await rollFrom(d.expr, `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
+                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}) }))
+        sent += 1;
+    if (!sent) damaged = new Set([...damaged].filter((x) => x !== c.id));   // nothing went out: offer it again (F6)
+  }
+  // a lost connection after it was open shows a banner until it's back (T6.3)
+  let wasOpen = $state(false);
+  let ended = $state(false);                    // closed for good (removed, logged out): no banner, the error says why
+  $effect(() => { if (status === "open") wasOpen = true; });
+
   const who = (e: TableEvent) => (e.actor ? names.get(e.actor) ?? `user ${e.actor}` : "server");
 </script>
 
@@ -189,6 +219,9 @@
       <img src={handout.url} alt={handout.title} />
     </div>
   </div>
+{/if}
+{#if wasOpen && status !== "open" && !ended}
+  <div class="banner" role="status" data-testid="conn-lost">The connection to the table was lost. Reconnecting…</div>
 {/if}
 <div class="row tabs">
   <h2>{title}</h2><span class="muted">{role}</span>
@@ -203,6 +236,14 @@
   <button class:ghost={tab !== "codex"} onclick={() => (tab = "codex")} data-testid="tab-codex">Codex</button>
   {#if isGm}<button class:ghost={tab !== "encounters"} onclick={() => (tab = "encounters")} data-testid="tab-encounters">Encounters</button>{/if}
   <button class:ghost={tab !== "compendium"} onclick={() => (tab = "compendium")} data-testid="tab-compendium">Compendium</button>
+  {#if role !== "spectator"}
+    <span class="modes" role="group" aria-label="Next d20 roll">
+      {#each [["", "Normal"], ["adv", "Advantage"], ["dis", "Disadvantage"]] as [m, l]}
+        <button class="small" class:ghost={rollMode !== m} aria-pressed={rollMode === m} onclick={() => (rollMode = m as any)}
+                data-testid={`roll-mode-${m || "normal"}`}>{l}</button>
+      {/each}
+    </span>
+  {/if}
   {#if lastRoll && tab !== "table"}<span class="muted" data-testid="last-roll">rolled: {lastRoll}</span>{/if}
   <span class="status" data-testid="status">{status}</span>
 </div>
@@ -274,6 +315,10 @@
               {#if c.crit}<span class="tag hit">natural 20</span>{:else if c.fumble}<span class="tag">natural 1</span>{/if}
               {#if c.hit !== undefined}<span class="tag" class:hit={c.hit} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
               {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}
+              {#if c.kind === "attack" && c.damage && c.hit !== false && (isGm || e.actor === myId)}
+                {#if damaged.has(c.id)}<span class="tag" data-testid="card-damage-rolled">damage rolled</span>
+                {:else}<button class="small" onclick={() => rollDamage(e)} data-testid="card-damage">{c.crit ? "Critical damage" : "Damage"}</button>{/if}
+              {/if}
               {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
               {#if c.result}<span class="tag" data-testid="card-result">{c.result}</span>{/if}
               <span class="muted">{e.payload.text}</span>
@@ -342,6 +387,10 @@
 </div>
 
 <style>
+  .banner { position: sticky; top: 0; z-index: 5; background: #6b2a1a; color: #fff; padding: 0.4rem 0.8rem;
+            border-radius: 6px; margin-bottom: 0.5rem; }
+  .modes { display: inline-flex; gap: 0.2rem; }
+
   .layout { display: grid; grid-template-columns: 1fr 280px; gap: 1rem; }
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
   .log { height: 30vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; }

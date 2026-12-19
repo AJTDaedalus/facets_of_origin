@@ -1604,11 +1604,24 @@ def build(app) -> APIRouter:
 
     @r.post("/initiative/set")
     async def init_set(cid: int, body: InitSet, user: User = Depends(current_user)):
-        require_role(app, user, cid, GM)
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
 
         def fn(s, tr):
-            entry_or_404(tr, body.entry)["init"] = body.init
-        return await change_initiative(cid, user, True, fn)
+            e = entry_or_404(tr, body.entry)
+            # a player types the number for their own character once, as they'd roll it (P6-D6, review N3)
+            if not gm and (e.get("token") is None or not controls(s, e, user.id, looks)):
+                raise HTTPException(403, "you set initiative only for your own character")
+            if not gm and e.get("init") is not None:
+                raise HTTPException(409, "your initiative is set already; ask the GM to change it")
+            e["init"] = body.init
+            # a typed number goes in the log, as a rolled one does (review F9); a GM's for a monster stays theirs
+            tok = s.get(Token, e["token"]) if e.get("token") is not None else None
+            public = not gm or (tok is not None and tok.kind == "pc")
+            text = f"{e['name']}: initiative {body.init} (typed)"
+            return [as_dict(append(s, cid, user.id, "note", {"text": text}, "all" if public else "gm"))]
+        return await change_initiative(cid, user, gm, fn)
 
     @r.post("/initiative/remove")
     async def init_remove(cid: int, body: InitEntry, user: User = Depends(current_user)):

@@ -13,6 +13,9 @@ or {"type": "error", "cid", "message"}:
       A target is a label or a token id the roller can see (T3.10). With an id, the card names the token,
       and an attack card is judged "hit" or not against its AC. GMs get a copy with "ac" and players one
       without (P3-D6).
+      "mode": "adv" | "dis" puts advantage or disadvantage on the roll's one d20 (P6-D3). A damage card's
+      "crit": true doubles its dice; an attack card's "damage": [{expr, type?, magical?}, ...] rides along for the
+      log's Damage button (P6-D4).
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
@@ -34,7 +37,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket, WebSocketDisconnect
 
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
-from dmsuite.rules5e.dice import DiceError, roll
+from dmsuite.rules5e.dice import DiceError, crit as crit_dice, parse as parse_dice, roll, with_mode
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
 from dmsuite.storage.models import TableState
@@ -90,6 +93,10 @@ def roll_card(card, parts: list, expr: str = "", target: dict | None = None, tot
             if not isinstance(card["magical"], bool):
                 raise CommandError("a card's magical is true or false")
             out["magical"] = card["magical"]
+        if card.get("crit") is True:
+            out["crit"] = True
+    if card["kind"] == "attack" and card.get("damage") is not None:
+        out["damage"] = attack_damage(card["damage"])
     if card["kind"] in ("attack", "save", "check", "initiative"):
         nat = natural(parts, expr)
         if nat is not None:
@@ -99,6 +106,44 @@ def roll_card(card, parts: list, expr: str = "", target: dict | None = None, tot
         if card["kind"] == "attack" and target is not None and target["ac"] is not None:
             out["hit"] = nat == 20 or (nat != 1 and total >= target["ac"])
             out["ac"] = target["ac"]
+    return out
+
+
+def wants_crit(card) -> bool:
+    """Whether a roll's card asks for critical damage (P6-D4), checked before the dice are rolled."""
+    if not isinstance(card, dict) or "crit" not in card:
+        return False
+    if card.get("kind") != "damage":
+        raise CommandError("crit goes on a damage card; an attack's crit comes from its natural 20")
+    if not isinstance(card["crit"], bool):
+        raise CommandError("a card's crit is true or false")
+    return card["crit"]
+
+
+def attack_damage(ds) -> list[dict]:
+    """The damage an attack card carries for the log's Damage button (P6-D4), checked: one entry per damage
+    type the attack deals (a bite's piercing and its poison), at most four."""
+    if not isinstance(ds, list) or not 0 < len(ds) <= 4:
+        raise CommandError("an attack's damage is a list of one to four {expr, type?, magical?}")
+    return [_one_damage(d) for d in ds]
+
+
+def _one_damage(d) -> dict:
+    if not isinstance(d, dict) or not isinstance(d.get("expr"), str) or not 0 < len(d["expr"]) <= 100:
+        raise CommandError("an attack's damage is {expr, type?, magical?} with an expression of at most 100 characters")
+    try:
+        parse_dice(d["expr"])
+    except DiceError as e:
+        raise CommandError(f"the attack's damage: {e}") from None
+    out = {"expr": d["expr"]}
+    if d.get("type") is not None:
+        if d["type"] not in DAMAGE_TYPES:
+            raise CommandError(f"a damage type is one of {', '.join(DAMAGE_TYPES)}")
+        out["type"] = d["type"]
+    if d.get("magical") is not None:
+        if not isinstance(d["magical"], bool):
+            raise CommandError("a card's magical is true or false")
+        out["magical"] = d["magical"]
     return out
 
 
@@ -276,8 +321,12 @@ class Hub:
         if kind == "roll":
             if viewer.role == "spectator":
                 raise CommandError("spectators can't roll")
+            mode = msg.get("mode") or None
             try:
-                result = roll(str(msg.get("expr", ""))[:300])
+                expr = with_mode(str(msg.get("expr", ""))[:300], mode if mode is None or isinstance(mode, str) else "?")
+                if wants_crit(msg.get("card")):
+                    expr = crit_dice(expr)
+                result = roll(expr)
             except DiceError as e:
                 raise CommandError(str(e)) from None
             target = None
@@ -296,14 +345,18 @@ class Hub:
             payload = {"expr": result.expr, "label": str(msg.get("label", ""))[:MAX_LABEL], "total": result.total,
                        "text": result.text if len(result.text) <= 600 else result.text[:597] + "...",
                        "secret": secret}
+            if mode:
+                payload["mode"] = mode
             if dice <= ROLL_DETAIL_MAX:
                 payload["parts"] = result.parts
             if card and target is not None:
                 # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
                 # one who can't gets the bare roll, so a hidden token isn't named
-                cut = {**payload, "card": {k: v for k, v in card.items() if k != "ac"}}
+                # a GM's attack keeps its damage dice from players too (review F3)
+                hide = {"ac"} | ({"damage"} if viewer.is_gm else set())
+                cut = {**payload, "card": {k: v for k, v in card.items() if k not in hide}}
                 blind = {**payload, "card": {k: v for k, v in card.items()
-                                             if k not in ("ac", "hit", "target", "target_id")}}
+                                             if k not in hide | {"hit", "target", "target_id"}}}
                 payload["card"] = card
                 copies = [(payload, "gm")]
                 if not secret:
@@ -318,6 +371,9 @@ class Hub:
                 return await self.record_many(conn, "roll", copies)
             if card:
                 payload["card"] = card
+                if viewer.is_gm and "damage" in card and audience == "all":
+                    shown = {**payload, "card": {k: v for k, v in card.items() if k != "damage"}}
+                    return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
             return await self.record(conn, "roll", payload, audience)
         if kind == "point":
             if viewer.role == "spectator":

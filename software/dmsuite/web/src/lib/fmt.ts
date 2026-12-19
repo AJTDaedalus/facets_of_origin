@@ -9,7 +9,13 @@ export const crLabel = (cr: number): string =>
 export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "spell";
 /** Send a roll to the table; `kind` makes it a card in the log (TASKS T2.11). */
 /** Extra card fields: a damage card's type and whether it's magical (T3.11). */
-export type CardExtra = { type?: string; magical?: boolean };
+export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[] };
+/** The damage an attack carries, rolled from the log's Damage button (P6-D4). */
+export type AttackDamage = { expr: string; type?: string; magical?: boolean };
+/** Whether a roll mode (advantage or disadvantage) applies: one plain d20, and not a damage roll (P6-D3). */
+export const takesMode = (raw: string, kind?: CardKind, expr = raw.replace(/\s+/g, "")): boolean =>
+  kind !== "damage" && (expr.match(/(?<![\w])1?d20(?!\d)/gi) ?? []).length === 1
+  && !/\d+d20/i.test(expr.replace(/(?<![\w])1d20/gi, "d20")) && !/d20(k|r|!|d[hl])/i.test(expr);
 export type Roller = (expr: string, label: string, kind?: CardKind, target?: string | number, extra?: CardExtra) => void;
 export const DAMAGE_TYPES = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing",
                              "poison", "psychic", "radiant", "slashing", "thunder"];

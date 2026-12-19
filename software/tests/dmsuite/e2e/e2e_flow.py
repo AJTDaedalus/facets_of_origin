@@ -200,9 +200,11 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         # the server restarts on the same database; every page reconnects by itself
         server.stop()
         expect(p1.get_by_test_id("status")).not_to_have_text("open")
+        expect(p1.get_by_test_id("conn-lost")).to_be_visible()             # T6.3: the loss is said plainly
         server.start()
         for pg in (dm, p1, p2):
             expect(pg.get_by_test_id("status")).to_have_text("open", timeout=15000)
+            expect(pg.get_by_test_id("conn-lost")).to_have_count(0)
 
         dm.get_by_test_id("chat-input").fill("We're back")
         dm.get_by_test_id("chat-send").click()
@@ -1683,3 +1685,98 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
         assert mira["revealed"] is True                                        # the reveal came back too
     finally:
         again.stop()
+
+
+def test_phase6_fixes(server):
+    """T6.1-T6.7 in the browser: the sidebar's add buttons keep their size, initiative can be typed, the
+    advantage switch applies to a sheet roll and resets, an attack's damage rolls from the log, and an
+    encounter's loot survives the editor."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+
+        # T6.4: the add-token buttons are full size, and a scene's name isn't cut to a letter
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        goblin = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        expect(goblin).to_be_visible()
+        for b in dm.get_by_test_id("add-pc").all() + [goblin]:
+            box = b.bounding_box()
+            assert box["width"] >= 40 and box["height"] >= 14, box
+        name = dm.get_by_test_id("scene-row").first.locator("button.name")
+        assert name.bounding_box()["width"] >= 120
+
+        # T6.5: the player types Aria's number once; the DM types the goblin's and then changes Aria's
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        expect(dm.get_by_test_id("token")).to_have_count(1)
+        goblin.click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)
+        mine = p1.get_by_test_id("init-entry").filter(has_text="Aria")
+        mine.get_by_test_id("init-num").click()
+        mine.get_by_test_id("init-set-input").fill("17")
+        mine.get_by_test_id("init-set-input").press("Enter")
+        expect(dm.get_by_test_id("init-entry").filter(has_text="Aria").get_by_test_id("init-num")).to_have_text("17")
+        expect(mine.get_by_test_id("init-num")).to_have_count(0)            # typed once, like a roll
+        expect(p1.locator("[data-testid=initiative] .error")).to_have_count(0)   # Enter then blur sent once (F2)
+        expect(dm.get_by_test_id("log-line").filter(has_text="Aria: initiative 17 (typed)")).to_have_count(1)   # F9
+        gob = dm.get_by_test_id("init-entry").filter(has_text="Goblin")
+        gob.get_by_test_id("init-num").click()
+        gob.get_by_test_id("init-set-input").fill("9")
+        gob.get_by_test_id("init-set-input").press("Enter")
+        expect(gob.get_by_test_id("init-num")).to_have_text("9")
+        gob.get_by_test_id("init-num").click()                                # Escape cancels (F2)
+        gob.get_by_test_id("init-set-input").fill("3")
+        gob.get_by_test_id("init-set-input").press("Escape")
+        gob.get_by_test_id("init-num").click()                                # an empty field changes nothing (F1)
+        gob.get_by_test_id("init-set-input").fill("")
+        gob.get_by_test_id("init-set-input").press("Enter")
+        dm.wait_for_timeout(500)
+        expect(gob.get_by_test_id("init-num")).to_have_text("9")
+        expect(p1.get_by_test_id("init-entry").first).to_contain_text("Aria")      # 17 goes before 9
+
+        # T6.6: advantage on a sheet roll, then the switch goes back to normal
+        p1.get_by_test_id("roll-mode-adv").click()
+        expect(p1.get_by_test_id("roll-mode-adv")).to_have_attribute("aria-pressed", "true")
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        p1.get_by_test_id("skill-athletics").click()
+        expect(p1.get_by_test_id("roll-mode-normal")).to_have_attribute("aria-pressed", "true")
+        p1.get_by_test_id("tab-table").click()
+        expect(dm.get_by_test_id("log-line").filter(has_text="Athletics").last).to_contain_text("2d20kh1")
+
+        # T6.7: the DM rolls a goblin's scimitar from its stat block; the log offers its damage, once
+        dm.locator("label", has_text="secret").locator("input").uncheck()
+        dm.get_by_test_id("tab-compendium").click()
+        dm.get_by_test_id("comp-search").fill("goblin")
+        expect(dm.get_by_test_id("comp-hit").first).to_contain_text("Goblin")
+        dm.get_by_test_id("comp-hit").first.click()
+        expect(dm.get_by_test_id("statblock")).to_contain_text("Nimble Escape")
+        dm.get_by_test_id("attack-Scimitar").click()
+        dm.get_by_test_id("tab-table").click()
+        card = dm.get_by_test_id("roll-card").filter(has_text="Scimitar attack").last
+        expect(card.get_by_test_id("card-damage")).to_have_text(re.compile(r"^(Critical damage|Damage)$"))
+        expect(p1.get_by_test_id("roll-card").filter(has_text="Scimitar attack").last.get_by_test_id("card-damage")).to_have_count(0)
+        card.get_by_test_id("card-damage").click()
+        expect(card.get_by_test_id("card-damage-rolled")).to_be_visible()
+        dmg = dm.get_by_test_id("roll-card").filter(has_text="Scimitar damage").last
+        expect(dmg).to_contain_text("slashing")
+
+        # T6.1: loot typed in the encounter editor is still there after a save and a reopen
+        dm.get_by_test_id("tab-encounters").click()
+        dm.get_by_test_id("enc-name").fill("Ford Ambush")
+        dm.get_by_test_id("enc-search").fill("goblin")
+        dm.get_by_test_id("enc-hit").first.click()
+        dm.get_by_test_id("enc-loot").fill("12 gp\na silver locket")
+        dm.get_by_test_id("enc-save").click()
+        expect(dm.get_by_test_id("enc-row").filter(has_text="Ford Ambush")).to_have_count(1)
+        dm.get_by_test_id("enc-new").click()
+        expect(dm.get_by_test_id("enc-loot")).to_have_value("")
+        dm.get_by_test_id("enc-row").filter(has_text="Ford Ambush").click()
+        expect(dm.get_by_test_id("enc-loot")).to_have_value("12 gp\na silver locket")
+        browser.close()
+

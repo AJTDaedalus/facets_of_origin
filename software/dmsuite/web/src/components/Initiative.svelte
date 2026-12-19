@@ -12,6 +12,21 @@
     try { await api("POST", `/api/campaigns/${campaign}/initiative/${path}`, body); changed(); }
     catch (e) { error = (e as Error).message; }
   };
+  // a number typed in (P6-D6): the GM's for anyone, a player's for their own blank entry, once
+  let typing = $state<string | null>(null);
+  let typed = $state<number | string | null>(null);   // a number input binds a number, or null when empty (F1)
+  const canType = (e: any) => isGm || (mine(e.token) && e.init === null);
+  function startTyping(e: any) { typing = e.id; typed = e.init; }
+  // Enter, Escape and blur each end the edit, and removing the field fires blur too, so only the first one
+  // counts (review F2); Escape and an empty field cancel
+  async function finish(e: any, commit: boolean) {
+    if (typing !== e.id) return;
+    typing = null;
+    const n = Number(typed);
+    if (!commit || typed === null || typed === "" || !Number.isInteger(n) || n === e.init) return;
+    await post("set", { entry: e.id, init: n });
+  }
+  const focus = (el: HTMLInputElement) => { el.focus(); el.select(); };
   const current = $derived(tr?.entries?.find((e: any) => e.id === tr.current) ?? null);
   const myTurn = $derived(!!current && mine(current.token));
   const notIn = $derived(tokens.filter((t) => !(tr?.entries ?? []).some((e: any) => e.token === t.id)));
@@ -61,7 +76,14 @@
     {#if tr?.active}<span class="muted" data-testid="init-round">round {tr.round}</span>{/if}</div>
   {#each tr?.entries ?? [] as e (e.id)}
     <div class="row entry" class:now={e.id === tr.current} data-testid="init-entry">
-      <b class="num">{e.init ?? (e.rolled ? "·" : "–")}</b><span class="grow">{e.name}</span>
+      {#if typing === e.id}
+        <input class="num-in" type="number" min="-20" max="60" bind:value={typed} aria-label={`Initiative for ${e.name}`}
+               onkeydown={(k) => { if (k.key === "Enter") finish(e, true); if (k.key === "Escape") finish(e, false); }}
+               onblur={() => finish(e, true)} use:focus data-testid="init-set-input" />
+      {:else if canType(e)}
+        <button class="num ghost" onclick={() => startTyping(e)} title="Type a number" data-testid="init-num">{e.init ?? "–"}</button>
+      {:else}<b class="num">{e.init ?? (e.rolled ? "·" : "–")}</b>{/if}
+      <span class="grow">{e.name}</span>
       {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
       {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}
         <button class="small" onclick={() => deathSave(e.token)} data-testid="init-death">Death save</button>{/if}
@@ -120,6 +142,9 @@
 </div>
 
 <style>
+  button.num { min-width: 2.2rem; padding: 0 0.3rem; font-weight: 700; }
+  .num-in { width: 3.6rem; }
+
   .init { font-size: 0.9rem; }
   h4 { margin: 0; }
   .entry { gap: 0.4rem; padding: 0.1rem 0.3rem; border-radius: 4px; }

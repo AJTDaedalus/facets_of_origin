@@ -1757,3 +1757,28 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   a block the player hasn't been shown.
   *Amended in T5.10:* codex reveals are campaign-wide (every player sees the same entries), so the
   handout is the players' view, not one chosen player's; it's built from the same projection.
+
+## DM suite Phase 6 (2026-12-18)
+
+- **P6-D1. Phase 6 comes from an audit, and the sheet is live.** After Phase 5 the owner asked for a full
+  feature audit against the 2014 core books, Xanathar's and Tasha's (personal use, so not only the SRD) and
+  a UX audit. The reports cite the owner's books, so they stay in a private folder outside the repo. The
+  owner ruled that the suite's character sheet is the table's real sheet, which makes spells, resources,
+  features and feats core work. Order: 6.1, 6.2, 6.5 with 6.6, 6.3, 6.4, 6.7. The look comes before the new
+  sheet UI so that UI is built once.
+- **P6-D2. Book content enters through private packs only.** Importers may read the owner's PDFs. Their
+  code is public and carries no book text; their output and any parsed tables go to a private campaign
+  folder, and the privacy guard and pre-push scan apply as before.
+- **P6-D3. Advantage is a roll mode, applied on the server.** A roll command may carry `mode` (`adv` or
+  `dis`). The server applies it to the roll's single d20, and advantage meeting disadvantage cancels, as the
+  rules say. A roll with no single d20 refuses a mode. The browser has a sticky Normal, Advantage,
+  Disadvantage switch that goes back to Normal after one d20 roll.
+- **P6-D4. A critical hit doubles the damage dice, on the server.** A damage card may carry `crit: true`;
+  the server rolls twice the dice of every dice term and leaves modifiers alone. An attack card may carry
+  its damage (`damage`: expression, type, magical), and the log offers that damage under the attack, rolled
+  as a crit when the attack was a natural 20 and aimed at the attack's target.
+- **P6-D5. Saving an encounter keeps fields the editor doesn't send.** A PUT without `loot` keeps the
+  file's loot. The editor also shows and edits loot lines.
+- **P6-D6. Initiative can be typed in.** The GM can set any entry's number. A player can type the number
+  for a token they control, once and only while it's blank, for groups that roll physical dice; changing it
+  afterwards goes through the GM, as a rolled number does (review N3).

@@ -202,6 +202,22 @@ Broken into tasks T4.1–T4.14 in `docs/TASKS_dm_suite.md`, with decisions P4-D1
 - Backups and restore, a performance pass, sheets that work on a phone.
 - Exporting codex entries to the print pipeline.
 
+### Phase 6: the table's real tool (L)
+
+Chosen by the owner on 2026-12-18 from a feature and UX audit made after Phase 5 (kept privately, since it
+cites the owner's books). The suite's sheet is the table's live sheet, so sheet work is core.
+
+- 6.1 Fixes: data loss, layout bugs, readable errors, connection loss, initiative entry, crits, advantage.
+- 6.2 Look and layout: one visual system (palette, type, buttons), the table screen at full height with a
+  combat rail, a roll toast on every tab, a turn banner.
+- 6.5 and 6.6 A live sheet: spells known and prepared, class resources, features, equipment and attacks,
+  feats and ability increases; pack classes, subclasses, feats and resources that carry mechanics.
+- 6.3 Monsters in combat: stat blocks from tokens, targeted monster attacks, condition effects on rolls,
+  group saves with advantage and auto-fail, recharge, legendary and lair tracking, spawning encounters.
+- 6.4 Importers: the owner's own books read into private packs. The parsers are public code with no book
+  text; what they produce lives only in private campaign folders.
+- 6.7 Maps and extras: upload, grid alignment, status markers, member management, timers, private reveals.
+
 ## 5. How it's verified
 
 - **TDD** for every rules function, with property tests where inputs vary: modifiers, AC, slot tables,
