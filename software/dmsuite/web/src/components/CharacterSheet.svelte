@@ -120,7 +120,9 @@
     const cls = spellClass || casters[0];
     const q = encodeURIComponent(spellQuery.trim());
     // the class's own list up to the level it learns, filtered on the server before the limit (review S13)
-    const filter = source === "class" ? `&class=${cls}&level_max=${d.spell_limits[cls]?.max_level ?? 9}` : "";
+    // the class's list (or a subclass's `spell_list`); a pack class with no list searches every list (review K4)
+    const lim = d.spell_limits[cls];
+    const filter = source === "class" ? `${lim?.any_list ? "" : `&class=${lim?.list ?? cls}`}&level_max=${lim?.max_level ?? 9}` : "";
     const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40${filter}&q=${q}`);
     if (mine === searchSeq) spellHits = got;
   }
@@ -208,22 +210,82 @@
     lvlClass = s.classes[0].cls;
     await previewLevel();
   }
+  // the level's choices (T6.23, T6.25): an increase or a feat, the named picks, new spells
+  let asiKind = $state<"" | "plus2" | "plus1" | "feat">("");
+  let asiA = $state("");
+  let asiB = $state("");
+  let featPick = $state("");
+  let featAbility = $state("");
+  let picks = $state<Record<string, string[]>>({});
+  let spellPicks = $state<string[]>([]);
+  let spellList = $state<{ slug: string; name: string; level: number }[]>([]);
+  const ABIL_NAME: Record<string, string> = { str: "Strength", dex: "Dexterity", con: "Constitution", int: "Intelligence", wis: "Wisdom", cha: "Charisma" };
+  const featOf = (slug: string) => preview?.feats?.find((f: any) => f.slug === slug);
+  const featChooses = (slug: string) => featOf(slug)?.increase?.from as string[] | undefined;
+  function resetPicks() { asiKind = ""; asiA = ""; asiB = ""; featPick = ""; featAbility = ""; picks = {}; spellPicks = []; }
   async function previewLevel() {
     error = "";
     const sub = subclass ? `&subclass=${encodeURIComponent(subclass)}` : "";
-    try { preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`); }
-    catch (err) { preview = null; error = (err as Error).message; }
+    try {
+      preview = await api("GET", `/api/campaigns/${campaign}/characters/${id}/level-up?cls=${lvlClass}${sub}`);
+      picks = Object.fromEntries((preview.choices ?? []).map((ch: any) => [ch.feature, Array(ch.count).fill("")]));
+      const sp = preview.spells;
+      const n = sp ? sp.new_spells + sp.new_cantrips : 0;
+      spellPicks = Array(n).fill("");
+      spellList = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
+    } catch (err) { preview = null; error = (err as Error).message; }
+  }
+  function advanceBody() {
+    if (!preview?.asi || !asiKind) return null;
+    if (asiKind === "plus2") return asiA ? { abilities: { [asiA]: 2 } } : null;
+    if (asiKind === "plus1") return asiA && asiB && asiA !== asiB ? { abilities: { [asiA]: 1, [asiB]: 1 } } : null;
+    if (!featPick) return null;
+    return { feat: featPick, abilities: featChooses(featPick) && featAbility ? { [featAbility]: featOf(featPick).increase.amount ?? 1 } : {} };
   }
   async function applyLevel() {
     error = "";
+    const choices = Object.entries(picks).flatMap(([feature, xs]) => xs.filter(Boolean).map((choice) => ({ feature, choice })));
     try {
       c = await api("POST", `/api/campaigns/${campaign}/characters/${id}/level-up`,
-                    { cls: lvlClass, version: c.version, subclass: subclass || null });
+                    { cls: lvlClass, version: c.version, subclass: subclass || null, advance: advanceBody(),
+                      choices, spells: spellPicks.filter(Boolean) });
       preview = null;
       subclass = "";
+      resetPicks();
       onChanged?.();
     } catch (err) { error = (err as Error).message; }
   }
+  // an improvement a level left owed (review K1): filled later through its own route, checked as at level-up
+  let owedKind = $state<"" | "plus2" | "plus1" | "feat">("");
+  let owedA = $state("");
+  let owedB = $state("");
+  let owedFeat = $state("");
+  let owedFeatAbility = $state("");
+  let owedFeatFrom = $state<string[] | null>(null);
+  let owedAmount = $state(1);
+  let featList = $state<{ slug: string; name: string }[]>([]);
+  async function loadFeats() {
+    if (!featList.length) featList = await api("GET", `/api/campaigns/${campaign}/compendium?kind=feat&limit=200`);
+  }
+  async function pickOwedFeat() {
+    owedFeatAbility = ""; owedFeatFrom = null;
+    if (!owedFeat) return;
+    const f = await api("GET", `/api/campaigns/${campaign}/compendium/feat/${owedFeat}`);
+    const inc = f.data.ability_increase;
+    if (inc && Array.isArray(inc.from)) { owedFeatFrom = inc.from; owedAmount = inc.amount ?? 1; }
+  }
+  function fillOwed(o: { cls: string; level: number }) {
+    const body: any = { cls: o.cls, level: o.level, abilities: {} };
+    if (owedKind === "plus2" && owedA) body.abilities = { [owedA]: 2 };
+    else if (owedKind === "plus1" && owedA && owedB) body.abilities = { [owedA]: 1, [owedB]: 1 };
+    else if (owedKind === "feat" && owedFeat) { body.feat = owedFeat; if (owedFeatAbility) body.abilities = { [owedFeatAbility]: owedAmount }; }
+    act("/advances", body).then(() => { if (!error) { owedKind = ""; owedA = ""; owedB = ""; owedFeat = ""; } });
+  }
+  // tools and languages the player picked (beyond race and background)
+  let newLang = $state("");
+  let newTool = $state("");
+  const sourceLine = (a: string) => (d?.ability_sources ?? []).filter((x: any) => x.ability === a)
+    .map((x: any) => `+${x.amount} ${x.from}`).join(", ");
   const pips = (n: number, used: number) => Array.from({ length: n }, (_, i) => i < n - used);
 </script>
 
@@ -236,7 +298,7 @@
       </div>
     {/if}
     <header class="row head">
-      <h3>{s.name}</h3><span class="muted">{d.class_line} · {s.race}</span>
+      <h3>{s.name}</h3><span class="muted">{d.class_line} · {d.race_name ?? s.race}</span>
       <span class="grow"></span>
       <span class="insp" data-testid="insp">
         {#if s.inspiration}
@@ -373,6 +435,7 @@
             <span class="small-text" title={lim.why}>{lim.kind === "prepared" ? "prepared" : "known"} {lim.count}{lim.max !== null ? ` of ${lim.max}` : ""}</span>
             {#if lim.cantrips_max}<span class="small-text">cantrips {lim.cantrips} of {lim.cantrips_max}</span>{/if}
             {#if lim.why}<span class="muted small-text">({lim.why})</span>{/if}
+            {#if lim.note}<span class="muted small-text" data-testid={`spell-note-${cls}`}>{lim.note}</span>{/if}
           </div>
         {/each}
         {#if d.slots.length || d.pact.slots}
@@ -467,18 +530,24 @@
           {@const sm = d.roll_modes?.saves?.[a]}
           <div class="line">
             <button class="ghost" onclick={() => r(`d20${signed(d.mods[a])}`, `${a.toUpperCase()} check`, "check", cm)}>
-              {a.toUpperCase()} {s.abilities[a]} ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+              {a.toUpperCase()} <span title={sourceLine(a) ? `${s.abilities[a]} base, ${sourceLine(a)}` : undefined} data-testid={`score-${a}`}>{d.abilities?.[a] ?? s.abilities[a]}{#if sourceLine(a)}<sup aria-hidden="true">↑</sup><span class="visually-hidden">, raised: {sourceLine(a)}</span>{/if}</span> ({signed(d.mods[a])}){#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
             <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
                     data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
         <p class="muted">Passive Perception {d.passive_perception}</p>
+        {#if isGm}
+          <!-- review K5: the server converts the stored scores so the numbers don't move -->
+          <label class="small-text" title="On: the stored scores are base scores and the race's bonuses are added; switching converts them">
+            <input type="checkbox" checked={!!s.base_abilities} data-testid="base-abilities"
+              onchange={(e) => save((sh) => (sh.base_abilities = (e.target as HTMLInputElement).checked))} /> base scores (race adds its bonuses)</label>
+        {/if}
       </section>
       <section>
         <h4>Skills</h4>
         {#each Object.entries(d.skills) as [k, v]}
           <button class="ghost skill" onclick={() => r(`d20${signed(v as number)}`, skillName(k), "check", cm)} data-testid={`skill-${k}`}>
-            <span>{skillName(k)}{s.skills[k] && s.skills[k] !== "none" ? " ●" : ""}</span>
+            <span>{skillName(k)}{(d.skill_prof ? d.skill_prof[k] : s.skills[k] && s.skills[k] !== "none") ? (d.skill_prof?.[k] === "expertise" ? " ●●" : " ●") : ""}</span>
             {#if cm?.why}<span class="why inline" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}<span>{signed(v as number)}</span>
           </button>
         {/each}
@@ -519,6 +588,69 @@
             <option value="">normal</option><option value="resistances">resistant</option>
             <option value="immunities">immune</option><option value="vulnerabilities">vulnerable</option></select></label>
         {/each}
+      </div>
+    </details>
+
+    <!-- what race, background and level-ups gave (T6.23-T6.25): the server works them out from the records -->
+    <details class="fold" open data-testid="sheet-gains">
+      <summary><b>Feats, proficiencies and languages</b>
+        <span class="muted">{[d.size, ...(d.feats ?? []).map((f: any) => f.name)].filter(Boolean).join(" · ")}</span></summary>
+      {#each d.owed ?? [] as o (o.cls + o.level)}
+        <fieldset class="lvl-pick owed" data-testid={`owed-${o.cls}-${o.level}`}>
+          <legend>{o.text} <span class="muted small-text">{o.cls} {o.level}</span></legend>
+          <select bind:value={owedKind} aria-label="Increase or feat" data-testid="owed-kind" onchange={loadFeats}>
+            <option value="">choose</option><option value="plus2">+2 to one ability</option>
+            <option value="plus1">+1 to two abilities</option><option value="feat">a feat</option></select>
+          {#if owedKind === "plus2" || owedKind === "plus1"}
+            <select bind:value={owedA} aria-label="Ability to raise" data-testid="owed-a"><option value="">ability</option>
+              {#each ABIL as a}<option value={a} disabled={d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+          {/if}
+          {#if owedKind === "plus1"}
+            <select bind:value={owedB} aria-label="Second ability to raise" data-testid="owed-b"><option value="">ability</option>
+              {#each ABIL as a}<option value={a} disabled={a === owedA || d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+          {/if}
+          {#if owedKind === "feat"}
+            <select bind:value={owedFeat} aria-label="Feat" data-testid="owed-feat" onchange={pickOwedFeat}><option value="">choose a feat</option>
+              {#each featList as f}<option value={f.slug}>{f.name}</option>{/each}</select>
+            {#if owedFeatFrom}
+              <select bind:value={owedFeatAbility} aria-label="Ability the feat raises" data-testid="owed-feat-ability"><option value="">ability</option>
+                {#each owedFeatFrom as a}<option value={a}>{ABIL_NAME[a]}</option>{/each}</select>
+            {/if}
+          {/if}
+          <button class="small" onclick={() => fillOwed(o)} data-testid="owed-take">Take it</button>
+        </fieldset>
+      {/each}
+      <div class="gains">
+        {#if d.feats?.length}
+          <div data-testid="sheet-feats"><h5>Feats</h5>
+            {#each d.feats as f (f.cls + f.level)}
+              <details class="feature"><summary>{f.name} <span class="muted small-text">{f.cls} {f.level}</span></summary>
+                {#each f.desc as para}<p class="small-text">{para}</p>{/each}</details>
+            {/each}</div>
+        {/if}
+        {#if d.ability_sources?.length}
+          <div data-testid="sheet-increases"><h5>Increases</h5>
+            <ul class="plain">{#each d.ability_sources as x}<li class="small-text">{x.ability.toUpperCase()} +{x.amount} <span class="muted">{x.from}</span></li>{/each}</ul></div>
+        {/if}
+        {#if d.choices?.length}
+          <div data-testid="sheet-choices"><h5>Choices</h5>
+            <ul class="plain">{#each d.choices as ch}<li class="small-text">{ch.text} <span class="muted">{ch.cls} {ch.level}</span></li>{/each}</ul></div>
+        {/if}
+        {#if d.traits?.length}
+          <div data-testid="sheet-traits"><h5>Traits</h5><p class="small-text">{d.traits.join(", ")}</p></div>
+        {/if}
+        <div data-testid="sheet-languages"><h5>Languages</h5>
+          <p class="small-text">{(d.languages ?? []).join(", ") || "none listed"}</p>
+          <form class="row" onsubmit={(e) => { e.preventDefault(); const v = newLang.trim(); if (v) { newLang = ""; save((sh) => (sh.languages = [...(sh.languages ?? []), v])); } }}>
+            <input bind:value={newLang} placeholder="Add a language" aria-label="Add a language" data-testid="lang-new" />
+            <button class="small" data-testid="lang-add">Add</button></form>
+        </div>
+        <div data-testid="sheet-tools"><h5>Tools</h5>
+          <p class="small-text">{(d.tools ?? []).join(", ") || "none listed"}</p>
+          <form class="row" onsubmit={(e) => { e.preventDefault(); const v = newTool.trim(); if (v) { newTool = ""; save((sh) => (sh.tools = [...(sh.tools ?? []), v])); } }}>
+            <input bind:value={newTool} placeholder="Add a tool" aria-label="Add a tool proficiency" data-testid="tool-new" />
+            <button class="small" data-testid="tool-add">Add</button></form>
+        </div>
       </div>
     </details>
 
@@ -564,7 +696,7 @@
         <button class="small" onclick={startLevel} data-testid="lvl-start">Level up…</button>
       {:else}
         <div class="row">
-          <select bind:value={lvlClass} aria-label="Class for the new level" onchange={() => { subclass = ""; previewLevel(); }} data-testid="lvl-class">
+          <select bind:value={lvlClass} aria-label="Class for the new level" onchange={() => { subclass = ""; resetPicks(); previewLevel(); }} data-testid="lvl-class">
             {#each classOptions as o}<option value={o.slug}>{o.name}</option>{/each}
           </select>
           <span>→ level {preview.new_level}, +{preview.hp_gain} HP{preview.pb_change ? `, proficiency +${preview.pb_change}` : ""}
@@ -577,13 +709,56 @@
           <select bind:value={subclass} onchange={previewLevel} aria-label="Subclass" data-testid="lvl-subclass"><option value="">choose a subclass</option>
             {#each preview.subclass_options as o}<option value={o.slug}>{o.name}</option>{/each}</select>
         {/if}
+        {#if preview.asi}
+          <fieldset class="lvl-pick" data-testid="lvl-asi"><legend>Ability score improvement</legend>
+            <select bind:value={asiKind} aria-label="Increase or feat" data-testid="lvl-asi-kind">
+              <option value="">decide later (owed on the sheet)</option><option value="plus2">+2 to one ability</option>
+              <option value="plus1">+1 to two abilities</option><option value="feat">a feat</option></select>
+            {#if asiKind === "plus2" || asiKind === "plus1"}
+              <select bind:value={asiA} aria-label="Ability to raise" data-testid="lvl-asi-a"><option value="">ability</option>
+                {#each ABIL as a}<option value={a} disabled={preview.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({preview.abilities?.[a]})</option>{/each}</select>
+            {/if}
+            {#if asiKind === "plus1"}
+              <select bind:value={asiB} aria-label="Second ability to raise" data-testid="lvl-asi-b"><option value="">ability</option>
+                {#each ABIL as a}<option value={a} disabled={a === asiA || preview.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({preview.abilities?.[a]})</option>{/each}</select>
+            {/if}
+            {#if asiKind === "feat"}
+              <select bind:value={featPick} aria-label="Feat" data-testid="lvl-feat" onchange={() => (featAbility = "")}><option value="">choose a feat</option>
+                {#each preview.feats as f}<option value={f.slug} disabled={!f.ok}>{f.name}{f.ok ? "" : ` (${f.why})`}</option>{/each}</select>
+              {#if featChooses(featPick)}
+                <select bind:value={featAbility} aria-label="Ability the feat raises" data-testid="lvl-feat-ability"><option value="">ability</option>
+                  {#each featChooses(featPick) ?? [] as a}<option value={a}>{ABIL_NAME[a]}</option>{/each}</select>
+              {/if}
+              {#if featOf(featPick)?.desc?.length}<p class="muted small-text">{featOf(featPick).desc[0]}</p>{/if}
+            {/if}
+          </fieldset>
+        {/if}
+        {#each preview.choices ?? [] as ch (ch.feature)}
+          <fieldset class="lvl-pick" data-testid={`lvl-choice-${ch.feature}`}><legend>{ch.name}{ch.count > 1 ? ` (pick ${ch.count})` : ""}</legend>
+            {#each picks[ch.feature] ?? [] as _, i}
+              <select bind:value={picks[ch.feature][i]} aria-label={`${ch.name} ${i + 1}`} data-testid={`lvl-choice-${ch.feature}-${i}`}>
+                <option value="">choose</option>
+                {#each ch.options as o}<option value={o.slug} disabled={picks[ch.feature].some((x, j) => j !== i && x === o.slug)}>{o.name}</option>{/each}</select>
+            {/each}
+          </fieldset>
+        {/each}
+        {#if spellPicks.length}
+          <fieldset class="lvl-pick" data-testid="lvl-spells"><legend>New {preview.spells.cls} spells
+            ({[preview.spells.new_cantrips ? `${preview.spells.new_cantrips} cantrip${preview.spells.new_cantrips > 1 ? "s" : ""}` : "",
+               preview.spells.new_spells ? `${preview.spells.new_spells} spell${preview.spells.new_spells > 1 ? "s" : ""} up to level ${preview.spells.max_level}` : ""].filter(Boolean).join(", ")})</legend>
+            {#each spellPicks as _, i}
+              <select bind:value={spellPicks[i]} aria-label={`New spell ${i + 1}`} data-testid={`lvl-spell-${i}`}><option value="">choose later</option>
+                {#each spellList.filter((h) => !onSheet(h.slug)) as h}<option value={h.slug} disabled={spellPicks.some((x, j) => j !== i && x === h.slug)}>{h.name} ({h.level ? `level ${h.level}` : "cantrip"})</option>{/each}</select>
+            {/each}
+          </fieldset>
+        {/if}
         <div class="row">
           <!-- when the level isn't due, Apply says it's the GM's call (T6.15); the server allows it either way -->
           {#if preview.advancement && !preview.advancement.ready}
             <button class="small" onclick={applyLevel} title="The level isn't due yet; take it only if your GM says so"
                     data-testid="lvl-apply">Apply anyway (GM's say-so)</button>
           {:else}<button class="small primary" onclick={applyLevel} data-testid="lvl-apply">Apply</button>{/if}
-          <button class="small ghost" onclick={() => (preview = null)}>Cancel</button>
+          <button class="small ghost" onclick={() => { preview = null; resetPicks(); }}>Cancel</button>
         </div>
       {/if}
     </section>
@@ -679,6 +854,13 @@
   .conds { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
   .fold { border-top: 1px solid var(--hairline); padding-top: var(--s2); }
   .feature { margin-left: var(--s3); }
+  .gains { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s2) var(--s3); }
+  .gains h5 { margin: var(--s2) 0 0.2rem; }
+  .gains p { margin: 0 0 0.3rem; }
+  .plain { list-style: none; margin: 0; padding: 0; }
+  .lvl-pick { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; border: 1px solid var(--hairline);
+              border-radius: var(--r-panel); margin: var(--s2) 0; }
+  .lvl-pick select { max-width: 100%; }
   .feature p { margin: 0.2rem 0 0.4rem; }
   .item { flex-wrap: wrap; }
   textarea { width: 100%; }

@@ -126,6 +126,90 @@ helper can come later behind a setting that's off by default.
   type, payload JSON, visibility)
 - `fog_memory` (scene, player, explored polygon)
 
+### Pack mechanics (T6.21–T6.25)
+
+A pack is `packs/<name>.yaml` in the campaign folder. Its class, subclass, feat, race, subrace and background
+entries can carry the keys below, and the engine (`rules5e/classes.py`) reads them the same way it reads the
+bundled SRD data, so a pack class levels up with features, resources and increases like an SRD one. Every key
+is optional, and an entry in the SRD's own shape still loads. A pack entry with the same kind and slug as an
+SRD entry replaces it, and keeps the SRD rules for any key it leaves out. The schema is checked when the pack
+loads (`rules5e/packschema.py`): a bad key keeps the entry out and shows a readable line on the pack status,
+such as `homebrew.yaml entry 3 (class test-warden): resources[1].refill must be short, long or long_part_short`.
+Sheets only see packs marked `audience: all`.
+
+- **class:** `hit_die` (4 to 12), `saves` (two abilities), `subclass_level`, `asi_levels`, `features` (each
+  with `level`, `name`, `desc`, an optional `slug`, and an optional `choose` with `count` and `options`),
+  `resources`, `multiclass` (`{wis: 13}`, or `{any: {str: 13, dex: 13}}`), `spellcasting_type` (`full`,
+  `half`, `half_round_up`, `third`, `pact`), `spellcasting_ability`, `cantrips_known` and `spells_known` (tables
+  by level) or `prepares` (`{ability: int, divisor: 2}`).
+- **subclass:** `class` (required), `features`, `resources`, `spellcasting_type`, `spellcasting_ability`, and
+  for a subclass that makes its class a caster `spell_list` (the class whose list it learns from, such as
+  wizard), `cantrips_known`, `spells_known` or `prepares`. A third-caster subclass gets slots once it's chosen;
+  without a `spell_list` any class's list is allowed, and the sheet says so.
+- **choice options** may carry `requires` (`{level: 5, feature: some-option, spell: some-spell}`), checked when
+  offered and when taken, as the SRD's invocation prerequisites are.
+- **resource:** `id`, `name`, `max` (a number, a table by level, or `{ability: cha, min: 1}`), `refill`
+  (`short`, `long` or `long_part_short` with `short_regain`), and optionally `level` (the first class level it
+  appears at), `die` (a die or a table of dice by level), `unit` and `detail`. A subclass resource counts its
+  class's level.
+- **feat:** `desc`, `prerequisites` (`{str: 13}`), `ability_increase` (`{str: 1}`, or
+  `{from: [int, wis], amount: 1}` for the player to pick), `hp_per_level`, `initiative`, and `passive`
+  (`{perception: 5}`, also `investigation` and `insight`).
+- **race and subrace:** `ability_bonuses` (`{dex: 2}`), `ability_bonus_options`
+  (`{choose: 2, from: [str, dex, con], amount: 1}`), `size`, `speed`, `darkvision`, `languages`, `traits`,
+  `skills` and `tools`. A subrace names its `race` and adds to it.
+- **background:** `skills`, `tools` and `languages`.
+
+An invented example (no book content, as every pack in the public repo's tests):
+
+```yaml
+pack: homebrew
+audience: all
+entries:
+  - kind: class
+    slug: test-warden
+    name: Test Warden
+    data:
+      hit_die: 10
+      saves: [con, wis]
+      subclass_level: 2
+      asi_levels: [4, 8, 12, 16, 19]
+      multiclass: {wis: 13}
+      features:
+        - {level: 1, name: Watchful Start, desc: "You notice what others miss."}
+        - level: 2
+          name: Warden Style
+          choose: {count: 1, options: [{slug: style-a, name: Style A}, {slug: style-b, name: Style B}]}
+      resources:
+        - {id: vigil, name: Vigil, max: {1: 2, 6: 3}, refill: short}
+        - {id: focus, name: Focus, max: {ability: wis, min: 1}, refill: long, die: {1: d6, 11: d8}}
+  - kind: subclass
+    slug: test-warden-path
+    name: Test Warden Path
+    data:
+      class: test-warden
+      features: [{level: 2, name: Path Gift, desc: "A gift of the path."}]
+      resources: [{id: path-dice, name: Path dice, max: {2: 4, 10: 5}, die: d8, refill: short}]
+  - kind: feat
+    slug: sturdy
+    name: Sturdy
+    data: {desc: "Two more hit points per level.", hp_per_level: 2}
+  - kind: race
+    slug: test-lineage
+    name: Test Lineage
+    data: {ability_bonuses: {dex: 2, wis: 1}, size: Small, speed: 25, darkvision: 60,
+           languages: [common, Test Tongue], traits: [Quiet Step], skills: [stealth]}
+```
+
+The sheet stores what the player decided: `advances` (an increase or a feat at an ASI level, or one owed with
+`pending: true` until the player fills it through `POST .../advances`), `choices`
+(`{cls, level, feature, choice}` for each named pick), `bonus_choices` (a race's ability choice), and the
+extra `languages` and `tools`. A sheet carries `base_abilities: true` when its scores are base scores, which
+the builder sets on every new character, so racial bonuses and the race's and background's skills apply on
+top. A sheet stored before 6.6 doesn't have the flag and keeps its typed scores (P6-D8). A GM can switch the flag
+on the sheet; the server then takes the race's bonuses off the stored scores (or puts them back), so the
+derived numbers stay where they were.
+
 ## 4. Phases
 
 Each phase ends with something usable at the table and a recorded verification. Sizes are rough:

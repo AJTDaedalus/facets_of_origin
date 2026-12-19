@@ -118,14 +118,18 @@ def max_spell_level(cls: str, level: int, ctype: str | None) -> int:
     if ctype == "pact" or cls == "warlock":
         return R.pact_slots(level)[1]             # a pack's pact class follows the warlock table (review S14)
     kw = {"full_casters": {cls}} if ctype == "full" else {"half_casters": {cls}} if ctype == "half" else \
-        {"third_casters": {cls}} if ctype == "third" else {}
+        {"third_casters": {cls}} if ctype == "third" else {"round_up_casters": {cls}} if ctype == "half_round_up" else {}
     return len(R.spell_slots({cls: level}, **kw)) if (kw or cls in R.FULL_CASTERS | R.HALF_CASTERS) else 0
 
 
-def spell_limits(classes: dict[str, int], abilities: dict, ctypes: dict[str, str | None] | None = None) -> dict:
+def spell_limits(classes: dict[str, int], abilities: dict, ctypes: dict[str, str | None] | None = None,
+                 rules: dict[str, dict] | None = None) -> dict:
     """Per casting class: whether it prepares or knows its spells, the limit and how it's worked out, the
-    cantrips allowed, and the highest spell level it learns."""
+    cantrips allowed, and the highest spell level it learns. A pack class gives its tables through `rules`
+    (rules5e.classes): `cantrips_known` and `spells_known` by level, or `prepares` (T6.22)."""
+    from dmsuite.rules5e.classes import by_level
     ctypes = ctypes or {}
+    rules = rules or {}
     out = {}
     for cls, level in classes.items():
         ability = R.SPELL_ABILITY.get(cls)
@@ -133,14 +137,29 @@ def spell_limits(classes: dict[str, int], abilities: dict, ctypes: dict[str, str
         if not ability and not ctype:
             continue
         cantrips, known = _known_table(cls, level)
+        own = rules.get(cls) or {}
+        if cantrips is None and own.get("cantrips_known"):
+            cantrips = by_level(own["cantrips_known"], level, 0)
+        if known is None and own.get("spells_known"):
+            known = by_level(own["spells_known"], level, 0)
+        prep = PREPARED.get(cls) or ((own["prepares"]["ability"], int(own["prepares"].get("divisor", 1)))
+                                     if own.get("prepares") and cls not in R.SPELL_ABILITY else None)
         top = max_spell_level(cls, level, ctype or ("pact" if cls == "warlock" else None))
         row = {"cantrips_max": cantrips or 0, "max_level": top}
-        if cls in PREPARED:
-            ab, div = PREPARED[cls]
+        # whose list the class learns from (review K4): its own, a subclass's `spell_list`, or any with a note
+        if cls in R.SPELL_ABILITY:
+            row["list"] = cls
+        elif own.get("spell_list"):
+            row["list"] = str(own["spell_list"])
+        else:
+            row.update(list=cls, any_list=True,
+                       note="the pack names no spell list for this class, so any class's list is allowed")
+        if prep:
+            ab, div = prep
             m = R.ability_mod(abilities[ab])
             base = level // div
             row.update(kind="prepared", max=0 if top == 0 else max(1, base + m),
-                       why=(f"{cls} level {level}{' halved' if div == 2 else ''} {'+' if m >= 0 else '−'} "
+                       why=(f"{cls} level {level}{' halved' if div == 2 else ' divided by 3' if div == 3 else ''} {'+' if m >= 0 else '−'} "
                             f"{ABBR[ab]} {abs(m)}") if top else f"{cls}s prepare spells from level 2")
         elif known is not None:
             row.update(kind="known", max=known, why=f"the {cls} table at level {level}")
@@ -215,8 +234,9 @@ def check_spells(sheet, look, casting: list[str], limits: dict, old=None) -> Non
         listed = _classes_of(data)
         if sp.source == "subclass":                    # a domain or oath list may hold other classes' spells
             continue
-        if listed and cls not in listed:
-            raise SheetError(f"{name} isn't on the {cls} spell list")
+        own_list = limits[cls].get("list", cls)
+        if listed and not limits[cls].get("any_list") and own_list not in listed:
+            raise SheetError(f"{name} isn't on the {own_list} spell list")
         lvl, top = int(data.get("level", 0)), limits[cls]["max_level"]
         if lvl > top:
             level = {c.cls: c.level for c in sheet.classes}[cls]
@@ -507,35 +527,22 @@ def roll_modes(conditions: list[str], exhaustion: int = 0) -> dict:
 
 
 # --- features and equipment (T6.19) -------------------------------------------------------------------------
-@lru_cache(maxsize=None)
-def _feature_rows() -> dict[tuple[str, str | None], list[tuple[int, dict]]]:
-    desc = {f["index"]: f.get("desc", []) for f in R._srd("Features")}
-    out: dict = {}
-    for lv in R._srd("Levels"):
-        key = (lv["class"]["index"], (lv.get("subclass") or {}).get("index"))
-        for f in lv.get("features", []):
-            out.setdefault(key, []).append((lv["level"], {"slug": f["index"], "name": f["name"],
-                                                           "desc": desc.get(f["index"], [])}))
-    return out
-
-
-@lru_cache(maxsize=None)
-def _subclass_names() -> dict[str, str]:
-    return {s["index"]: s["name"] for s in R._srd("Subclasses")}
-
-
-def features(sheet_classes, info: dict) -> list[dict]:
-    """Class and subclass features up to each class's level, from the SRD, in level order. Ability score
-    improvements are left out: they're choices, shown at level-up."""
+def features(sheet_classes, info: dict, look=None) -> list[dict]:
+    """Class and subclass features up to each class's level, from the SRD or a pack through the same rules
+    (rules5e.classes, T6.21), in level order. Ability score improvements are left out: they're choices, shown
+    at level-up."""
+    from dmsuite.rules5e import classes as C
     out = []
     for c in sheet_classes:
         cname = info.get(c.cls, {}).get("name") or c.cls.title()
-        keys = [((c.cls, None), cname)] + ([((c.cls, c.subclass), _subclass_names().get(c.subclass, c.subclass))]
-                                           if c.subclass else [])
-        for key, source in keys:
-            for lvl, f in _feature_rows().get(key, []):
-                if lvl <= c.level and "ability-score-improvement" not in f["slug"]:
-                    out.append({**f, "level": lvl, "cls": c.cls, "source": source})
+        sub = C.subclass_rules(c.subclass, look) if c.subclass else {}
+        keys = [(C.class_rules(c.cls, look).get("features", []), cname)] + \
+            ([(sub.get("features", []), sub.get("name") or c.subclass)] if c.subclass else [])
+        for rows, source in keys:
+            for f in rows:
+                if f["level"] <= c.level and "ability-score-improvement" not in f["slug"]:
+                    out.append({"slug": f["slug"], "name": f["name"], "desc": f["desc"], "level": f["level"],
+                                "cls": c.cls, "source": source})
     out.sort(key=lambda f: (f["level"], f["cls"]))
     return out
 
@@ -594,7 +601,7 @@ def versatile(abilities: dict, data: dict, magic: int = 0, monk_level: int = 0) 
     return two["damage_dice"] + (f"+{dmg}" if dmg > 0 else f"{dmg}" if dmg < 0 else "")
 
 
-def carried(sheet, look) -> dict:
+def carried(sheet, look, strength: int | None = None) -> dict:
     """Pounds carried (the inventory, worn armour, a shield and the weapons) against Str × 15."""
     def weight(slug):
         return float((look.get("equipment", slug) or {}).get("weight") or 0)
@@ -603,4 +610,4 @@ def carried(sheet, look) -> dict:
     total += weight("shield") if sheet.shield else 0
     total += sum(weight(w.slug) for w in sheet.weapons)
     total = round(total, 2)
-    return {"weight": int(total) if total == int(total) else total, "capacity": sheet.abilities["str"] * 15}
+    return {"weight": int(total) if total == int(total) else total, "capacity": (strength or sheet.abilities["str"]) * 15}

@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
+from dmsuite.rules5e import classes as C
 from dmsuite.rules5e import core as R
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 
@@ -85,6 +86,49 @@ class Spell(BaseModel):
         return out
 
 
+Ability = Literal["str", "dex", "con", "int", "wis", "cha"]
+
+
+class Advance(BaseModel):
+    """An ability score improvement taken at a class level (T6.23): +2 to one score or +1 to two, or a feat
+    (with the score it raises, when the feat lets the player pick)."""
+    cls: str = Field(min_length=1, max_length=64)
+    level: int = Field(ge=1, le=20)
+    abilities: dict[Ability, int] = {}
+    feat: str | None = Field(None, max_length=64)
+    pending: bool = False                     # review K1: the level gave it, the player hasn't picked yet
+
+    @field_validator("abilities")
+    @classmethod
+    def _small(cls, v):
+        if any(not 1 <= n <= 3 for n in v.values()):
+            raise ValueError("an increase is +2, or +1 and +1")
+        return v
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        out = handler(self)
+        if not self.abilities:
+            out.pop("abilities", None)
+        if self.feat is None:
+            out.pop("feat", None)
+        if not self.pending:
+            out.pop("pending", None)
+        return out
+
+
+class Choice(BaseModel):
+    """A named choice a level asked for (T6.25): a fighting style, expertise, an invocation, a pack option."""
+    cls: str = Field(min_length=1, max_length=64)
+    level: int = Field(ge=1, le=20)
+    feature: str = Field(min_length=1, max_length=80)
+    choice: str = Field(min_length=1, max_length=80)
+
+
+# T6.23-T6.25 fields; a sheet stored before them is stored and sent as it was, without these keys
+NEW_KEYS = {"base_abilities": False, "bonus_choices": {}, "advances": [], "choices": [], "languages": [], "tools": []}
+
+
 class Sheet(BaseModel):
     model_config = {"extra": "ignore"}           # a client can't smuggle in "derived" or anything else
 
@@ -131,6 +175,37 @@ class Sheet(BaseModel):
     # T6.18: uses spent of the derived class resources, by resource id; the maxima are derived (P6-D8)
     class_resources_used: dict[str, int] = Field({}, max_length=40)
     inspiration: bool = False                                  # T6.20: the GM grants it, the player spends it
+    # T6.24: True when `abilities` are base scores, so the race's bonuses (and the background's and race's
+    # skills) apply on top. Sheets stored before this change don't have it and keep their typed scores.
+    base_abilities: bool = False
+    bonus_choices: dict[Ability, int] = {}                     # a race's ability choice (a +1 to two, say)
+    advances: list[Advance] = Field([], max_length=20)         # T6.23: increases and feats, from level-up
+    choices: list[Choice] = Field([], max_length=60)           # T6.25: named choices, from level-up
+    languages: list[str] = Field([], max_length=30)            # T6.24: picked beyond what race and background give
+    tools: list[str] = Field([], max_length=30)
+
+    @field_validator("languages", "tools")
+    @classmethod
+    def _names(cls, v):
+        v = [" ".join(str(x).split()) for x in v]
+        if any(not x or len(x) > 60 for x in v):
+            raise ValueError("each entry is 1 to 60 characters")
+        return list(dict.fromkeys(v))
+
+    @field_validator("bonus_choices")
+    @classmethod
+    def _bonus(cls, v):
+        if any(not 1 <= n <= 2 for n in v.values()):
+            raise ValueError("a chosen racial bonus is +1 or +2")
+        return v
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        out = handler(self)
+        for k, empty in NEW_KEYS.items():
+            if out.get(k) == empty:
+                out.pop(k, None)
+        return out
 
     @field_validator("class_resources_used")
     @classmethod
@@ -183,6 +258,7 @@ class Lookup:
 
     def __init__(self, srd, packs=None, campaign_id: int | None = None):
         self.srd, self.packs, self.cid = srd, packs, campaign_id
+        self.cache: dict = {}                    # class rules read during this request (rules5e.classes)
 
     def get(self, kind: str, slug: str) -> dict | None:
         if self.packs is not None:
@@ -192,19 +268,22 @@ class Lookup:
         e = self.srd.get(kind, slug)
         return e["data"] if e else None
 
+    def all(self, kind: str) -> list[tuple[str, dict]]:
+        """Every entry of a kind a sheet can see, a pack entry replacing the SRD one of the same slug, by name."""
+        slugs = self.srd.slugs(kind)              # every one, not a search's first 200 (review K11)
+        if self.packs is not None:
+            slugs |= self.packs.index.slugs(kind, campaign_id=self.cid, gm=False)
+        rows = [(slug, self.get(kind, slug) or {}) for slug in slugs]
+        return sorted(rows, key=lambda r: str(r[1].get("name", r[0])).lower())
+
 
 class SheetError(ValueError):
     pass
 
 
-def _caster_type(cls: str, data: dict) -> str | None:
-    if cls in R.FULL_CASTERS:
-        return "full"
-    if cls in R.HALF_CASTERS:
-        return "half"
-    if cls == "warlock":
-        return "pact"
-    return data.get("spellcasting_type")
+def _ctypes(sheet: "Sheet", look: "Lookup") -> dict[str, str | None]:
+    """Each class's caster type: the class's own, or its subclass's once chosen (T6.22)."""
+    return {c.cls: C.caster_type(c.cls, c.subclass, look) for c in sheet.classes}
 
 
 def subclass_belongs(look: Lookup, cls: str, subclass: str) -> bool:
@@ -223,6 +302,19 @@ def check_references(sheet: Sheet, look: Lookup) -> None:
             raise SheetError(f"{c.subclass!r} isn't a {c.cls} subclass")
     if look.get("race", sheet.race) is None and look.get("subrace", sheet.race) is None:
         raise SheetError(f"unknown race {sheet.race!r}")
+    if sheet.bonus_choices:
+        race = C.race_of(sheet.race, look)
+        name = race.get("name") or sheet.race
+        opts = C.bonus_options(race)
+        if not opts:
+            raise SheetError(f"{name} has no ability choices")
+        count, allowed, amount = opts
+        if len(sheet.bonus_choices) != count or any(n != amount for n in sheet.bonus_choices.values()):
+            raise SheetError(f"{name} picks {C.NUMBER_WORDS.get(count, count)} ability increase"
+                             f"{'s' if count != 1 else ''} of +{amount}")
+        bad = [a for a in sheet.bonus_choices if a not in allowed]
+        if bad:
+            raise SheetError(f"{name} can't raise {', '.join(C.ABBR[a] for a in bad)} this way")
     if sheet.armor:
         a = look.get("equipment", sheet.armor)
         if not a or not a.get("armor_class") or a.get("armor_category") == "Shield":
@@ -238,53 +330,131 @@ def check_choices(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
     most three attuned items. Raises SheetError with the reason."""
     from dmsuite.rules5e import play as P
     classes = {c.cls: c.level for c in sheet.classes}
-    info = {c: look.get("class", c) or {} for c in classes}
-    ctypes = {c: _caster_type(c, info[c]) for c in classes}
-    limits = P.spell_limits(classes, sheet.abilities, ctypes)
+    ab, _ = C.scores(sheet, look)
+    limits = P.spell_limits(classes, ab, _ctypes(sheet, look), {c.cls: C.casting_rules(c, look) for c in sheet.classes})
     casting = [c for c in classes if c in limits]
     P.check_spells(sheet, look, casting, limits, old)
     P.check_attunement(sheet, old)
+    check_advances(sheet, look, old)
+    old_choices = {(c.cls, c.feature, c.choice) for c in old.choices} if old else set()
+    for ch in sheet.choices:
+        if (ch.cls, ch.feature, ch.choice) not in old_choices:
+            why = C.check_choice(sheet, ch, look)
+            if why:
+                raise SheetError(why)
+
+
+def check_advances(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
+    """Increases and feats (T6.23): one per ASI level the class has reached, +2 or +1 and +1, no score
+    past 20, a known feat whose prerequisite the scores before it meet. Only new records are checked, so a
+    lower score later doesn't trap a sheet that was right."""
+    levels = {c.cls: c.level for c in sheet.classes}
+    seen = set()
+    before = old.advances if old else []
+    trial = sheet.model_copy(update={"advances": []})
+    for adv in sheet.advances:
+        key = (adv.cls, adv.level)
+        if key in seen:
+            raise SheetError(f"{adv.cls} level {adv.level} can't take an improvement twice")
+        seen.add(key)
+        if adv not in before:
+            if adv.cls not in levels:
+                raise SheetError(f"{sheet.name} has no {adv.cls} levels")
+            if adv.level > levels[adv.cls]:
+                raise SheetError(f"{adv.cls} level {adv.level} is above {sheet.name}'s {adv.cls} level {levels[adv.cls]}")
+            if adv.level not in (C.class_rules(adv.cls, look).get("asi_levels") or []):
+                raise SheetError(f"{adv.cls} level {adv.level} isn't an ability score improvement level")
+            now, _ = C.scores(trial, look)
+            if adv.pending:
+                if adv.feat or adv.abilities:
+                    raise SheetError("an owed improvement carries no pick; fill it to record one")
+            elif adv.feat:
+                feat = look.get("feat", adv.feat)
+                if feat is None:
+                    raise SheetError(f"unknown feat {adv.feat!r}")
+                fname = feat.get("name", adv.feat)
+                short = C.prereq_problems(feat, now)
+                if short:
+                    raise SheetError(f"{fname} needs {' and '.join(short)}")
+                inc = feat.get("ability_increase")
+                if isinstance(inc, dict) and "from" in inc:
+                    amount = int(inc.get("amount", 1))
+                    if len(adv.abilities) != 1 or any(a not in inc["from"] or n != amount
+                                                       for a, n in adv.abilities.items()):
+                        raise SheetError(f"{fname} raises " + " or ".join(C.WORD[a] for a in inc["from"])
+                                         + f" by {amount}; pick one")
+                    raised = adv.abilities
+                elif adv.abilities:
+                    raise SheetError(f"{fname} doesn't let you pick an ability")
+                else:
+                    raised = C.feat_increase(feat, {})
+            else:
+                why = C.increase_problem(adv.abilities)
+                if why:
+                    raise SheetError(why)
+                raised = adv.abilities
+            full = [a for a in raised if now[a] >= 20] if not adv.pending else []
+            if full and not adv.feat:
+                raise SheetError(f"{', '.join(C.ABBR[a] for a in full)} is already 20")
+        trial = trial.model_copy(update={"advances": [*trial.advances, adv]})
 
 
 def derive(sheet: Sheet, look: Lookup) -> dict:
     from dmsuite.rules5e import play as P
-    ab = sheet.abilities
+    ab, ab_sources = C.scores(sheet, look)              # base, race, increases and feats (T6.23, T6.24)
     classes = {c.cls: c.level for c in sheet.classes}
     level = sum(classes.values())
     pb = R.proficiency_bonus(level)
     info = {c: look.get("class", c) or {} for c in classes}
+    race = C.race_of(sheet.race, look)
+    background = C.background_of(sheet.background, look)
+    choices = C.choice_rows(sheet, look)
+    granted = set(race["_skills"]) | set(background["skills"]) if sheet.base_abilities else set()
+    expert = {c["choice"][6:] for c in choices if c["expertise"] and c["choice"].startswith("skill-")}
     bard_jack = classes.get("bard", 0) >= 2
     plain = "half" if bard_jack else "none"            # Jack of All Trades: checks without proficiency
     saves = {a: R.check_bonus(ab[a], "proficient" if a in sheet.saves else "none", pb) for a in R.ABILITIES}
     checks = {a: R.check_bonus(ab[a], plain, pb) for a in R.ABILITIES}
-    skills = {}
+    skills, skill_prof = {}, {}
     for skill, abil in R.SKILLS.items():
         prof = sheet.skills.get(skill, "none")
+        if prof == "none" and skill in granted:
+            prof = "proficient"
+        if skill in expert and prof in ("proficient", "expertise"):
+            prof = "expertise"                         # a level's expertise choice (T6.25)
+        if prof != "none":
+            skill_prof[skill] = prof
         if prof == "none" and bard_jack:
             prof = "half"
         skills[skill] = R.check_bonus(ab[abil], prof, pb)
     unarmored = [c for c in ("barbarian", "monk") if c in classes]
+    style = C.style_bonuses(choices)                  # Defense and Archery (T6.25)
     ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus,
-                       armor_data=look.get("equipment", sheet.armor) if sheet.armor else None)
+                       armor_data=look.get("equipment", sheet.armor) if sheet.armor else None) \
+        + (style["armored_ac"] if sheet.armor else 0)
     attacks = []
     for w in sheet.weapons:
         a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
+        if style["ranged_to_hit"] and (look.get("equipment", w.slug) or {}).get("weapon_range") == "Ranged":
+            a = {**a, "to_hit": a["to_hit"] + style["ranged_to_hit"]}
         a = P.martial_attack(a, ab, pb, w.proficient, w.magic, look.get("equipment", w.slug) or {}, classes.get("monk", 0))
         attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug,
                         "magical": w.magic > 0})
     versatile = {w.slug: v for w in sheet.weapons
                  if (v := P.versatile(ab, look.get("equipment", w.slug) or {}, w.magic, classes.get("monk", 0)))}
     attacks.append(P.unarmed(ab, pb, classes.get("monk", 0)))                  # everyone can punch (T6.19: no empty Attacks)
-    casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set()}
-    for c in classes:
-        ctype = _caster_type(c, info[c])
+    ctypes = _ctypes(sheet, look)
+    casting, kinds = {}, {"full": set(), "half": set(), "third": set(), "pact": set(), "half_round_up": set()}
+    for c in sheet.classes:
+        ctype = ctypes[c.cls]
         if ctype in kinds:
-            kinds[ctype].add(c)
-        ability = R.SPELL_ABILITY.get(c) or (info[c].get("spellcasting_ability") if ctype else None)
+            kinds[ctype].add(c.cls)
+        ability = R.SPELL_ABILITY.get(c.cls) or (C.caster_ability(c.cls, c.subclass, look) if ctype else None)
         if ability in R.ABILITIES:
-            casting[c] = {"ability": ability, **R.spell_stats(ab[ability], pb)}
+            casting[c.cls] = {"ability": ability, **R.spell_stats(ab[ability], pb)}
     slots = R.spell_slots({c: l for c, l in classes.items() if c not in kinds["pact"]},
-                          third_casters=kinds["third"], full_casters=kinds["full"], half_casters=kinds["half"])
+                          third_casters=kinds["third"], full_casters=kinds["full"], half_casters=kinds["half"],
+                          round_up_casters=kinds["half_round_up"])
     pact_class = next(iter(kinds["pact"]), None)
     pact = R.pact_slots(min(classes[pact_class], 20)) if pact_class else (0, 0)
     first = sheet.classes[0].cls
@@ -294,34 +464,41 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         hit_dice[f"d{die}"] = hit_dice.get(f"d{die}", 0) + lvl
         for i in range(lvl):
             hp_total += max(1, (die if (c == first and i == 0) else die // 2 + 1) + cm)
+    hp_total += C.feat_bonus(sheet, look, "hp_per_level") * level         # a feat's HP per level (T6.23)
+    if sheet.base_abilities:                                             # and a race's (T6.24)
+        hp_total += race["_hp_per_level"] * level
     effects = R.condition_effects(sheet.conditions, sheet.exhaustion)
     max_hp = max(1, hp_total + sheet.hp_max_bonus)
     if effects["hp_max_halved"]:
         max_hp = max(1, max_hp // 2)
-    race = look.get("race", sheet.race) or {}
-    if not race:                                       # a subrace takes its speed from its race
-        sub = look.get("subrace", sheet.race) or {}
-        parent = sub.get("race")
-        race = {**(look.get("race", parent.get("index") if isinstance(parent, dict) else parent) or {}), **sub} \
-            if parent else sub
-    speed = int(race.get("speed", 30) or 30)
+    speed = R.feet(race.get("speed", 30)) or 30
     speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
-    ctypes = {c: _caster_type(c, info[c]) for c in classes}
-    limits = P.spell_limits(classes, ab, ctypes)
+    limits = P.spell_limits(classes, ab, ctypes, {c.cls: C.casting_rules(c, look) for c in sheet.classes})
+    passive_bonus = C.feat_bonus(sheet, look, "passive")
+    dis = 5 if effects["check_disadvantage"] else 0
+    passives = {k: 10 + skills[k] - dis + passive_bonus.get(k, 0) for k in ("perception", "investigation", "insight")}
+    resources = P.class_resources(classes, ab)
+    have = {r["id"] for r in resources}
+    resources += [r for r in C.spec_resources(sheet.classes, look, ab) if r["id"] not in have]
+    names = lambda items: sorted({C._name_of(x, look, "language") for x in items} - {""}, key=str.lower)
     out = {
-        "level": level, "pb": pb, "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
-        "skills": skills, "checks": checks,
-        "passive_perception": 10 + skills["perception"] - (5 if effects["check_disadvantage"] else 0),
-        "initiative": checks["dex"],
+        "level": level, "pb": pb, "abilities": ab, "ability_sources": ab_sources,
+        "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
+        "skills": skills, "skill_prof": skill_prof, "checks": checks, "race_name": race.get("name") or sheet.race,
+        "passive_perception": passives["perception"], "passives": passives,
+        "initiative": checks["dex"] + C.feat_bonus(sheet, look, "initiative"),
         "ac": ac, "attacks": attacks, "spellcasting": casting, "slots": slots,
         "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
-        "speed": speed, "effects": effects, "darkvision": R.darkvision_of_race(race),
+        "speed": speed, "effects": effects, "darkvision": race["_darkvision"],
         "class_line": " / ".join(f"{(info[c].get('name') or c.title())} {l}" for c, l in classes.items()),
         "versatile": versatile, "spell_limits": limits,
-        "class_resources": P.resource_rows(P.class_resources(classes, ab), sheet.class_resources_used),
+        "class_resources": P.resource_rows(resources, sheet.class_resources_used),
         "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion),
-        "features": P.features(sheet.classes, info), "carried": P.carried(sheet, look),
+        "features": P.features(sheet.classes, info, look), "carried": P.carried(sheet, look, ab["str"]),
         "attuned": sum(1 for it in sheet.inventory if it.attuned),
+        "feats": C.feat_rows(sheet, look), "choices": choices, "owed": C.owed_rows(sheet), "size": race.get("size") or "",
+        "traits": race["_traits"], "languages": names(race["_languages"] + background["languages"] + sheet.languages),
+        "tools": sorted(set(race["_tools"]) | set(background["tools"]) | set(sheet.tools), key=str.lower),
     }
     out["spells"] = P.spell_rows(sheet, look, out, limits)
     n = P.counts(P.spell_entries(sheet, look, [c for c in classes if c in limits]), limits)

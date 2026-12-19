@@ -973,3 +973,84 @@ Left for later: a target picker on Cast, choosing the slots Arcane Recovery brin
 ### 6.5a review (S1–S15), 2026-12-19
 
 The independent review in `docs/REVIEW_dmsuite_p6_sheet.md` found four Important gaps and eleven Nits; its Outcomes section has one line per finding. Sheet spells now carry a source, so domain and oath spells are always prepared and racial or item spells don't count against the class's limits. Eldritch Blast and Scorching Ray roll one attack card per beam or ray, and Magic Missile names its darts; the counts come from a small table in `play.py` because the SRD data has none. Monks get Martial Arts on the unarmed strike and monk weapons. A refusal now shows in a sticky alert at the top of the sheet, which a phone can see. Smaller fixes: auto-failing Str and Dex saves say so, casting is refused when down, the restore message gives the count used, the spell search filters by level on the server, rows have their own accessible names, backdrops use a `--scrim` token, the phone's character list folds to the open sheet, and only the casting character's sheet reloads. Left noted: use-counted features such as Divine Intervention (with T6.21), spells whose damage comes later, the single-class reading for multiclass spell levels, and players' logged restores. The 6.5a flow's short rest also clicked "All" before the party rows loaded, which could pick no one; it now waits for both rows.
+
+## Phase 6.6: pack mechanics (T6.21–T6.25), 2026-12-19
+
+On `feat/dmsuite-p6-packs`, under P6-D8 and P6-D2. Packs can now carry the mechanics the SRD classes have, and
+the sheet records the choices a level asks for.
+
+- **T6.21:** a new `rules5e/classes.py` turns any class or subclass into one shape: hit die, saves, caster
+  type and ability, subclass level, ASI levels, features by level with any named choice, resources, multiclass
+  prerequisite and spell tables. For an SRD class it's worked out from the bundled Classes, Levels and
+  Features; a pack entry's own keys are laid over that. `levelup.py`, the sheet's features and the class
+  resources all read through it, so the SRD calls give what they gave before (their tests are untouched) and a
+  pack class levels up the same way. `rules5e/packschema.py` checks the keys when a pack loads; an entry with a
+  bad key stays out and the pack status shows a line such as `fixture.yaml entry 1 (class test-warden):
+  resources[1].refill must be short, long or long_part_short`. Pack resources (a max that's a number, a table by
+  level or an ability modifier, a refill, a die) join the derived `class_resources`, so spending, rests and the
+  sheet's pips work for them unchanged. The simple SRD use-counted features from review S6 go through the same
+  specs: Divine Intervention, Cleansing Touch, Mystic Arcanum 6th to 9th, Eldritch Master, Stroke of Luck and
+  Signature Spells.
+- **T6.22:** caster type can come from the subclass, so a third-caster subclass gets slots once chosen and adds
+  a third of its levels in a multiclass. `half_round_up` uses the full table at half the level rounded up:
+  slots at level 1 alone, and half rounded up in a multiclass. A pack class can give `cantrips_known`,
+  `spells_known` or `prepares`.
+- **T6.23:** the sheet stores `advances` (an increase or a feat at a class's ASI level). Level-up offers +2 to
+  one ability, +1 to two, or a feat from the SRD and the packs, with prerequisites checked against the scores
+  before it. Increases cap at 20 and a score already at 20 is refused. Feats can carry `ability_increase`
+  (fixed, or one the player picks from a list), `hp_per_level`, `initiative` and `passive`, and the engine
+  applies them. Players can't type advances or choices into a sheet; GMs can correct them.
+- **T6.24:** races and subraces give ability bonuses (either shape), a chosen bonus such as the half-elf's,
+  size, speed, darkvision, languages, traits, skills and tools, and an SRD hill dwarf gets Dwarven Toughness.
+  Backgrounds give skills, tools and languages. The sheet gains `languages` and `tools` lists the player adds
+  to, and shows them with feats, increases, choices and traits in a new fold.
+- **T6.25:** the level-up plan lists the named choices still open for the class and its subclass up to the new
+  level (SRD fighting styles, expertise, invocations by the warlock table, metamagic, and pack `choose`
+  features), plus the new spells a known caster learns. Apply records `{cls, level, feature, choice}` and the
+  new spells, all checked; every pick is optional, so the older level-up calls still work. Expertise choices
+  raise the skill, and the Defense and Archery styles move AC and ranged to-hit.
+
+Design calls:
+
+- T6.24's migration is a flag instead of a rewrite. A sheet gets `base_abilities: true` when the builder makes
+  it (and only a GM can change it afterwards); then racial bonuses, the race's and background's skills and
+  racial hit points apply on top. Sheets stored before this don't have the flag, so their typed scores and
+  skills stay as they were (`test_t624_old_sheets_keep_their_scores`, which uses the old acolyte fighter
+  fixture). Increases and feats apply to every sheet, because they only come from level-up records, which no
+  old sheet has. The new keys are left out of a stored sheet while empty, so old sheets stay the same on disk.
+- A level's named choices stay open until made, so fighter 1's Fighting Style is offered at the level-up to 2,
+  and a sheet made before this is offered its old picks too. None of them is required.
+- A pack entry that replaces an SRD class keeps the SRD rules for keys it leaves out.
+- Rogue Expertise in the SRD data is "two skills, or one skill and thieves' tools"; it's offered as two picks
+  from all of them.
+- Divine Intervention refills on a long rest, with the 7-day wait in its detail line, because the sheet has no
+  calendar refill.
+
+Tests: `tests/dmsuite/test_p6_packs.py` (57) uses an invented fixture pack: a class with features, a choice,
+resources, ASI levels, a subclass level and a multiclass prerequisite; its subclass with a resource; a
+third-caster subclass; a round-up half caster; fixture feats for HP per level, initiative, a picked increase
+with a passive bonus, and a fixed increase with a prerequisite; a test lineage and subrace; and a background.
+Twenty schema errors are checked for their wording. New browser flow `test_phase6_packs`: a hill dwarf
+acolyte fighter made in the builder shows CON 16 and WIS 11 from base 14 and 10, Dwarvish and Dwarven
+Toughness, adds a tool and a language, then levels 1 to 4 picking Defense, Champion and +2 Str, each shown on
+the sheet; the same sheet fits a phone; and a pack class levels to 2 with its subclass, its style choice and a
+subclass resource.
+
+What I looked at: screenshots of the level-up panel with the fighting style, the increase and the pack class's
+choice, and of the sheet on desktop and a 375 px phone. They showed the header giving the race's slug, granted
+skills without a proficiency mark, no Dwarven Toughness in the hit points and no AC from Defense; all four are
+fixed and tested.
+
+Left for later: Dueling and other fighting styles stay text; maneuvers and other pack choices are recorded and
+shown but don't change numbers; the builder doesn't pick a race's or background's language options (the sheet's
+language list does); feats taken outside an ASI level (a variant race's) aren't modelled.
+
+Gate: `python -m dmsuite check` passed on 7eebf6c: svelte-check and the build clean (0 errors, 0 warnings),
+1415 unit tests and 24 browser flows.
+
+### 6.6 review (K1–K12), 2026-12-19
+
+The review in `docs/REVIEW_dmsuite_p6_packs.md` found five Important gaps and seven Nits; its Outcomes section has a line for each. An ASI level taken without a pick now leaves an owed improvement on the sheet, which the player fills later through `POST .../advances` with the level-up checks. The pack schema checks every key the engine reads, and anything odd that still gets through reaches the player as a readable 422, not a 500; a fuzz test runs eight bad values through every key of five kinds. Invocation prerequisites come from the SRD data and filter the offer and the apply. A caster subclass can carry `spell_list` and its own spell tables, and without a list any list is allowed with a note. A GM switching `base_abilities` gets the stored scores converted so the numbers stay put, from a checkbox on the sheet; a granted skill the old sheet never marked still becomes proficient. Smaller fixes: racial bonuses cap at 20, expertise only in proficient skills, the SRD list shape for `multiclass: any`, Dwarven Toughness by trait, a hidden text reason on raised scores, and `Lookup.all` without the 200 limit. Unknown pack keys still load silently (no warning level on the pack status yet). The browser flow gained the owed-improvement step, and the screenshots were taken again.
+
+Gate after the review: `python -m dmsuite check` passed on c3d2df2: svelte-check and the build clean (0 errors,
+0 warnings), 1433 unit tests and 24 browser flows.

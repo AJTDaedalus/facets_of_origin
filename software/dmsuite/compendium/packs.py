@@ -25,6 +25,7 @@ from pathlib import Path
 import yaml
 
 from dmsuite.compendium.index import MAX_LIMIT, SRD_KINDS, Compendium, facets, norm
+from dmsuite.rules5e import packschema
 
 KINDS = set(SRD_KINDS.values())
 SLUG = re.compile(r"[a-z0-9][a-z0-9\-]{0,63}")
@@ -57,6 +58,9 @@ def validate(entry, where: str) -> tuple[dict | None, str | None]:
         return None, f"{where}: {e}"
     if size > MAX_ENTRY_BYTES:
         return None, f"{where}: entries are limited to {MAX_ENTRY_BYTES // 1024} KB"
+    bad = packschema.problems(kind, data)            # pack mechanics (T6.21): readable, one per bad key
+    if bad:
+        return None, f"{where} ({kind} {slug}): " + "; ".join(bad)
     return {"kind": kind, "slug": slug, "name": name.strip(), "data": data}, None
 
 
