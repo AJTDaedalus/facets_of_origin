@@ -1044,3 +1044,6 @@ fixed and tested.
 Left for later: Dueling and other fighting styles stay text; maneuvers and other pack choices are recorded and
 shown but don't change numbers; the builder doesn't pick a race's or background's language options (the sheet's
 language list does); feats taken outside an ASI level (a variant race's) aren't modelled.
+
+Gate: `python -m dmsuite check` passed on 7eebf6c: svelte-check and the build clean (0 errors, 0 warnings),
+1415 unit tests and 24 browser flows.
