@@ -72,3 +72,29 @@ def test_hairline_is_only_decoration():
     css = APP_CSS.read_text()
     for rule in re.findall(r"(input[^{]*|select[^{]*|textarea[^{]*|\.btn[^{]*)\{([^}]*)\}", css):
         assert "--hairline" not in rule[1], rule
+
+
+WEB_SRC = APP_CSS.parent
+# print sets plain white paper on purpose; nothing else colours text or fills with a literal
+LITERAL_OK = {"pages/PrintPage.svelte"}
+
+
+def styles(path: Path) -> str:
+    text = path.read_text()
+    return text if path.suffix == ".css" else "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", text, re.S))
+
+
+def test_review_l8_styles_use_the_palette_not_literals():
+    """A colour written as a literal in a component's style can't be checked against the palette (review L8):
+    text, background and border colours go through the variables."""
+    bad = []
+    for p in sorted(WEB_SRC.rglob("*.svelte")) + [APP_CSS]:
+        rel = p.relative_to(WEB_SRC).as_posix()
+        if rel in LITERAL_OK:
+            continue
+        css = styles(p)
+        if p == APP_CSS:
+            css = re.sub(r"--[a-z0-9-]+\s*:\s*#[0-9a-fA-F]{3,8}", "", css)          # the palette itself
+        for m in re.finditer(r"(?<![-\w])(color|background(?:-color)?|border(?:-[a-z]+)?)\s*:[^;{}]*#[0-9a-fA-F]{3,8}", css):
+            bad.append(f"{rel}: {m.group(0).strip()}")
+    assert bad == []

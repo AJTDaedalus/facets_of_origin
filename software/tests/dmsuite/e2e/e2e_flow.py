@@ -2012,3 +2012,48 @@ def test_phase6_look(server):
         expect(ph.get_by_test_id("turn-banner")).to_have_count(0)
         expect(dm.locator("[data-testid=init-entry][aria-current=true]")).to_contain_text("Goblin")
         browser.close()
+
+
+def test_phase6_look_review(server):
+    """Review L1, L11, L14, L15: the GM's Roll for monsters doesn't toast, Escape closes the Screen drawer,
+    a player's copy of the GM's attack isn't marked GM-only, and news on the table marks the Table tab."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        goblin = dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$"))
+        goblin.click()
+        expect(dm.get_by_test_id("token")).to_have_count(1)
+        goblin.click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("init-add-all").click()
+        dm.get_by_test_id("init-roll-monsters").click()
+        expect(dm.get_by_test_id("log-line").filter(has_text="initiative")).to_have_count(2)
+        expect(dm.get_by_test_id("roll-toast")).to_have_count(0)                       # L1
+
+        open_screen(dm)
+        dm.keyboard.press("Escape")                                                     # L11
+        expect(dm.get_by_test_id("screen-drawer")).to_be_hidden()
+
+        p1.get_by_test_id("tab-codex").click()                                          # L15
+        dm.get_by_test_id("chat-input").fill("The goblins grin.")
+        dm.get_by_test_id("chat-send").click()
+        expect(p1.get_by_test_id("unread")).to_have_text("1")
+        p1.get_by_test_id("tab-table").click()
+        expect(p1.get_by_test_id("unread")).to_have_count(0)
+        expect(p1.get_by_test_id("log-line").last).to_be_in_viewport()                 # L13
+
+        dm.locator("label", has_text="secret").locator("input").uncheck()               # L14
+        dm.get_by_test_id("tab-compendium").click()
+        dm.get_by_test_id("comp-search").fill("goblin")
+        expect(dm.get_by_test_id("comp-hit").first).to_contain_text("Goblin")
+        dm.get_by_test_id("comp-hit").first.click()
+        dm.get_by_test_id("attack-Scimitar").click()
+        line = p1.get_by_test_id("log-line").filter(has_text="Scimitar attack").last
+        expect(line).to_be_visible()
+        expect(line.locator(".tag", has_text="secret")).to_have_count(0)
+        assert "private" not in (line.get_attribute("class") or "")
+        browser.close()

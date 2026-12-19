@@ -83,7 +83,7 @@
   h3 { margin: 0; color: var(--rubric); font-variant: small-caps; font-family: var(--serif); font-size: var(--fs-xl); }
   h4 { color: var(--rubric); border-bottom: 1px solid var(--rubric); margin: 0.6rem 0 0.3rem; font-family: var(--serif); font-size: var(--fs-md); }
   .sub { margin: 0; font-style: italic; }
-  hr { border: 0; border-top: 2px solid #922610; }
+  hr { border: 0; border-top: 2px solid var(--rubric); }
   p { margin: 0.2rem 0; }
   .abilities { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.25rem; }
   .ability { display: flex; flex-direction: column; align-items: center; padding: 0.2rem; }

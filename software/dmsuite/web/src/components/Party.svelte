@@ -208,6 +208,6 @@
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 0.2rem 0.4rem; border-bottom: 1px solid var(--line); }
   .tag { margin-left: 0.4rem; }
-  .hit { border-color: #3b3; color: #3b3; }
+  .hit { border-color: var(--verdigris); color: var(--verdigris); }
   .grow { flex: 1; min-width: 10rem; }
 </style>

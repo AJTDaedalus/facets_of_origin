@@ -242,7 +242,7 @@
 
 <style>
   .sheet { display: flex; flex-direction: column; gap: 0.75rem; }
-  .ready { color: #3b3; font-weight: 600; }
+  .ready { color: var(--verdigris); font-weight: 600; }
   h3, h4 { margin: 0.2rem 0; }
   .top { gap: 0.75rem; }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.7rem;

@@ -261,8 +261,8 @@ Notes for the night.
   .item { display: flex; justify-content: space-between; text-align: left; }
   .item.active { outline: 2px solid var(--accent, #c90); }
   .checklist { list-style: none; padding-left: 0; }
-  .problems { color: #b55; }
-  .quickref { border-left: 3px solid #888; padding-left: 0.6rem; margin-bottom: 0.6rem; }
+  .problems { color: var(--blood); }
+  .quickref { border-left: 3px solid var(--control); padding-left: 0.6rem; margin-bottom: 0.6rem; }
   .secret { background: rgba(160, 40, 40, 0.12); padding: 0.3rem 0.5rem; white-space: pre-wrap; }
   textarea { width: 100%; font-family: monospace; }
   .small-text { margin-left: 0.4rem; }

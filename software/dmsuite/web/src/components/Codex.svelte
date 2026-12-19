@@ -179,5 +179,5 @@
   .clue { display: block; text-align: left; font-size: 0.85rem; padding: 0.1rem 0.5rem; }
   .handout { max-width: 100%; border-radius: 6px; margin-top: 0.5rem; }
   .md :global(a) { color: var(--accent); }
-  .md :global(blockquote) { border-left: 3px solid var(--gm); margin: 0.5rem 0; padding-left: 0.75rem; color: #c9bff0; }
+  .md :global(blockquote) { border-left: 3px solid var(--gm); margin: 0.5rem 0; padding-left: 0.75rem; color: var(--arcane); }
 </style>

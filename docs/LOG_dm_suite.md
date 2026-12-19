@@ -784,3 +784,13 @@ goblin. Each initiative row now starts with a visually hidden "initiative", so t
 and a screen reader hears what the number is. The check is unchanged.
 
 Gate: `python -m dmsuite check` passed after both fixes: check 0 errors and 0 warnings, 1234 unit tests, 18 browser flows.
+
+**6.2a review (L1–L15).** `docs/REVIEW_dmsuite_p6_look.md`. Two Important findings, both fixed:
+
+- the GM's Roll for monsters stacked toasts over the map
+- a GM with one sheet was named as that character in players' logs
+
+A new token test refuses literal colours outside the palette. It found thirteen, now replaced. The GM badge
+now marks only GM-only lines, and the Table tab counts news that arrives while you're elsewhere.
+`test_phase6_look_review` covers the browser fixes.
+

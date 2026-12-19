@@ -784,7 +784,7 @@
   .gm { flex: none; }
   .gm h4 { color: var(--brass); font-family: var(--serif); font-weight: 600; border-bottom: 1px solid var(--hairline); padding-bottom: 2px; }
   .board { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: var(--s2); }
-  svg { flex: 1 1 0; width: 100%; min-height: 240px; background: #0e0c0a; border-radius: var(--r-panel); touch-action: none;
+  svg { flex: 1 1 0; width: 100%; min-height: 240px; background: var(--void); border-radius: var(--r-panel); touch-action: none;
         cursor: grab; display: block; border: 1px solid var(--hairline);
         box-shadow: 0 0 0 1px #000, inset 0 0 40px rgba(0, 0, 0, 0.6); }
   .rightrail { display: flex; flex-direction: column; gap: var(--s2); min-height: 0; overflow-y: auto; }

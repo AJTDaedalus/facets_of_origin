@@ -19,6 +19,10 @@
   --parch-ink: #2b2116;
   --parch-muted: #6b5a43;
   --rubric: #8a2a12;
+  --brass-hi: #e0b75e;   /* a primary button under the pointer */
+  --parch-hi: #e8d9b5;   /* a button on parchment under the pointer */
+  --void: #0e0c0a;       /* behind the map, darker than the page */
+  --ember: #3a2a12;      /* the warm end of the turn banner */
 
   /* the names the components were written against */
   --bg: var(--ink); --panel: var(--surface); --line: var(--hairline); --accent: var(--brass);
@@ -74,7 +78,7 @@ button {
 button:hover:not(:disabled) { background: var(--raised); }
 button.ghost { background: transparent; }
 button.primary { background: var(--brass); color: var(--on-brass); border-color: var(--brass); font-weight: 600; }
-button.primary:hover:not(:disabled) { background: #e0b75e; }
+button.primary:hover:not(:disabled) { background: var(--brass-hi); }
 button.quiet { border-color: transparent; background: transparent; color: var(--brass); padding-left: 0.4rem; padding-right: 0.4rem; }
 button.quiet:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 button.danger { color: var(--blood); border-color: var(--blood); }
@@ -157,5 +161,8 @@ body:has(.campaign.with-screen:not(.on-table)) main { max-width: 1540px; }
 
 /* buttons on parchment: dark ink on the page, a rubric edge */
 .parchment button { color: var(--parch-ink); border-color: var(--parch-muted); background: rgba(255, 255, 255, 0.35); }
-.parchment button:hover:not(:disabled) { background: #e8d9b5; }
+.parchment button:hover:not(:disabled) { background: var(--parch-hi); }
+/* links and errors on parchment use its own ink: the dark-panel brass and blood are too light here (review L6) */
+.parchment a { color: var(--rubric); }
+.parchment .error { color: var(--rubric); }
 .parchment button:focus-visible { outline-color: var(--rubric); }

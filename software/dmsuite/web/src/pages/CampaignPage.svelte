@@ -96,7 +96,9 @@
     loadDate();
     const t = new Table(cid, token() ?? "", (e, live) => {
                           if (live && e.type === "handout.shown" && e.actor !== myId) showHandout(e.payload.path, e.payload.title);
-                          if (live && e.type === "roll" && e.actor === myId && myId) toastRoll(e);
+                          if (live && e.type === "roll" && e.actor === myId && myId &&
+                              !(isGm && e.payload.card?.kind === "initiative")) toastRoll(e);   // review L1
+                          if (live && tab !== "table" && e.actor !== myId && (e.type === "chat" || e.type === "roll")) unread += 1;
                           events = events.length && e.seq < events[events.length - 1].seq
                             ? [...events, e].sort((a, b) => a.seq - b.seq) : [...events, e];
                           if (e.actor && !names.has(e.actor)) refreshMembers();
@@ -215,8 +217,9 @@
   async function loadChars() { try { chars = await api("GET", `/api/campaigns/${id}/characters`); } catch { /* keep the old list */ } }
   $effect(() => { id; if (tab === "table") loadChars(); });
   const charName = $derived.by(() => {
+    const gms = new Set(members.filter((m) => m.role === "dm" || m.role === "codm").map((m) => m.user_id));
     const by = new Map<number, string[]>();
-    for (const c of chars) by.set(c.owner, [...(by.get(c.owner) ?? []), c.name]);
+    for (const c of chars) if (!gms.has(c.owner)) by.set(c.owner, [...(by.get(c.owner) ?? []), c.name]);   // review L2
     return new Map([...by].filter(([, n]) => n.length === 1).map(([u, n]) => [u, n[0]]));
   });
   const who = (e: TableEvent) => (e.actor ? charName.get(e.actor) ?? names.get(e.actor) ?? `user ${e.actor}` : "server");
@@ -242,8 +245,20 @@
     const t: Toast = { n: ++toastCount, label: String(p.label || p.expr || "Roll"), total: p.total, text: String(p.text ?? ""),
                        nat: natural(p), secret: !!p.secret };
     toasts = [...toasts.slice(-2), t];
-    setTimeout(() => (toasts = toasts.filter((x) => x.n !== t.n)), 5000);
+    const h = setTimeout(() => { timers.delete(h); toasts = toasts.filter((x) => x.n !== t.n); }, 8000);
+    timers.add(h);
   }
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  $effect(() => () => { for (const h of timers) clearTimeout(h); timers.clear(); });      // review L4
+
+  // chat and others' rolls that arrive while you're on another tab mark the Table tab (review L15)
+  let unread = $state(0);
+  $effect(() => {
+    if (tab !== "table") return;
+    unread = 0;
+    stick = true;                                       // back on the table, the log shows its newest lines (L13)
+    queueMicrotask(() => logEl && (logEl.scrollTop = logEl.scrollHeight));
+  });
 
   // your turn: a banner on every tab and the page title, until the turn passes (T6.11)
   let myTurn = $state<{ entry: string; name: string } | null>(null);
@@ -260,6 +275,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(k) => { if (k.key === "Escape" && screenOpen) screenOpen = false; }} />
+
 {#if handout}
   <div class="modal" role="dialog" aria-label={handout.title} data-testid="handout-modal">
     <div class="panel stack">
@@ -274,7 +291,7 @@
   <section class="talkbox panel" aria-label="Log, chat and dice">
   <div class="panel log" data-testid="log" bind:this={logEl} onscroll={onLogScroll}>
     {#each logged as e (e.seq)}
-      <div class="line" class:private={e.audience !== "all"} data-testid="log-line">
+      <div class="line" class:private={e.audience === "gm" || e.audience.startsWith("gm+")} data-testid="log-line">
         <span class="who" data-testid="log-who">{who(e)}{#if account(e)}<span class="acct">{account(e)}</span>{/if}</span>
         {#if e.type === "chat"}
           <span>{e.payload.text}</span>{#if e.payload.to === "gm"}<span class="tag">to GM</span>{/if}
@@ -289,7 +306,7 @@
         {:else if e.type === "rolltable.rolled"}
           <span class="card" data-testid="log-table"><span class="kind">table</span>{e.payload.table}{e.payload.roll !== null && e.payload.roll !== undefined ? ` (${e.payload.roll})` : ""}:
             <strong>{e.payload.text}</strong></span>
-          {#if e.audience !== "all"}<span class="tag">secret</span>{/if}
+          {#if e.audience === "gm" || e.audience.startsWith("gm+")}<span class="tag">secret</span>{/if}
         {:else if e.type === "session.started" || e.type === "session.ended"}
           <span class="turn" data-testid="log-session">session {e.payload.number}, “{e.payload.title}”, {e.type === "session.started" ? "begins" : "ends"}</span>
         {:else if e.type === "rest.taken"}
@@ -402,7 +419,7 @@
     <div role="tablist" aria-label="Campaign" class="tabs">
       {#each [["table", "Table"], ["sessions", "Sessions"], ["characters", "Characters"], ...(isGm ? [["party", "Party"]] : []),
                ["codex", "Codex"], ...(isGm ? [["encounters", "Encounters"]] : []), ["compendium", "Compendium"]] as [k, l] (k)}
-        <button role="tab" aria-selected={tab === k} onclick={() => (tab = k as any)} data-testid={`tab-${k}`}>{l}</button>
+        <button role="tab" aria-selected={tab === k} onclick={() => (tab = k as any)} data-testid={`tab-${k}`}>{l}{#if k === "table" && unread}<span class="chip unread" aria-label={`${unread} new`} data-testid="unread">{unread}</span>{/if}</button>
       {/each}
     </div>
   </div>
@@ -468,11 +485,11 @@
 
 <style>
   .campaign { display: flex; flex-direction: column; gap: var(--s2); }
-  .banner { position: sticky; top: 0; z-index: 6; background: #6b2a1a; color: #fff; padding: 0.4rem 0.8rem;
+  .banner { position: sticky; top: 0; z-index: 6; background: var(--raised); color: var(--text); border: 1px solid var(--blood); padding: 0.4rem 0.8rem;
             border-radius: var(--r-control); }
   .turn-banner { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--s3);
                  padding: var(--s2) var(--s4); border-radius: var(--r-control); font-size: var(--fs-md);
-                 background: linear-gradient(90deg, #3a2a12, var(--surface)); border: 1px solid var(--brass);
+                 background: linear-gradient(90deg, var(--ember), var(--surface)); border: 1px solid var(--brass);
                  box-shadow: var(--shadow-float); }
   .turn-banner b { color: var(--brass); }
 
