@@ -312,3 +312,18 @@ rather than rebuilding it.
 | T6.44 | The 6.7 flow | `test_phase6_maps` uploads a map and token art, lines up the grid with the preview, shows condition markers, changes a role, makes a reset link that a player uses once, advances the clock past a timer, reveals a secret and shows a handout to one player, whispers, and rolls a saved roll, with screenshots looked at |
 
 - T6.37–T6.44 on `feat/dmsuite-p6-maps`.
+
+## 6.9 Timers, packs and importer loose ends
+
+Loose ends from the 6.4 and 6.7 reviews (`docs/REVIEW_dmsuite_p6_import.md`, `docs/REVIEW_dmsuite_p6_maps.md`
+G11) and the owner's private import run. Tests use invented fixtures or SRD data only, and the private
+re-run reports shares, never names or text from the books.
+
+| # | Task | Done when |
+|---|---|---|
+| T6.55 | Calendar edits keep the clock and timers | Under P6-D12, editing `campaign.yaml`'s months (lengths, names, how many) or weekdays mid-campaign doesn't move a running timer's time left, and the clock keeps its date where the calendar still has it (a day the edited calendar lacks reads as the nearest day it has, and the GM is told). Timers made before the change keep working. Tests: lengths changed, a month removed, names and weekdays changed, a timer made before the upgrade, the clock moved back |
+| T6.56 | Unknown pack keys warn | Loading a pack warns, without refusing anything, about keys it doesn't know: at the top level, on an entry, in an entry's `data` for its kind, and inside the nested shapes the schema knows (features, choices, resources, `prepares`, a race's bonus options). Known extension keys (`imported`, the importer's own keys) don't warn. The warnings show in the pack status (`GET /packs`), the homebrew editor's save reply and the import report. Every bundled SRD entry, the DESIGN example pack and the test packs load with none. Tests for each place and each level |
+| T6.57 | Subclass sidebars and fragments | The subclass parser folds a sidebar or a short headed fragment into the subclass before it, or drops it with a report line, by structural signals only: a heading with no features of its own, features whose level lines name the subclass before or a class, features that start below the class's subclass level, a subclass cut short, levels that run backwards, and the heading's style against its group. Invented fixtures for each case; the existing subclass tests pass unchanged |
+| T6.58 | Spells with no class | `import --kind spell` takes `--class-lists FILE`, a YAML the owner writes mapping a class name to spell names, and merges it into the spells' classes (a name that matches no spell in the book is a warning). The report lists every spell still without a class. Tests with invented spells, including a bad file refused before anything is written |
+| T6.59 | Class lists the layout text loses | For a PDF, the spell import also reads `pdftotext -raw` and takes classes from its lists for spells the layout text left without one. Whether OCR (`pdfimages` and `tesseract`) is needed is checked on the owner's books; OCR is adopted only if it recovers lists the text layer lacks, and only when the tools are installed. Tests on invented raw text |
+| T6.60 | The private re-run | The subclass packs, and the spell pack of the book whose lists the layout text lost, are imported again (`--replace` only for importer-made packs) and COVERAGE.md is updated. The LOG gives shares only |
