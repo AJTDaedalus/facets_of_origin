@@ -61,7 +61,7 @@
     </ul>
   </section>
   <section>
-    {#if entry}<EntryCard {entry} {roll} />{:else if hits.length}<p class="muted">Pick an entry.</p>{/if}
+    {#if entry}<EntryCard {entry} {roll} {campaign} />{:else if hits.length}<p class="muted">Pick an entry.</p>{/if}
   </section>
 </div>
 <p class="licence">{licence}</p>

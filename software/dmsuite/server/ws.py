@@ -16,6 +16,8 @@ or {"type": "error", "cid", "message"}:
       "mode": "adv" | "dis" puts advantage or disadvantage on the roll's one d20 (P6-D3). A damage card's
       "crit": true doubles its dice; an attack card's "damage": [{expr, type?, magical?}, ...] rides along for the
       log's Damage button (P6-D4).
+      "by": a monster token's id, from a GM (T6.26): players' copies drop the expression, dice and text, and a
+      d20 card's total, so the monster's bonus doesn't show.
   {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?}   a spell from a sheet (T6.17):
       the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves the
       sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
@@ -150,6 +152,15 @@ def _one_damage(d) -> dict:
             raise CommandError("a card's magical is true or false")
         out["magical"] = d["magical"]
     return out
+
+
+def numbers_off(payload: dict, by: int | None) -> dict:
+    """Players' copy of a monster's roll (T6.26): no dice, expression or text, and for a d20 card no total, so the
+    monster's bonus doesn't show. A damage card keeps its total, which the target takes."""
+    if by is None:
+        return payload
+    drop = {"expr", "text", "parts"} | (set() if payload.get("card", {}).get("kind") == "damage" else {"total"})
+    return {k: v for k, v in payload.items() if k not in drop}
 
 
 def target_id(card) -> int | None:
@@ -335,9 +346,12 @@ class Hub:
                 raise CommandError("no such target")
         elif isinstance(msg.get("card"), dict) and isinstance(msg["card"].get("target"), bool):
             raise CommandError("a card's target is a name or a token id")
+        by = self.monster_by(conn, viewer, msg.get("card"))
         card = roll_card(msg.get("card"), result.parts, result.expr, target, result.total)
         if card and extra_card:                       # a cast's own fields (T6.17), from the server
             card.update(extra_card)
+        if card and by is not None:
+            card["by"] = by
         secret = bool(msg.get("secret"))
         audience = "all" if not secret else ("gm" if viewer.is_gm else f"gm+{viewer.user_id}")
         dice = sum(len(p["dice"]) for p in result.parts)
@@ -352,10 +366,10 @@ class Hub:
             # GMs see the AC; a player who can see the target gets the verdict without it (P3-D6), and
             # one who can't gets the bare roll, so a hidden token isn't named
             # a GM's attack keeps its damage dice from players too (review F3)
-            hide = {"ac"} | ({"damage"} if viewer.is_gm else set())
-            cut = {**payload, "card": {k: v for k, v in card.items() if k not in hide}}
-            blind = {**payload, "card": {k: v for k, v in card.items()
-                                         if k not in hide | {"hit", "target", "target_id"}}}
+            hide = {"ac", "by"} | ({"damage"} if viewer.is_gm else set())
+            cut = numbers_off({**payload, "card": {k: v for k, v in card.items() if k not in hide}}, by)
+            blind = numbers_off({**payload, "card": {k: v for k, v in card.items()
+                                                     if k not in hide | {"hit", "target", "target_id"}}}, by)
             payload["card"] = card
             copies = [(payload, "gm")]
             if not secret:
@@ -370,10 +384,25 @@ class Hub:
             return await self.record_many(conn, "roll", copies)
         if card:
             payload["card"] = card
-            if viewer.is_gm and "damage" in card and audience == "all":
-                shown = {**payload, "card": {k: v for k, v in card.items() if k != "damage"}}
+            if viewer.is_gm and ("damage" in card or by is not None) and audience == "all":
+                shown = numbers_off({**payload, "card": {k: v for k, v in card.items() if k not in ("damage", "by")}}, by)
                 return await self.record_many(conn, "roll", [(payload, "gm"), (shown, "players")])
         return await self.record(conn, "roll", payload, audience)
+
+    def monster_by(self, conn: Conn, viewer: Viewer, card) -> int | None:
+        """A card's `by`: the monster token a GM rolls for (T6.26), checked. Players' copies of its rolls keep
+        the verdict and drop the numbers that would show the monster's bonuses."""
+        if not isinstance(card, dict) or card.get("by") is None:
+            return None
+        by = card["by"]
+        if not viewer.is_gm:
+            raise CommandError("only a GM rolls for a monster")
+        if not isinstance(by, int) or isinstance(by, bool):
+            raise CommandError("a card's by is a monster token's id")
+        with self.app.state.db.session() as s:
+            if not self.app.state.is_monster(s, conn.campaign_id, by):
+                raise CommandError("no such monster token")
+        return by
 
     async def command(self, conn: Conn, msg: dict) -> int | None:
         kind = msg.get("type")

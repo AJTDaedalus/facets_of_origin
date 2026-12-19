@@ -7,9 +7,14 @@
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                       "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
-  let { campaign, token, isGm, me, changed, roll, targets }:
+  let { campaign, token, isGm, me, changed, roll, targets, everyone = [], prev = null,
+        showBlock = $bindable(false), mtarget = $bindable("") }:
     { campaign: number; token: any; isGm: boolean; me: number; changed: () => void; roll: Roller;
-      targets: { id: number; name: string }[] } = $props();
+      targets: { id: number; name: string }[];
+      /** for a monster's attacks: every other token the GM can aim at, and the one selected before this */
+      everyone?: { id: number; name: string }[]; prev?: number | null;
+      /** the stat block, shown over the map by MapView, and the target its attacks aim at */
+      showBlock?: boolean; mtarget?: string } = $props();
   let amount = $state(0);
   let error = $state("");
   const mine = $derived(token.controllers?.includes(me));
@@ -64,6 +69,14 @@
   $effect(() => { tokId; untrack(() => { spell = token.concentration ?? ""; }); });
   const canConc = $derived(isGm || (mine && token.kind === "pc"));
   const concentrate = (name: string | null) => run(() => api("POST", `${url}/concentration`, { spell: name }));
+
+  // a monster's stat block at the table (T6.26-T6.28): the GM opens it from the token, aims its attacks at a
+  // token (the one selected before this, or a pick), and marks recharge, uses and legendary actions
+  const isMonster = $derived(isGm && token.kind === "monster" && !!token.monster);
+  // a new token, or a new "selected before", resets the pick (the map may tell us the second after the first)
+  $effect(() => { tokId; const p = prev; untrack(() => { mtarget = p !== null && everyone.some((t) => t.id === p) ? String(p) : ""; }); });
+  $effect(() => { if (mtarget && !everyone.some((t) => String(t.id) === mtarget)) mtarget = ""; });
+  const reset = () => run(() => api("POST", `${url}/monster`, { op: "reset" }));
 
   function toggle(c: string) {
     const now: string[] = token.conditions ?? [];
@@ -125,6 +138,19 @@
               data-testid="tp-init">To initiative</button>
     </div>
   {/if}
+  {#if isMonster}
+    <div class="stack mb" data-testid="tp-monster">
+      <div class="row wrap">
+        <button class="small" onclick={() => (showBlock = !showBlock)} aria-expanded={showBlock} data-testid="tp-statblock">
+          {showBlock ? "Hide stat block" : "Stat block"}</button>
+        <label class="row small-text">target
+          <select bind:value={mtarget} data-testid="tp-target"><option value="">none</option>
+            {#each everyone as t (t.id)}<option value={String(t.id)}>{t.name}</option>{/each}</select></label>
+        {#if showBlock}<button class="small ghost" onclick={reset} data-testid="monster-reset"
+                               title="A new day: every use, recharge and legendary action back">Reset uses</button>{/if}
+      </div>
+    </div>
+  {/if}
   {#if attacks.length}
     <div class="stack qa" data-testid="quick-attacks">
       <label class="row small-text">target
@@ -151,6 +177,8 @@
         gap: var(--s2) var(--s4); align-items: start; padding: var(--s3); }
   .tp > .head { grid-column: 1 / -1; }
   .tp > .qa { grid-row: span 3; }
+  .tp > .mb { grid-column: 1 / -1; }
+  .wrap { flex-wrap: wrap; }
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
   .tp-name { font-size: var(--fs-md); }

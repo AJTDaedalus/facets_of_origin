@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { crLabel, DAMAGE_TYPES, list, mod, signed, text, type AttackDamage, type Roller } from "../lib/fmt";
+  import { api } from "../lib/api";
+  import { crLabel, DAMAGE_TYPES, list, mod, signed, text, type AttackDamage, type LiveBlock, type Roller } from "../lib/fmt";
+  import SpellCard from "./SpellCard.svelte";
 
-  let { d, roll }: { d: Record<string, any>; roll: Roller } = $props();
+  let { d, roll, campaign, live }: { d: Record<string, any>; roll: Roller; campaign?: number; live?: LiveBlock } = $props();
   const abilities = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
   const ac = $derived(list(d.armor_class).map((a: any) => `${a.value}${a.type ? ` (${a.type})` : ""}`).join(", ")
                       || (typeof d.armor_class === "number" ? String(d.armor_class) : "—"));
@@ -12,10 +14,69 @@
                           .map((p: any) => `${p.proficiency.name.replace("Skill: ", "")} ${signed(p.value)}`));
   const senses = $derived(Object.entries(d.senses ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", "));
   const names = (xs: unknown) => list(xs).map((x: any) => (typeof x === "string" ? x : x.name)).join(", ");
+  const magical = $derived(!!live?.features.magical);
   // an attack's damage rides on its attack card, for the log's Damage button (P6-D4)
   const hits = (a: any): AttackDamage[] => list(a.damage).filter((x: any) => x.damage_dice).slice(0, 4)
-    .map((x: any) => ({ expr: x.damage_dice, ...(DAMAGE_TYPES.includes(x.damage_type?.index) ? { type: x.damage_type.index } : {}) }));
+    .map((x: any) => ({ expr: x.damage_dice, ...(DAMAGE_TYPES.includes(x.damage_type?.index) ? { type: x.damage_type.index } : {}),
+                        ...(magical ? { magical: true } : {}) }));
   const cr = $derived(typeof d.challenge_rating === "number" ? crLabel(d.challenge_rating) : d.challenge_rating);
+  // a recharge range from the data, or from a pack's name ("Recharge 5-6"): shown in both views (T6.28)
+  const rechargeOf = (a: any): number | null => {
+    const u = a.usage;
+    if (u && String(u.type ?? "").startsWith("recharge on roll") && typeof u.min_value === "number") return u.min_value;
+    return null;
+  };
+  const range = (n: number) => (n === 6 ? "6" : `${n}–6`);
+  const usageLabel = (a: any): string => {
+    const r = rechargeOf(a);
+    if (r) return ` (Recharge ${range(r)})`;
+    if (a.usage?.type === "recharge after rest") return " (Recharges after a Short or Long Rest)";
+    return a.usage?.times ? ` (${a.usage.times}/${a.usage.type})` : "";
+  };
+  const feat = (name: string) => live?.features.actions?.[name];
+  const used = (name: string) => Number(live?.state.used?.[name] ?? 0);
+  const spent = (name: string) => (live?.state.spent ?? []).includes(name);
+  const poolLeft = $derived(live ? live.features.legendary - Number(live.state.legendary ?? 0) : 0);
+  // lair actions a pack carries (A13): a list of {name, desc}, of strings, or one string
+  const lair = $derived.by(() => {
+    const raw = typeof d.lair_actions === "string" ? [d.lair_actions] : list(d.lair_actions);
+    return raw.map((x: any) => (typeof x === "string" ? { name: "", desc: x } : { name: x?.name ?? "", desc: x?.desc ?? "" }))
+              .filter((x: any) => x.name || x.desc);
+  });
+  const atk = (a: any) => roll(`d20${signed(a.attack_bonus)}`, `${live?.who ?? d.name}: ${a.name} attack`, "attack", live?.target(),
+                               { ...(hits(a).length ? { damage: hits(a) } : {}), ...(live ? { by: live.by } : {}) });
+  // a multiattack is one button: each attack in turn, against the one target (T6.26)
+  let rolling = $state(false);
+  async function multi() {
+    rolling = true;
+    try {
+      for (const n of list(live?.features.multiattack)) {
+        const a = list(d.actions).find((x: any) => x.name === n);
+        if (a && typeof a.attack_bonus === "number") await atk(a);
+      }
+    } finally { rolling = false; }
+  }
+  function save(a: any) {
+    const s = feat(a.name)?.save;
+    if (!s || !live) return;
+    live.askSave({ ...s, label: `${live.who}: ${a.name.replace(/\s*\(costs? \d actions?\)/i, "")}`, source: { token: live.by, action: a.name } });
+  }
+  // a spell in a spellcasting trait opens its card here (T6.28)
+  let spellOpen = $state<string | null>(null);
+  let spell = $state<Record<string, any> | null>(null);
+  const slugOf = (sp: any) => String(sp.url ?? "").replace(/\/+$/, "").split("/").pop()
+    || String(sp.name).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  async function openSpell(sp: any) {
+    const slug = slugOf(sp);
+    if (spellOpen === slug) { spellOpen = null; return; }
+    spellOpen = slug;
+    spell = null;
+    try {
+      const e: any = await api("GET", campaign ? `/api/campaigns/${campaign}/compendium/spell/${slug}` : `/api/compendium/spell/${slug}`);
+      if (spellOpen === slug) spell = e.data;
+    } catch { if (spellOpen === slug) spell = { name: sp.name, desc: ["This spell isn't in the compendium."] }; }
+  }
+  const tid = (s: string) => s.replace(/\s+/g, "-");
 </script>
 
 <article class="block parchment" data-testid="statblock">
@@ -30,7 +91,7 @@
   <div class="abilities">
     {#each abilities as a}
       {#if typeof d[a] === "number"}
-        <button class="ability" onclick={() => roll(`d20${signed(mod(d[a]))}`, `${d.name} ${a.slice(0, 3).toUpperCase()} check`, "check")}>
+        <button class="ability" onclick={() => roll(`d20${signed(mod(d[a]))}`, `${live?.who ?? d.name} ${a.slice(0, 3).toUpperCase()} check`, "check")}>
           <span>{a.slice(0, 3).toUpperCase()}</span><span>{d[a]} ({signed(mod(d[a]))})</span>
         </button>
       {/if}
@@ -48,25 +109,70 @@
   {#if cr !== undefined}<p><b>Challenge</b> {cr}{d.xp !== undefined ? ` (${d.xp} XP)` : ""}</p>{/if}
   {#each text(d.desc) as para}<p>{para}</p>{/each}
 
-  {#snippet actionList(title: string, items: any[])}
+  {#snippet actionList(title: string, items: any[], legendary = false)}
     {#if items.length}
-      {#if title}<h4>{title}</h4>{/if}
+      {#if title}<h4>{title}
+        {#if legendary && live}<span class="pool" data-testid="legendary-pool">{poolLeft} of {live.features.legendary} left this round</span>{/if}</h4>{/if}
       {#each items as a}
-        <div class="action">
-          <p><b><i>{a.name}{a.usage?.times ? ` (${a.usage.times}/${a.usage.type})` : ""}.</i></b> {a.desc}</p>
-          <div class="row">
+        {@const f = feat(a.name)}
+        <div class="action" data-testid="sb-action" data-name={a.name}>
+          <p><b><i>{a.name}{usageLabel(a)}.</i></b> {a.desc}</p>
+          {#if a.spellcasting && list(a.spellcasting.spells).length}
+            <div class="spells" data-testid="sb-spells">
+              {#each list(a.spellcasting.spells) as sp}
+                {@const key = `spell:${sp.name}`}
+                {@const n = live?.features.spells?.[key]?.uses}
+                <span class="spell">
+                  <button class="link" onclick={() => openSpell(sp)} data-testid={`spell-${slugOf(sp)}`}
+                          aria-expanded={spellOpen === slugOf(sp)}>{sp.name}</button>
+                  {#if live && n}
+                    <span class="muted small-text" data-testid={`uses-${tid(key)}`}>{n - used(sp.name)}/{n}</span>
+                    <button class="mini ghost" disabled={used(sp.name) >= n} onclick={() => live.act("use", key)}
+                            aria-label={`Use ${sp.name}`}>use</button>
+                  {/if}
+                </span>
+              {/each}
+            </div>
+            {#if spellOpen && list(a.spellcasting.spells).some((sp: any) => slugOf(sp) === spellOpen)}
+              {#if spell}<div class="inset"><SpellCard d={spell} {roll} /></div>{:else}<p class="muted small-text">Loading the spell…</p>{/if}
+            {/if}
+          {/if}
+          <div class="row wrap">
+            {#if live && f?.recharge}
+              <button class="mini tag-btn" class:bad={spent(a.name)} data-testid={`recharge-${tid(a.name)}`}
+                      title={spent(a.name) ? "Spent: mark it recharged" : "Ready: mark it spent"}
+                      onclick={() => live.act(spent(a.name) ? "undo" : "use", a.name)}>{spent(a.name) ? "spent" : "ready"}</button>
+            {/if}
+            {#if live && f?.uses && !f?.recharge && !legendary}
+              <span class="small-text" data-testid={`uses-${tid(a.name)}`}>{f.uses - used(a.name)} of {f.uses} left</span>
+              <button class="mini" disabled={used(a.name) >= f.uses} onclick={() => live.act("use", a.name)} data-testid={`use-${tid(a.name)}`}>use</button>
+              {#if used(a.name) > 0}<button class="mini ghost" onclick={() => live.act("undo", a.name)} aria-label={`Give back a use of ${a.name}`}>undo</button>{/if}
+            {/if}
+            {#if live && legendary && f}
+              <span class="small-text muted">costs {f.cost}</span>
+              <button class="mini" disabled={f.cost > poolLeft} onclick={() => live.act("use", a.name)}
+                      data-testid={`legendary-use-${tid(a.name)}`}>use</button>
+            {/if}
+            {#if live && a.name === "Multiattack" && list(live.features.multiattack).length}
+              <button class="mini" disabled={rolling} onclick={multi} data-testid="multiattack">
+                attack: {list(live.features.multiattack).join(", ")}</button>
+            {/if}
             {#if typeof a.attack_bonus === "number"}
-              <button class="mini" data-testid={`attack-${a.name}`}
-                      onclick={() => roll(`d20${signed(a.attack_bonus)}`, `${d.name}: ${a.name} attack`, "attack", undefined,
-                                          hits(a).length ? { damage: hits(a) } : undefined)}>
-                attack {signed(a.attack_bonus)}</button>
+              <button class="mini" data-testid={`attack-${a.name}`} onclick={() => atk(a)}>attack {signed(a.attack_bonus)}</button>
             {/if}
             {#each list(a.damage) as dmg}
               {#if dmg.damage_dice}
-                <button class="mini" onclick={() => roll(dmg.damage_dice, `${d.name}: ${a.name} ${dmg.damage_type?.name ?? ""} damage`, "damage")}>
+                <button class="mini" onclick={() => roll(dmg.damage_dice, `${live?.who ?? d.name}: ${a.name} ${dmg.damage_type?.name ?? ""} damage`, "damage",
+                                                         live?.target(), live ? { ...(DAMAGE_TYPES.includes(dmg.damage_type?.index) ? { type: dmg.damage_type.index } : {}),
+                                                                                  ...(magical ? { magical: true } : {}), by: live.by } : undefined)}>
                   {dmg.damage_dice} {dmg.damage_type?.name ?? ""}</button>
               {/if}
             {/each}
+            {#if live && f?.save}
+              <button class="mini" onclick={() => save(a)} data-testid={`save-${tid(a.name)}`}
+                      disabled={!!f.recharge && spent(a.name) || legendary && f.cost > poolLeft}>
+                {f.save.ability.toUpperCase()} {f.save.dc} save…</button>
+            {/if}
           </div>
         </div>
       {/each}
@@ -75,13 +181,19 @@
   {@render actionList("", list(d.special_abilities))}
   {@render actionList("Actions", list(d.actions))}
   {@render actionList("Reactions", list(d.reactions))}
-  {@render actionList("Legendary Actions", list(d.legendary_actions))}
+  {@render actionList("Legendary Actions", list(d.legendary_actions), true)}
+  {#if lair.length}
+    <h4>Lair Actions</h4>
+    <div data-testid="sb-lair">{#each lair as l}<p>{#if l.name}<b><i>{l.name}.</i></b> {/if}{l.desc}</p>{/each}</div>
+  {/if}
 </article>
 
 <style>
   .block { border-radius: var(--r-panel); padding: 0.8rem 1rem; box-shadow: var(--shadow-float); }
   h3 { margin: 0; color: var(--rubric); font-variant: small-caps; font-family: var(--serif); font-size: var(--fs-xl); }
-  h4 { color: var(--rubric); border-bottom: 1px solid var(--rubric); margin: 0.6rem 0 0.3rem; font-family: var(--serif); font-size: var(--fs-md); }
+  h4 { color: var(--rubric); border-bottom: 1px solid var(--rubric); margin: 0.6rem 0 0.3rem; font-family: var(--serif); font-size: var(--fs-md);
+       display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); flex-wrap: wrap; }
+  .pool { font-family: var(--sans, inherit); font-size: var(--fs-cap); font-weight: 400; }
   .sub { margin: 0; font-style: italic; }
   hr { border: 0; border-top: 2px solid var(--rubric); }
   p { margin: 0.2rem 0; }
@@ -89,5 +201,11 @@
   .ability { display: flex; flex-direction: column; align-items: center; padding: 0.2rem; }
   .ability span:first-child { font-weight: 700; }
   .mini { font-size: var(--fs-cap); padding: 0.1rem 0.45rem; margin-left: 0.25rem; }
+  .tag-btn.bad { border-color: var(--blood); color: var(--blood); }
   .action { margin-bottom: 0.35rem; }
+  .wrap { flex-wrap: wrap; gap: 0.2rem; }
+  .spells { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; margin: 0.2rem 0; }
+  .spell { white-space: nowrap; }
+  .link { background: none; border: 0; padding: 0; color: var(--rubric); text-decoration: underline; cursor: pointer; font: inherit; }
+  .inset { margin: 0.3rem 0; }
 </style>

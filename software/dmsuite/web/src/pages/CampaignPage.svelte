@@ -252,7 +252,8 @@
     let sent = 0;
     for (const d of c.damage as AttackDamage[])
       if (await rollFrom(d.expr, `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
-                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}) }))
+                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}),
+                       ...(c.by ? { by: c.by } : {}) }))
         sent += 1;
     if (!sent) damaged = new Set([...damaged].filter((x) => x !== c.id));   // nothing went out: offer it again (F6)
   }
@@ -402,8 +403,8 @@
           {@const c = e.payload.card}
           <span class="card" class:crit={c.crit} class:fumble={c.fumble} data-testid="roll-card">
             <span class="kind">{c.kind}</span>
-            {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}:
-            <strong>{e.payload.total}</strong>
+            {e.payload.label ? `${e.payload.label}` : ""}{c.target ? ` vs ${c.target}` : ""}{#if e.payload.total !== undefined}:
+            <strong>{e.payload.total}</strong>{/if}
             {#if c.crit}<span class="tag hit nat">natural 20</span>{:else if c.fumble}<span class="tag bad nat">natural 1</span>{/if}
             {#if c.hit !== undefined}<span class="tag verdict" class:hit={c.hit} class:bad={c.hit === false} data-testid="card-verdict">{c.hit ? "hit" : "miss"}</span>{/if}
             {#if c.ac !== undefined}<span class="muted small-text" data-testid="card-ac">AC {c.ac}</span>{/if}

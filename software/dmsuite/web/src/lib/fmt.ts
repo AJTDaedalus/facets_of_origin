@@ -10,6 +10,8 @@ export type CardKind = "attack" | "damage" | "save" | "check" | "initiative" | "
 /** Send a roll to the table; `kind` makes it a card in the log (TASKS T2.11). */
 /** Extra card fields: a damage card's type and whether it's magical (T3.11). */
 export type CardExtra = { type?: string; magical?: boolean; crit?: boolean; damage?: AttackDamage[];
+                          /** the monster token a GM rolls for (T6.26): players' copies drop its numbers */
+                          by?: number;
                           /** the roller's own conditions' mode (T6.20); not part of the card */
                           mode?: "adv" | "dis" };
 /** Cast a spell from a sheet (T6.17); resolves to "" or the server's reason. */
@@ -20,6 +22,14 @@ export type AttackDamage = { expr: string; type?: string; magical?: boolean };
 export const takesMode = (raw: string, kind?: CardKind, expr = raw.replace(/\s+/g, "")): boolean =>
   kind !== "damage" && (expr.match(/(?<![\w])1?d20(?!\d)/gi) ?? []).length === 1
   && !/\d+d20/i.test(expr.replace(/(?<![\w])1d20/gi, "d20")) && !/d20(k|r|!|d[hl])/i.test(expr);
-export type Roller = (expr: string, label: string, kind?: CardKind, target?: string | number, extra?: CardExtra) => void;
+export type Roller = (expr: string, label: string, kind?: CardKind, target?: string | number, extra?: CardExtra) => void | Promise<unknown>;
+/** A monster token's stat block at the table (T6.26-T6.28): what the server read from its data, the token's
+ * state, and what the block's buttons do. */
+export type LiveBlock = {
+  by: number; who: string; features: Record<string, any>; state: Record<string, any>;
+  target: () => number | undefined;
+  act: (op: "use" | "undo", key: string) => void;
+  askSave: (p: Record<string, any>) => void;
+};
 export const DAMAGE_TYPES = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing",
                              "poison", "psychic", "radiant", "slashing", "thunder"];

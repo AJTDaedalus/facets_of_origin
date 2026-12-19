@@ -12,6 +12,7 @@
   import { feetBetween, freeSquare, snap, tokenLabel, type Rule } from "../lib/geometry";
   import type { Roller } from "../lib/fmt";
   import TokenPanel from "./TokenPanel.svelte";
+  import MonsterBlock from "./MonsterBlock.svelte";
   import Initiative from "./Initiative.svelte";
   import { KIND_COLOR, nearestLight, nearestSeg, snapHalf, type Light, type Seg } from "../lib/walls";
 
@@ -46,6 +47,15 @@
     catch (e) { error = (e as Error).message; }
   }
   let selected = $state<number | null>(null);
+  // the token selected before this one: a monster's attacks aim at it by default (T6.26)
+  let prevSel = $state<number | null>(null);
+  let lastSel: number | null = null;
+  $effect(() => { const now = selected; untrack(() => { if (lastSel !== null && lastSel !== now) prevSel = lastSel; lastSel = now; }); });
+  // a save asked from a monster's action fills the group save form (T6.27)
+  let savePrefill = $state<Record<string, any> | null>(null);
+  // a monster's stat block over the map, and the token its attacks aim at (T6.26)
+  let showBlock = $state(false);
+  let mtarget = $state("");
   let penColor = $state("#d03030");
   let gmLayer = $state(false);
   let pings = $state<Point[]>([]);
@@ -800,10 +810,15 @@
         <!-- a player looking at a map that's all fog gets told why it's dark (T6.15) -->
         <p class="fognote" data-testid="fog-note">{unrevealed}</p>
       {/if}
+      {#if showBlock && sel && sel.kind === "monster" && sel.monster && isGm && !viewAs}
+        <MonsterBlock {campaign} token={sel} {roll} changed={load} close={() => (showBlock = false)}
+                      target={() => (mtarget ? Number(mtarget) : undefined)}
+                      askSave={(p) => (savePrefill = { ...p, n: (savePrefill?.n ?? 0) + 1 })} />
+      {/if}
       </div>
       <div class="under">
         {#if isGm && !viewAs || saves.length}
-          <SavePanel {campaign} isGm={isGm && !viewAs} {saves} {templates} scene={scene?.id ?? null} changed={load}
+          <SavePanel {campaign} isGm={isGm && !viewAs} {saves} {templates} scene={scene?.id ?? null} changed={load} prefill={savePrefill}
                      tokens={tokens.filter((t) => t.layer !== "gm" || isGm)} />
         {/if}
         {#if templates.length}
@@ -820,7 +835,9 @@
         {/if}
         {#if sel}<TokenPanel {campaign} token={sel} isGm={isGm && !viewAs} {me} changed={load} {roll}
                                targets={tokens.filter((t) => t.id !== sel.id && t.kind !== "pc" && !t.hidden && t.layer !== "gm" && !t.fogged)
-                                         .map((t) => ({ id: t.id, name: t.name }))} />
+                                         .map((t) => ({ id: t.id, name: t.name }))}
+                               everyone={tokens.filter((t) => t.id !== sel.id && t.kind !== "marker").map((t) => ({ id: t.id, name: t.name }))}
+                               prev={prevSel} bind:showBlock bind:mtarget />
         {:else}<p class="muted small-text pick-hint">Select a token to see it here.</p>{/if}
       </div>
     {:else}
