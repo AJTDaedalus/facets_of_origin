@@ -3,7 +3,9 @@ python -m dmsuite check                          run every local gate (see dmsui
 python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)
 python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, images and campaign folders
 python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)
-python -m dmsuite print CAMPAIGN (--path P ... | --kind K) [--version gm|players] --out FILE.pdf"""
+python -m dmsuite print CAMPAIGN (--path P ... | --kind K) [--version gm|players] --out FILE.pdf
+python -m dmsuite import BOOK --kind K --pack NAME --campaign FOLDER [--dry-run] [--pages A-B] [--class C]
+                                                 a book into a private pack (see dmsuite/importer/run.py)"""
 import argparse
 import sys
 
@@ -33,7 +35,19 @@ def main(argv=None) -> int:
     pr.add_argument("--kind")
     pr.add_argument("--version", default="gm")
     pr.add_argument("--out", required=True)
+    im = sub.add_parser("import")
+    im.add_argument("book")
+    im.add_argument("--kind", required=True)
+    im.add_argument("--pack", required=True)
+    im.add_argument("--campaign", required=True)
+    im.add_argument("--audience", default="gm")
+    im.add_argument("--pages")
+    im.add_argument("--class", dest="cls")
+    im.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
+    if args.cmd == "import":
+        from dmsuite.importer.run import main as import_main
+        return import_main(args)
     if args.cmd == "print":
         from pathlib import Path
         from dmsuite.printing import PrintError, print_pdf

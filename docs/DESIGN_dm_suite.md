@@ -210,6 +210,42 @@ top. A sheet stored before 6.6 doesn't have the flag and keeps its typed scores 
 on the sheet; the server then takes the race's bonuses off the stored scores (or puts them back), so the
 derived numbers stay where they were.
 
+### Importing your books (T6.32–T6.36)
+
+The owner's own books can be read into private packs, so their monsters, spells, items, feats, subclasses,
+races and backgrounds show up in the compendium and the sheets like SRD entries. From `software/`:
+
+```
+python -m dmsuite import <book.pdf or book.txt> --kind monster --pack my-monsters --campaign <folder>
+```
+
+`--kind` is one of `monster`, `spell`, `item`, `feat`, `subclass`, `race` or `background`. A PDF goes through
+`pdftotext -layout`, and a text file is read as it is. The pack is written to `<folder>/packs/<pack>.yaml`
+with `audience: gm`, so only the GM sees it until they change that. If the folder has no `campaign.yaml`,
+one is written, marked private. A report goes beside the pack as `<pack>.report.txt`, listing what was read,
+what was skipped and why, and what was guessed (an untitled block, a level taken from a class list).
+`--dry-run` prints the report and writes nothing. Running it again replaces the pack in one step.
+`--pages 12-40` reads part of a book, `--audience all` shares the pack with players, and `--class wizard`
+names the class for subclasses whose group heading isn't an SRD term.
+
+The command refuses to write anywhere inside a git repository, so a pack can't end up in this repo or any
+other by accident. The parsers are plain code in `dmsuite/importer/`, with no model in the loop and no book
+text. Their tests use invented entries and the bundled SRD data, set as text by a helper and parsed back.
+Each entry goes through the pack schema before it's written. An entry the schema refuses is skipped, with the reason in the report.
+
+What it can't do:
+
+- Scanned books are read through their text layer, with its misread letters and digits. The importer fixes
+  the common ones against the SRD's vocabulary, but some names and phrases come through garbled. A
+  stat block whose title isn't in the text layer gets a name from a nearby heading when one fits, or is
+  called "Untitled Block Page N" for the GM to rename.
+- Tables, sidebars and art captions are skipped or left as text. A subclass's features are split by their
+  headings and the level each one names. A heading with no level takes the level before it, and a sidebar
+  inside a subclass can end up as one of its features.
+- A list set as an image (some class spell lists) isn't in the text at all, so those spells come in with no
+  classes and a warning.
+- Lair actions, regional effects, variant rules and anything not listed above stay out.
+
 ## 4. Phases
 
 Each phase ends with something usable at the table and a recorded verification. Sizes are rough:

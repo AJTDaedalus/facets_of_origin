@@ -164,12 +164,29 @@ def write_entry(store: PackStore, folder: Path, pack: str, entry: dict | None, k
                                                             and e.get("slug") == slug)]
         if entry is not None:
             doc["entries"].append(entry)
-        path.parent.mkdir(exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{pack}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        _atomic_write(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """A unique temp file beside `path`, then a rename, so a reader never sees half a file."""
+    path.parent.mkdir(exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_pack(folder: Path, pack: str, entries: list[dict], audience: str = "gm") -> Path:
+    """Write packs/<pack>.yaml whole, replacing any file there in one rename (the importers, T6.32)."""
+    if not PACK_NAME.fullmatch(pack):
+        raise PackFileError(f"pack name {pack!r} must be lowercase letters, digits, dashes and underscores")
+    if audience not in AUDIENCES:
+        raise PackFileError("audience must be gm or all")
+    path = folder / "packs" / f"{pack}.yaml"
+    doc = {"pack": pack, "audience": audience, "entries": entries}
+    _atomic_write(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+    return path
