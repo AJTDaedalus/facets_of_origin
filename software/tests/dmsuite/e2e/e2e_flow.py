@@ -489,6 +489,8 @@ def test_phase2_exit_two_rounds_of_combat(server):
         # applies; a visible goblin's turn hurts a PC; the hidden goblin's turn passes unseen by players
         hits, dealt, goblin_turns = 0, 0, 0
         turns = dm.get_by_test_id("log-turn")
+        order = [e.strip() for e in dm.locator("[data-testid=init-entry] .grow").all_inner_texts()]   # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
+        fell_in = None                                                                                 # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
         for _ in range(12):
             expect(dm.get_by_test_id("init-round")).to_have_text(re.compile(r"round \d"))
             if dm.get_by_test_id("init-round").inner_text() == "round 3":
@@ -503,13 +505,20 @@ def test_phase2_exit_two_rounds_of_combat(server):
                     token(pg, now).click()
                     panel = pg.get_by_test_id("quick-attacks").element_handle()
                 hits += 1
+                standing = dealt < 7                      # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
                 dealt += attack(pg, dm, now, "Goblin")
                 expect(dm.get_by_test_id("tp-hp")).to_contain_text(f"HP {max(0, 7 - dealt)} ")
                 if hits == 1:
                     assert panel.evaluate("e => e.isConnected")
+                fell = standing and dealt >= 7            # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
                 pg.get_by_test_id("init-next").click()
+                if fell:                                  # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
+                    fell_in = (dm.get_by_test_id("init-round").inner_text(), now)
+                    expect(dm.get_by_test_id("log-note").filter(has_text="Goblin leaves the initiative")).to_have_count(1)
+                    expect(dm.get_by_test_id("init-entry")).to_have_count(3)
             else:
                 if now == "Goblin":                                    # it hits Aria for 2
+                    assert dealt < 7                      # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
                     goblin_turns += 1
                     token(dm, "Aria").click()
                     dm.get_by_test_id("tp-amount").fill("2")
@@ -525,7 +534,11 @@ def test_phase2_exit_two_rounds_of_combat(server):
         token(p1, "Goblin").click()
         expect(p1.get_by_test_id("tp-health")).to_have_text("Looks down")
         token(p1, "Aria").click()
-        assert goblin_turns == 2
+        # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
+        assert fell_in is not None
+        rnd, feller = int(fell_in[0].split()[-1]), fell_in[1]
+        assert goblin_turns == rnd - 1 + (order.index("Goblin") < order.index(feller))
+        expect(dm.get_by_test_id("log-note").filter(has_text="Goblin leaves the initiative")).to_have_count(1)
         expect(p1.get_by_test_id("tp-hp")).to_contain_text(f"HP {12 - 2 * goblin_turns} / 12")   # from her sheet
 
         # the DM reveals the hidden goblin, the party brings it down, and combat ends
@@ -533,7 +546,7 @@ def test_phase2_exit_two_rounds_of_combat(server):
         dm.get_by_test_id("tp-hide").click()
         for pg in (p1, p2):
             expect(pg.get_by_test_id("token")).to_have_count(4)
-            expect(pg.get_by_test_id("init-entry")).to_have_count(4)
+            expect(pg.get_by_test_id("init-entry")).to_have_count(3)    # T6.30: a fallen monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)
         dealt2 = 0
         for _ in range(10):                                            # Kell's longsword brings it down
             dealt2 += attack(p2, dm, "Kell", "Goblin 2")

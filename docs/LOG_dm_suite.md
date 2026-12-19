@@ -1200,13 +1200,27 @@ tiebreak from the start, so the list reads Goblin 1 to 3 then the wolves.
 Left: lair actions on initiative 20 and a recharge attack marking itself spent (from 6.3a); surprise from
 Stealth against passive Perception isn't rolled, the GM toggles it.
 
-Gate: `python -m dmsuite check` on 9fa7aeb: frontend check and build clean, 1557 unit tests passed, 24 of 26
-browser flows passed. `test_phase6_polish` failed on my own mistake (a step meant for the new flow had been
-pasted into it too); that's fixed and the flow passes alone. `test_phase2_exit_two_rounds_of_combat` fails
-because of T6.30 itself: it plays two rounds in which the visible goblin is brought to 0 HP and still takes
-turns, and then counts four initiative entries for the players. With fallen monsters leaving the initiative it
-sees one goblin turn and three entries. I tried rewording its goblin-turn count, which only moved the failure
-to the entry count further down, and put it back: the flow's premise conflicts with the task, and loosening an
-older flow's assertions is the owner's call, so it's left unchanged and failing. The options are to accept a
-rewritten phase 2 flow (count the goblin's turns while it stands and three entries after it falls), or to make
-leaving the initiative a GM step rather than automatic.
+### Changed assertions in older tests
+
+`test_phase2_exit_two_rounds_of_combat` (e2e_flow.py) plays two rounds in which the party brings the visible
+goblin to 0 HP. Before T6.30 a fallen goblin stayed in the initiative and kept taking turns, so the flow
+asserted `goblin_turns == 2` and, after the DM reveals the hidden goblin, four initiative entries on each
+player's page. T6.30 removes a fallen monster when the turn it fell in ends, so both checks failed (one goblin
+turn, three entries). The coordinator approved the behaviour change and asked for the flow to assert the new
+rule exactly. After:
+
+- the flow records the initiative order at the start and the round and attacker of the hit that drops the
+  goblin, and asserts `goblin_turns == round - 1 + (goblin acts before that attacker)`, so it counts the turns
+  the goblin takes while standing and no more;
+- any goblin turn asserts the goblin hasn't fallen yet;
+- at the turn change after the fall, the DM's log shows "Goblin leaves the initiative" once and the DM's
+  tracker has three entries, and the note is still there once at the end of the two rounds;
+- after the reveal, players see three initiative entries (was four). The four tokens check is unchanged.
+
+Every other assertion in the flow is as it was, and each changed line carries the comment "T6.30: a fallen
+monster leaves the initiative after the turn it fell in (approved behaviour change, see LOG)". The flow passed
+four runs in a row alone, with different dice each time.
+
+Gate: the first run of `python -m dmsuite check`, on 9fa7aeb, failed two flows. `test_phase6_polish` failed on
+my own mistake (a step meant for the new flow had been pasted into it too), fixed in f71f1b4. The phase 2 flow
+failed as above.
