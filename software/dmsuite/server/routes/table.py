@@ -942,7 +942,7 @@ def build(app) -> APIRouter:
             st.initiative = t.to_dict()
 
     # --- timers on the in-game clock (T6.41) --------------------------------------------------------------
-    # Stored per campaign as [{"id", "label", "ends" (the clock's minute count), "token"?, "condition"?, "tell"}]
+    # Stored per campaign as [{"id", "label", "ends" (the clock's minute count, P6-D12), "token"?, "condition"?, "tell"}]
     def clock_timers(s, cid: int) -> list[dict]:
         kv = s.get(KeyValue, f"timers:{cid}")
         try:
@@ -995,10 +995,8 @@ def build(app) -> APIRouter:
 
     def clock_now(s, cid: int) -> int:
         """The in-game clock as a count of minutes, read inside the session."""
-        from dmsuite.codex.calendar import now_of
-        cal = app.state.calendar_of(cid)
-        date, minute = now_of(s, cid, cal)
-        return cal.ordinal(date) * 24 * 60 + minute
+        from dmsuite.codex.calendar import clock_minutes
+        return clock_minutes(s, cid, app.state.calendar_of(cid))
 
     def clock_tick(s, cid: int, actor: int) -> list:
         """After the clock moves: end the timers it has passed, taking their conditions off (T6.41)."""
@@ -2359,7 +2357,8 @@ def build(app) -> APIRouter:
             ts = clock_timers(s, cid)
             if len(ts) >= MAX_TIMERS:
                 raise HTTPException(422, f"at most {MAX_TIMERS} timers at once")
-            now = clock_now(s, cid)
+            from dmsuite.codex.calendar import pin_clock
+            now = pin_clock(s, cid, app.state.calendar_of(cid))      # stored, so a later calendar edit can't move it
             x = {"id": secrets.token_hex(5), "label": label, "ends": now + body.minutes, "tell": body.tell}
             evs = []
             if body.condition is not None:

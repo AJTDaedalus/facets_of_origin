@@ -1824,3 +1824,15 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   Export to `.dd2vtt` rounds the
   grid and moves the walls to match. The alternative, cropping or rescaling the picture on the server, was
   rejected because it loses pixels and makes the preview a round trip.
+- **P6-D12. Timers count minutes played, and the clock keeps its date.** The clock is stored as a date
+  (year, month number, day) and a time, and the calendar in `campaign.yaml` only names it and sets how long
+  the months are. Timers end on a separate count of in-game minutes, which only moving the clock changes
+  (by hand or by a rest). Editing the months or weekdays mid-campaign therefore leaves every timer's time
+  left as it was, and the clock shows the same date under its new names. A date the edited calendar no
+  longer has reads as the nearest one it has (the month's last day, or the year's last day when the month
+  is gone), and the GM's calendar view says so until the clock moves on, which stores the new date. A
+  campaign from before 6.9 has no count yet, so it starts from the old calendar's minute count, the unit
+  its timers were stored in, and the first write pins it (6.7 review G11). Two alternatives were rejected.
+  Re-basing timers on the edited calendar needs the old calendar kept somewhere, and resetting them on an
+  edit throws away running timers. Keeping the clock as a count of days would move the date the GM and
+  the players see whenever a month's length changed.

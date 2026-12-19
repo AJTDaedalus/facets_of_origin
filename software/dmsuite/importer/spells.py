@@ -359,7 +359,56 @@ def _resolve(entries: list[tuple[str, int | None]], keys: set[str]) -> dict[str,
     return out
 
 
-def parse(lines: list[Line]) -> Result:
+RAW_HEAD = re.compile(r"^(?:ADDITIONAL\s+)?([A-Z]+)\s+SPELLS?\b")
+RAW_LEVEL = re.compile(r"^(?:CANTRIPS?\b.*|\S{1,4}\s+L\S{3,4}(?:\s+\S{1,4}\s+L\S{3,4})*)$")
+
+
+def raw_class_lists(raw: str, keys: set[str]) -> dict[str, set[str]]:
+    """The class lists in `pdftotext -raw` text (T6.59), for the spells whose squashed names are `keys`.
+
+    Raw text keeps lists the layout text loses, but in stored order: a list's heading, a short preamble, then
+    level headings ("1ST LEVEL", or two side by side) and names, sometimes two to a line or one wrapped onto
+    the next. So a list runs from its class heading's first level heading to the next line in capitals or
+    the next long line, and a spell is on it when its name is one of the list's lines, inside one, or inside
+    two lines read together."""
+    classes = _classes()
+    out: dict[str, set[str]] = {}
+    current, started = None, False
+    items: list[list[str]] = []
+    for ln in raw.split("\n"):
+        t = ln.replace("\f", "").strip()
+        m = RAW_HEAD.match(t)
+        if m and slug(m.group(1)) in classes:
+            current, started = slug(m.group(1)), False
+            items.append([current])
+            continue
+        if current is None or not t:
+            continue
+        if t.upper() == t and RAW_LEVEL.match(t):
+            started = True
+            continue
+        if not started:
+            continue
+        letters = [c for c in t if c.isalpha()]
+        if len(t) > 45 or (len(letters) > 3 and all(c.isupper() for c in letters)):
+            current = None
+            continue
+        items[-1].append(re.sub(r"\s*\(.*$", "", t))
+    by_len = sorted(keys, key=len, reverse=True)
+    for run in items:
+        cls, names = run[0], [squash(x) for x in run[1:]]
+        for i, n in enumerate(names):
+            pair = n + names[i + 1] if i + 1 < len(names) else n
+            for k in by_len:
+                if k == n or (len(k) >= 6 and (k in n or k in pair)) or \
+                        (len(k) >= 6 and difflib.SequenceMatcher(None, k, n).ratio() >= 0.9):
+                    out.setdefault(k, set()).add(cls)
+    return out
+
+
+def parse(lines: list[Line], raw: str | None = None) -> Result:
+    """The spells in the text. `raw` is the same book through `pdftotext -raw`, read for class lists when the
+    layout text leaves a spell on none (T6.59); it never changes a class the layout text read."""
     res = Result()
     starts = _starts(lines)
     names = [_name_before(lines, i) for i in starts]
@@ -431,10 +480,17 @@ def parse(lines: list[Line]) -> Result:
     keys = {e["_key"] for e in res.entries}
     members = {c: _resolve(v, keys) for c, v in lists.items()}
     for e in res.entries:
-        key, where = e.pop("_key"), e.pop("_where")
         e["classes"] = [{"index": c, "name": _classes()[c], "url": f"/api/2014/classes/{c}"}
-                        for c in sorted(members) if key in members[c]]
-        if not e["classes"] and lists:
+                        for c in sorted(members) if e["_key"] in members[c]]
+    alone = {e["_key"] for e in res.entries if not e["classes"]}
+    from_raw = raw_class_lists(raw, alone) if raw and alone else {}
+    for e in res.entries:
+        key, where = e.pop("_key"), e.pop("_where")
+        if not e["classes"] and from_raw.get(key):
+            e["classes"] = [{"index": c, "name": _classes()[c], "url": f"/api/2014/classes/{c}"}
+                            for c in sorted(from_raw[key])]
+            res.warnings.append((where, "classes read from the raw text's lists (pdftotext -raw)"))
+        if not e["classes"] and (lists or from_raw):
             res.warnings.append((where, "not on any class list in this text"))
         if e["level"] is None:
             got = {members[c][key] for c in members if members[c].get(key) is not None}

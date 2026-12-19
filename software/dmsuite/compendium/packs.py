@@ -14,7 +14,7 @@
 Character sheets resolve every pack on the server whatever its audience, so a player-facing subclass works
 even in a GM-only pack; the audience only governs what members can search and read. Packs are indexed per
 campaign in an overlay index and swapped in atomically when a file changes. A broken file or entry is
-reported, never fatal. Writes are serialised and atomic (a unique temp file, then a rename).
+reported, never fatal, and a key nothing reads is a warning on the pack status (T6.56). Writes are serialised and atomic (a unique temp file, then a rename).
 """
 import json
 import os
@@ -66,27 +66,58 @@ def validate(entry, where: str) -> tuple[dict | None, str | None]:
     return {"kind": kind, "slug": slug, "name": name.strip(), "data": data}, None
 
 
+PACK_KEYS = {"pack", "audience", IMPORT_MARK, "entries"}
+ENTRY_KEYS = {"kind", "slug", "name", "data"}
+
+
+def unknown_in_entry(entry) -> list[str]:
+    """Keys in an entry that nothing reads (T6.56): on the entry itself and in its data, nested shapes
+    included. Warnings only, so the entry still loads."""
+    if not isinstance(entry, dict):
+        return []
+    out = packschema.unknown(entry, ENTRY_KEYS)
+    if entry.get("kind") in KINDS:
+        out += packschema.unknown_keys(entry["kind"], entry.get("data"))
+    return out
+
+
+def entry_warnings(entry, where: str) -> list[str]:
+    """`unknown_in_entry` as lines for the pack status, each naming the entry."""
+    out = unknown_in_entry(entry)
+    label = f"{where} ({entry.get('kind')} {entry.get('slug')})" if entry.get("slug") else where
+    return [f"{label}: {w}" for w in out]
+
+
 def read_pack(path: Path) -> tuple[str, str, list[dict], list[str]]:
+    name, audience, entries, errors, _ = read_pack_full(path)
+    return name, audience, entries, errors
+
+
+def read_pack_full(path: Path) -> tuple[str, str, list[dict], list[str], list[str]]:
+    """The pack's name, audience, loaded entries, errors (what was refused) and warnings (unknown keys)."""
     name = path.stem
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except (yaml.YAMLError, UnicodeDecodeError, OSError) as e:
-        return name, "gm", [], [f"{path.name}: can't read it ({str(e).splitlines()[0] if str(e) else type(e).__name__})"]
+        return name, "gm", [], [f"{path.name}: can't read it ({str(e).splitlines()[0] if str(e) else type(e).__name__})"], []
     if not isinstance(doc, dict) or not isinstance(doc.get("entries", []), list):
-        return name, "gm", [], [f"{path.name}: expected a mapping with an `entries` list"]
+        return name, "gm", [], [f"{path.name}: expected a mapping with an `entries` list"], []
     audience = doc.get("audience", "gm")
     errors = []
+    warnings = [f"{path.name}: {w}" for w in packschema.unknown(doc, PACK_KEYS)]
     if audience not in AUDIENCES:
         errors.append(f"{path.name}: audience must be gm or all; treating it as gm")
         audience = "gm"
     entries = []
     for i, raw in enumerate(doc.get("entries") or []):
-        ok, err = validate(raw, f"{path.name} entry {i + 1}")
+        where = f"{path.name} entry {i + 1}"
+        ok, err = validate(raw, where)
         if err:
             errors.append(err)
         else:
             entries.append(ok)
-    return name, audience, entries, errors
+            warnings += entry_warnings(raw, where)
+    return name, audience, entries, errors, warnings
 
 
 class PackStore:
@@ -120,11 +151,11 @@ class PackStore:
                 return
             rows, status = [], []
             for p, _ in files:
-                name, audience, entries, errors = read_pack(p)
+                name, audience, entries, errors, warnings = read_pack_full(p)
                 for e in entries:
                     rows.append((f"pack:{name}", e["kind"], e["slug"], e["name"], e["data"], audience))
                 status.append({"pack": name, "file": p.name, "audience": audience, "entries": len(entries),
-                               "errors": errors})
+                               "errors": errors, "warnings": warnings})
             self.index.replace_campaign(campaign_id, rows)
             self.signatures[campaign_id] = sig
             self.status[campaign_id] = status

@@ -327,3 +327,5 @@ re-run reports shares, never names or text from the books.
 | T6.58 | Spells with no class | `import --kind spell` takes `--class-lists FILE`, a YAML the owner writes mapping a class name to spell names, and merges it into the spells' classes (a name that matches no spell in the book is a warning). The report lists every spell still without a class. Tests with invented spells, including a bad file refused before anything is written |
 | T6.59 | Class lists the layout text loses | For a PDF, the spell import also reads `pdftotext -raw` and takes classes from its lists for spells the layout text left without one. Whether OCR (`pdfimages` and `tesseract`) is needed is checked on the owner's books; OCR is adopted only if it recovers lists the text layer lacks, and only when the tools are installed. Tests on invented raw text |
 | T6.60 | The private re-run | The subclass packs, and the spell pack of the book whose lists the layout text lost, are imported again (`--replace` only for importer-made packs) and COVERAGE.md is updated. The LOG gives shares only |
+
+- T6.55–T6.60 on `feat/dmsuite-p6-loose-ends`.

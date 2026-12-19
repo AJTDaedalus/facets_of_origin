@@ -29,8 +29,9 @@ class Line:
 PDFTOTEXT_TIMEOUT = 600            # seconds; a whole book takes a few
 
 
-def read_source(path: Path) -> str:
-    """The book's text: a .txt as it is, a PDF through `pdftotext -layout`."""
+def read_source(path: Path, raw: bool = False) -> str:
+    """The book's text: a .txt as it is, a PDF through `pdftotext -layout`, or with `raw` through
+    `pdftotext -raw` (the text in the order it's stored, which keeps some lists the layout mode loses)."""
     path = Path(path)
     if not path.is_file():
         raise SourceError(f"{path} isn't a file")
@@ -39,7 +40,7 @@ def read_source(path: Path) -> str:
         if not exe:
             raise SourceError("pdftotext isn't installed (poppler-utils); extract the text yourself and pass the .txt")
         try:     # an absolute path, so a file named like an option ("-upw.pdf") is read as a file (review N6)
-            done = subprocess.run([exe, "-layout", str(path.resolve()), "-"], capture_output=True,
+            done = subprocess.run([exe, "-raw" if raw else "-layout", str(path.resolve()), "-"], capture_output=True,
                                   timeout=PDFTOTEXT_TIMEOUT)
         except subprocess.TimeoutExpired:
             raise SourceError(f"pdftotext took over {PDFTOTEXT_TIMEOUT} s on {path.name}; extract the text "

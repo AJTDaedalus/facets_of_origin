@@ -120,6 +120,29 @@ class Calendar:
             return None
         return date, minute
 
+    def nearest(self, y: int, mo: int, d: int):
+        """The date itself if this calendar has it, else the nearest one it has: the last month for a month
+        number past the end (its last day), the month's last day for a day past it (DECISIONS P6-D12)."""
+        if mo > len(self.months):                   # the month is gone: the year's last day is nearest
+            return (y, len(self.months), self.months[-1][1])
+        mo = max(1, mo)
+        return (y, mo, min(max(1, d), self.months[mo - 1][1]))
+
+    def read_clock(self, text: str):
+        """The stored clock (`year-month-day hh:mm`) read in this calendar, keeping its year, month number and
+        day where the calendar still has them (P6-D12). (moment, moved): `moved` is True when the calendar was
+        edited under it and the date read as the nearest one it has. None if it isn't a moment at all."""
+        parts = (text or "").split()
+        if not parts or len(parts) > 2:
+            return None
+        m = DATE.match(parts[0])
+        minute = parse_clock(parts[1]) if len(parts) == 2 else self.start_time
+        if not m or minute is None:
+            return None
+        y, mo, d = (int(x) for x in m.groups())
+        date = self.nearest(y, mo, d)
+        return (date, minute), date != (y, mo, d)
+
     def add_minutes(self, date, minute: int, delta: int):
         """Move a moment by `delta` minutes, across midnight and year ends; never before year 0."""
         total = max(0, self.ordinal(date) * DAY + minute + delta)
@@ -144,10 +167,59 @@ def clock(minute: int) -> str:
 
 def now_of(s, campaign_id: int, cal: Calendar):
     """The campaign's in-world date and minute of the day, read inside a database session (where play starts
-    until the DM advances it)."""
+    until the DM advances it). A date an edited calendar no longer has reads as the nearest one (P6-D12)."""
     from dmsuite.storage.models import KeyValue
     kv = s.get(KeyValue, f"calendar:{campaign_id}")
-    return (cal.parse_moment(kv.value) if kv else None) or (cal.start, cal.start_time)
+    got = cal.read_clock(kv.value) if kv else None
+    return got[0] if got else (cal.start, cal.start_time)
+
+
+def clock_moved(s, campaign_id: int, cal: Calendar) -> str | None:
+    """A line for the GM when the stored date isn't in the calendar any more (it was edited) and reads as
+    another day; None when it reads as itself."""
+    from dmsuite.storage.models import KeyValue
+    kv = s.get(KeyValue, f"calendar:{campaign_id}")
+    got = cal.read_clock(kv.value) if kv else None
+    if not got or not got[1]:
+        return None
+    return (f"the clock's date {kv.value.split()[0]} isn't in the edited calendar; it reads as "
+            f"{cal.label(got[0][0])} until the clock moves on")
+
+
+# The clock as a count of minutes played (P6-D12). Timers end on this count, not on calendar positions, so an
+# edit to the months or weekdays never moves them. A campaign from before 6.9 has no count yet: it reads as
+# the calendar's own minute count, which is what its timers were stored in, and the first write pins it.
+def _count_key(campaign_id: int) -> str:
+    return f"clock-minutes:{campaign_id}"
+
+
+def clock_minutes(s, campaign_id: int, cal: Calendar) -> int:
+    """The clock's minute count, read inside a database session."""
+    from dmsuite.storage.models import KeyValue
+    kv = s.get(KeyValue, _count_key(campaign_id))
+    if kv is not None:
+        try:
+            return int(kv.value)
+        except (TypeError, ValueError):
+            pass
+    date, minute = now_of(s, campaign_id, cal)
+    return cal.ordinal(date) * DAY + minute
+
+
+def set_clock_minutes(s, campaign_id: int, n: int) -> None:
+    from dmsuite.storage.models import KeyValue
+    kv = s.get(KeyValue, _count_key(campaign_id))
+    if kv is None:
+        s.add(KeyValue(key=_count_key(campaign_id), value=str(int(n))))
+    else:
+        kv.value = str(int(n))
+
+
+def pin_clock(s, campaign_id: int, cal: Calendar) -> int:
+    """The clock's minute count, stored if it wasn't yet (inside a write)."""
+    n = clock_minutes(s, campaign_id, cal)
+    set_clock_minutes(s, campaign_id, n)
+    return n
 
 
 def today_of(s, campaign_id: int, cal: Calendar):

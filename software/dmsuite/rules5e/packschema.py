@@ -6,6 +6,10 @@ so an entry copied in the SRD's own shape still loads. `problems(kind, data)` re
 per bad key, for the pack status page; an entry with any problem isn't loaded. docs/DESIGN_dm_suite.md
 ("Pack mechanics") has an invented example of each kind.
 """
+import difflib
+import json
+from functools import lru_cache
+
 from dmsuite.rules5e.core import ABILITIES, SKILLS, feet
 
 CASTER_TYPES = ("full", "half", "half_round_up", "third", "pact")
@@ -296,3 +300,88 @@ def problems(kind: str, data: dict) -> list[str]:
         return check(data) if check else []
     except (TypeError, ValueError, AttributeError, KeyError) as e:      # a shape no check expected (review K2)
         return [f"can't read this {kind}'s data ({type(e).__name__}: {e})"]
+
+
+# --- unknown keys (T6.56) ---------------------------------------------------------------------------------
+# A key the loader doesn't know is ignored, so a misspelt `hit_dei` silently does nothing. `unknown_keys` says
+# so, as warnings: an entry still loads, so a pack written for an older or newer suite keeps working. A kind's
+# known keys are the SRD's own keys for it (an entry copied in the SRD's shape), the schema's keys above, and
+# extension keys other parts of the suite write.
+SCHEMA_KEYS = {
+    "class": {"desc", "hit_die", "saves", "subclass_level", "asi_levels", "multiclass", "cantrips_known",
+              "spells_known", "prepares", "spellcasting_type", "spellcasting_ability", "features", "resources"},
+    "subclass": {"class", "spell_list", "cantrips_known", "spells_known", "prepares", "desc", "spellcasting_type",
+                 "spellcasting_ability", "features", "resources"},
+    "feat": {"desc", "hp_per_level", "initiative", "speed", "passive", "ability_increase", "prerequisites"},
+    "race": {"desc", "ability_bonuses", "ability_bonus_options", "hp_per_level", "size", "speed", "darkvision",
+             "languages", "traits", "racial_traits", "tools", "starting_proficiencies", "skills"},
+    "background": {"desc", "skills", "languages", "tools", "starting_proficiencies"},
+}
+SCHEMA_KEYS["subrace"] = SCHEMA_KEYS["race"] | {"race"}
+# written by the importer (dmsuite/importer) beside the SRD's shape, for the GM to read: a subclass's spell
+# table as the book prints it, an item's attunement and charges, a feat's prerequisite as text, and a
+# background's language choices
+EXTENSION_KEYS = {"subclass": {"spells_by_level"}, "magic-item": {"attunement", "charges", "recharge"},
+                  "feat": {"prerequisite"}, "background": {"language_choices"}}
+FEATURE_KEYS = {"level", "name", "slug", "desc", "choose"}
+CHOOSE_KEYS = {"count", "options", "type"}
+OPTION_KEYS = {"name", "slug", "requires"}
+RESOURCE_KEYS = {"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"}
+PREPARES_KEYS = {"ability", "divisor"}
+BONUS_OPTION_KEYS = {"choose", "from", "amount", "type"}       # `type` is in the SRD's own shape
+
+
+@lru_cache(maxsize=None)
+def srd_keys(kind: str) -> frozenset:
+    """Every key the bundled SRD data uses for one compendium kind."""
+    from dmsuite.compendium.fetch_srd import DATA_DIR
+    from dmsuite.compendium.index import SRD_KINDS
+    out: set[str] = set()
+    for name, k in SRD_KINDS.items():
+        f = DATA_DIR / f"5e-SRD-{name}.json"
+        if k == kind and f.is_file():
+            for e in json.loads(f.read_text()):
+                out |= set(e)
+    return frozenset(out)
+
+
+def known_keys(kind: str) -> frozenset:
+    return srd_keys(kind) | SCHEMA_KEYS.get(kind, set()) | EXTENSION_KEYS.get(kind, set())
+
+
+def unknown(keys, known, at: str = "") -> list[str]:
+    """One warning per key not in `known`, naming the close one when there is one."""
+    out = []
+    for k in keys:
+        if k in known:
+            continue
+        near = difflib.get_close_matches(str(k), sorted(known), n=1, cutoff=0.75)
+        out.append(f"{at}unknown key {k!r} is ignored" + (f" (did you mean {near[0]}?)" if near else ""))
+    return out
+
+
+def unknown_keys(kind: str, data: dict) -> list[str]:
+    """Warnings for keys in an entry's data that nothing reads, at the top and in the nested shapes the schema
+    knows. Shapes the schema refuses are left to `problems`."""
+    if not isinstance(data, dict):
+        return []
+    out = unknown(data, known_keys(kind))
+    if kind in ("class", "subclass"):
+        for i, f in enumerate(data.get("features") or [] if isinstance(data.get("features"), list) else [], 1):
+            if not isinstance(f, dict):
+                continue
+            out += unknown(f, FEATURE_KEYS, f"features[{i}]: ")
+            ch = f.get("choose")
+            if isinstance(ch, dict):
+                out += unknown(ch, CHOOSE_KEYS, f"features[{i}].choose: ")
+                for j, o in enumerate(ch.get("options") or [] if isinstance(ch.get("options"), list) else [], 1):
+                    if isinstance(o, dict):
+                        out += unknown(o, OPTION_KEYS, f"features[{i}].choose.options[{j}]: ")
+        for i, r in enumerate(data.get("resources") or [] if isinstance(data.get("resources"), list) else [], 1):
+            if isinstance(r, dict):
+                out += unknown(r, RESOURCE_KEYS, f"resources[{i}]: ")
+        if isinstance(data.get("prepares"), dict):
+            out += unknown(data["prepares"], PREPARES_KEYS, "prepares: ")
+    if kind in ("race", "subrace") and isinstance(data.get("ability_bonus_options"), dict):
+        out += unknown(data["ability_bonus_options"], BONUS_OPTION_KEYS, "ability_bonus_options: ")
+    return out

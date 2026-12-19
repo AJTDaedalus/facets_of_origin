@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 from fastapi.responses import FileResponse
 
 from dmsuite.codex.book import Book
-from dmsuite.codex.calendar import Calendar, now_of
+from dmsuite.codex.calendar import Calendar, clock_moved, now_of, pin_clock, set_clock_minutes
 from starlette.concurrency import run_in_threadpool
 from dmsuite.storage.models import KeyValue
 from dmsuite.server.auth import current_user
@@ -365,7 +365,9 @@ def build(app) -> APIRouter:
         out = {"months": [{"name": n, "days": d} for n, d in cal.months], "weekdays": list(cal.weekdays),
                "today": cal.describe(*now(cid, cal)), "weather": weather_now(cid)}
         if m.role in GM:
-            out["problems"] = problems
+            with db.session() as s:
+                moved = clock_moved(s, cid, cal)
+            out["problems"] = problems + ([moved] if moved else [])
             out["weather_table"] = str(meta["weather_table"]) if meta.get("weather_table") else None
         return out
 
@@ -398,9 +400,11 @@ def build(app) -> APIRouter:
         key = f"calendar:{cid}"
         kv = s.get(KeyValue, key)
         date0, minute0 = now_of(s, cid, cal)
+        count = pin_clock(s, cid, cal)              # the minute count timers run on (P6-D12)
         date, minute = cal.add_minutes(date0, minute0, delta)
         # what actually passed, after the clamp at year 0 (review R7)
         applied = (cal.ordinal(date) - cal.ordinal(date0)) * 24 * 60 + minute - minute0
+        set_clock_minutes(s, cid, count + applied)
         desc = cal.describe(date, minute)
         value = cal.format_moment(date, minute)
         if kv is None:
