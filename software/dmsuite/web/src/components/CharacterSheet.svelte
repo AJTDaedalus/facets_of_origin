@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api } from "../lib/api";
+  import { api, ApiError } from "../lib/api";
   import { ask } from "../lib/confirm.svelte";
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
@@ -23,7 +23,7 @@
     if (forId === id) c = got;                     // ignore a late answer for a character no longer shown
   }
   // Switching characters clears the sheet first, so no edit can be made against the old one (review H10).
-  $effect(() => { const forId = id; c = null; preview = null; castFor = null; load(forId); });
+  $effect(() => { const forId = id; c = null; preview = null; castFor = null; armed = ""; useKeys = {}; load(forId); });
   // The server changed a sheet (a rest, a spend, a cast, a level): read it again, after any edit in flight (T6.18).
   let seen: number | null = null;
   $effect(() => {
@@ -98,20 +98,43 @@
   // die rides on the roll; a maneuver whose die stands alone rolls on its own card
   let armed = $state<string>("");
   const armedM = $derived((d?.maneuvers ?? []).find((m: any) => m.slug === armed) ?? null);
+  // one tap spends one die at most (review R6): `spending` is set before anything is awaited, so a second tap does
+  // nothing, and each use has a key the server takes once, kept for a new try when the answer didn't arrive
+  let spending = $state(false);
+  let useKeys: Record<string, string> = {};
   async function spendManeuver(m: any): Promise<boolean> {
+    const forId = id;
+    const key = (useKeys[m.slug] ??= Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""));
     error = "";
-    try { c = await api("POST", `/api/campaigns/${campaign}/characters/${id}/maneuvers/${m.slug}`); return true; }
-    catch (err) { error = (err as Error).message; return false; }
+    try {
+      const got = await api("POST", `/api/campaigns/${campaign}/characters/${forId}/maneuvers/${m.slug}`, { key });
+      if (forId === id) { c = got; delete useKeys[m.slug]; }        // a sheet opened meanwhile stays as it is
+      return true;
+    } catch (err) {
+      if (forId === id) {
+        error = (err as Error).message;
+        if (err instanceof ApiError) { delete useKeys[m.slug]; load(forId).catch(() => {}); }
+      }
+      return false;
+    }
   }
   async function rollWith(kind: "attack" | "damage", expr: string, label: string, go: (e: string, l: string) => unknown) {
-    const m = armedM;
+    if (spending) return;
+    const m = armedM, forId = id;
     if (!m || m.adds !== kind || !m.die) { go(expr, label); return; }
-    if (!(await spendManeuver(m))) return;
+    spending = true;
     armed = "";
-    go(`${expr}+1${m.die}`, `${label} + ${m.name}`);
+    try {
+      if (await spendManeuver(m)) go(`${expr}+1${m.die}`, `${label} + ${m.name}`);
+      else if (forId === id && m.left > 0) armed = m.slug;            // refused: ready still, for another try
+    } finally { spending = false; }
   }
   async function maneuverAlone(m: any) {
-    if (await spendManeuver(m)) roll(`1${m.die ?? "d6"}`, `${s.name}: ${m.name}`, "check");
+    if (spending) return;
+    const who = s.name;
+    spending = true;
+    try { if (await spendManeuver(m)) roll(`1${m.die ?? "d6"}`, `${who}: ${m.name}`, "check"); }
+    finally { spending = false; }
   }
   const typed = (a: any) => ({ ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) });
   const skillName = (k: string) => k.replace(/-/g, " ");
@@ -189,7 +212,7 @@
   // targets (T6.70): tokens on the caster's scene that they can see, up to the spell's count for the slot
   let aimTokens = $state<{ id: number; name: string; hidden?: boolean }[]>([]);
   let aim = $state<Record<number, number>>({});                // token id -> times picked (beams and darts repeat)
-  const aimsAt = (sp: any) => !!(sp.attack || sp.dc || sp.aims);
+  const aimsAt = (sp: any) => !!sp.aims;
   const castLevel = $derived(!castFor ? 0 : castPick === "pact" ? d.pact.level
     : /^\d+$/.test(castPick) ? Number(castPick) : castFor.level);
   const aimMax = $derived(castFor ? Number(castFor.targets?.[String(castLevel)] ?? castFor.targets?.[String(castFor.level)] ?? 1) : 0);
@@ -197,8 +220,7 @@
   const aimList = () => Object.entries(aim).flatMap(([t, n]) => Array(n).fill(Number(t)));
   async function loadAim() {
     try {
-      const v: any = await api("GET", `/api/campaigns/${campaign}/table`);
-      aimTokens = (v.tokens ?? []).map((t: any) => ({ id: t.id, name: t.name, hidden: !!t.hidden }));
+      aimTokens = await api("GET", `/api/campaigns/${campaign}/characters/${id}/targets`);     // on the caster's scene (review R7)
     } catch { aimTokens = []; }
   }
   async function startCast(sp: any) {
@@ -425,14 +447,14 @@
                 <span class="name" title={m.text}>{m.name}</span>
                 <span class="muted small-text">{m.die ?? ""} {m.adds === "attack" ? "on an attack roll" : m.adds === "damage" ? "on a damage roll" : "on its own"}</span>
                 {#if m.adds === "roll"}
-                  <button class="small ghost" disabled={!m.left} onclick={() => maneuverAlone(m)} data-testid={`man-use-${m.slug}`}>Use</button>
+                  <button class="small ghost" disabled={!m.left || spending} onclick={() => maneuverAlone(m)} data-testid={`man-use-${m.slug}`}>Use</button>
                 {:else}
-                  <button class="small ghost" class:armed={armed === m.slug} aria-pressed={armed === m.slug} disabled={!m.left && armed !== m.slug}
+                  <button class="small ghost" class:armed={armed === m.slug} aria-pressed={armed === m.slug} disabled={spending || (!m.left && armed !== m.slug)}
                           onclick={() => (armed = armed === m.slug ? "" : m.slug)} data-testid={`man-arm-${m.slug}`}>{armed === m.slug ? "Ready" : "Add"}</button>
                 {/if}
               </div>
             {/each}
-            <p class="muted small-text" data-testid="man-left">{d.maneuvers[0].resource_name}: {d.maneuvers[0].left} left{armedM ? `. ${armedM.name} goes on the next ${armedM.adds} roll` : ""}</p>
+            <p class="muted small-text" data-testid="man-left">{d.maneuvers[0].resource_name}: {d.maneuvers[0].left} left{armedM ? `. ${armedM.name} goes on the next ${armedM.adds} roll made from this sheet, not on the log's Damage button` : ""}</p>
           </div>
         {/if}
         {#if d.reactions?.length}
@@ -900,8 +922,8 @@
                   {t.name}{t.hidden ? " (hidden)" : ""}</label>
               {/if}
             {/each}
-            <p class="muted small-text">{castFor.attack ? "An attack roll for each pick, against its AC." : castFor.dc
-              ? "Each pick makes the save, and the damage goes with the save." : "Each pick gets its own card."}
+            <p class="muted small-text">{castFor.attack ? "An attack roll for each pick, against its AC." : castFor.asks
+              ? "Each pick makes the save, and any damage is rolled once." : "Each pick gets its own card."}
               With none picked, the card goes to the log.</p>
           </fieldset>
         {/if}

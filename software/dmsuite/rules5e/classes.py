@@ -632,6 +632,7 @@ def open_choices(entry, level: int, recorded, look, sheet=None) -> list[dict]:
     name, how many are still to pick, and the options not yet taken whose prerequisites are met. With the
     sheet, expertise is offered only in proficient skills."""
     out = []
+    styles = _styles_taken(recorded, look, sheet)
     for f in _choice_features(entry, look):
         if f["level"] > level:
             continue
@@ -643,6 +644,7 @@ def open_choices(entry, level: int, recorded, look, sheet=None) -> list[dict]:
         expert = f["choose"].get("type") == "expertise"
         other = _expert_taken(recorded, look, sheet, f["slug"]) if expert else set()
         opts = [o for o in f["choose"]["options"] if o["slug"] not in taken
+                and style_key(o["slug"], o["name"], option_effect(o["slug"], o)) not in styles
                 and not _unmet(o, entry.cls, level, recorded, sheet, look)
                 and not (expert and _expertise_ok(o, sheet, look, other))]
         out.append({"feature": f["slug"], "name": f["name"], "count": need - len(taken), "cls": entry.cls,
@@ -695,6 +697,9 @@ def check_choice(sheet, ch, look) -> str | None:
         why = _expertise_ok(opts[ch.choice], sheet, look, _expert_taken(sheet.choices, look, sheet, f["slug"]))
         if why:
             return why
+    style = style_key(ch.choice, opts[ch.choice]["name"], option_effect(ch.choice, opts[ch.choice]))
+    if style and style in _styles_taken(sheet.choices, look, sheet, ch):
+        return f"{_option_name(opts[ch.choice]['name'])} is already chosen: a fighting style can't be taken twice"
     same = [c for c in sheet.choices if c.cls == ch.cls and c.feature == ch.feature]
     if sum(1 for c in same if c.choice == ch.choice) > 1:
         return f"{opts[ch.choice]['name']} is already chosen for {f['name']}"
@@ -722,11 +727,44 @@ def option_effect(slug: str, option: dict | None) -> dict | None:
     return None
 
 
+def style_key(slug: str, name: str, effect: dict | None) -> str | None:
+    """What makes two picks the same fighting style, whichever class or pack they come from (review R1): the
+    style's name. None for an option that isn't a style, such as a maneuver."""
+    if not effect or effect.get("spends"):
+        return None
+    name = slug.rsplit("fighting-style-", 1)[-1] if "fighting-style-" in slug else _option_name(name)
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def _once(choices: list[dict]) -> list[dict]:
+    """The choice rows that are styles, each style once (the SRD doesn't let a style be taken twice)."""
+    out = {}
+    for c in choices:
+        key = style_key(c["choice"], c.get("text", ""), c.get("effect"))
+        if key is not None:
+            out.setdefault(key, c)
+    return list(out.values())
+
+
+def _styles_taken(recorded, look, sheet, but=None) -> set[str]:
+    """The fighting styles among the recorded choices, `but` one record."""
+    feats = {(c.cls, f["slug"]): f for c in (sheet.classes if sheet is not None else []) for f in _choice_features(c, look)}
+    out = set()
+    for r in recorded:
+        if r is but:
+            continue
+        slug = _field(r, "choice")
+        f = feats.get((_field(r, "cls"), _field(r, "feature")))
+        opt = next((o for o in f["choose"]["options"] if o["slug"] == slug), None) if f else None
+        out.add(style_key(slug, (opt or {}).get("name", slug), option_effect(slug, opt)))
+    return out - {None}
+
+
 def style_bonuses(choices: list[dict]) -> dict:
     """The picked options' effects, added up: numbers (Defense, Archery, Dueling) and flags (Two-Weapon
-    Fighting, Great Weapon Fighting)."""
+    Fighting, Great Weapon Fighting). A style recorded twice counts once (review R1)."""
     out = {"armored_ac": 0, "ranged_to_hit": 0, "one_hand_damage": 0, "offhand_mod": False, "reroll_below": 0}
-    for c in choices:
+    for c in _once(choices):
         e = c.get("effect") or {}
         for k in ("armored_ac", "ranged_to_hit", "one_hand_damage"):
             out[k] += int(e.get(k) or 0)
@@ -743,7 +781,7 @@ def reaction_rows(choices: list[dict], sheet, look) -> list[dict]:
     """Picked options that are reactions (Protection): a reminder with its text, ready when what it needs (a
     shield) is there."""
     out = []
-    for c in choices:
+    for c in _once(choices):
         e = c.get("effect") or {}
         if not e.get("reaction"):
             continue
@@ -760,7 +798,7 @@ def maneuver_rows(choices: list[dict], resources: list[dict]) -> list[dict]:
     out = []
     for c in choices:
         e = c.get("effect") or {}
-        if not e.get("spends"):
+        if not e.get("spends") or any(m["slug"] == c["choice"] for m in out):     # one row per maneuver
             continue
         r = by_id.get(e["spends"])
         out.append({"feature": c["feature"], "slug": c["choice"], "cls": c["cls"], "name": _option_name(c["text"]),

@@ -139,7 +139,7 @@ EFFECT_KEYS = frozenset({"armored_ac", "ranged_to_hit", "one_hand_damage", "offh
 
 def _effect(at: str, e) -> list[str]:
     if not isinstance(e, dict):
-        return [f"{at}.effect must be a mapping, such as {{spends: superiority-dice, adds: damage}}"]
+        return [f"{at}.effect must be a mapping, such as {{spends: tactic-dice, adds: damage}}"]
     out = []
     for k in ("armored_ac", "ranged_to_hit", "one_hand_damage"):
         if k in e and not (_int(e[k]) and 0 <= e[k] <= 10):

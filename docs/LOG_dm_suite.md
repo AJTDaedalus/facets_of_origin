@@ -1691,6 +1691,27 @@ so when pressed, rather than knowing beforehand. Maneuvers that add to a check, 
 its own card. A Two-Weapon Fighting off-hand row shows for any light melee weapon, not only when two are
 carried.
 
-Before the commit: `python -m dmsuite check` passed on the committed tree (1,844 unit tests and 29
-browser-flow tests). The diff was searched for capitalised names, and the ones that aren't invented
-fixtures are SRD names.
+The gate for the merged commit is in the pull request.
+
+**Review fixes** (`docs/REVIEW_dmsuite_p6_spell_tail.md`, R1–R18). The review found wrong timing, saves and target
+counts in about a dozen spells, so every bundled SRD spell was read again and the two short tables became one:
+`SPELLS`, a row per spell for what the cast does now, the save, the targets at each slot level and the damage
+that comes later, and `PLAIN`, the ones that roll nothing. 82 of the 319 changed. The data's own fields were
+wrong or thin more often than expected. Call Lightning and Flaming Sphere have no save in them, Disintegrate has
+an area though it takes one target, and five spells had no dice for higher slots, so their rows carry the dice.
+Prismatic Spray asks its save and leaves the damage to the log's button, because each creature's own d8 picks the
+ray. A pack's spell has no row, so what it does comes from its fields and it takes several targets.
+
+The rest of the fixes: a fighting style counts once across classes and can't be picked twice, one tap on a
+maneuver spends one die (a guard on the page and a key the server takes once), an armed maneuver goes when the
+sheet changes character, targets come from the caster's scene, a GM's cast counts the caster's conditions,
+healing for several creatures is one roll, a player's spell saves don't push out the GM's, and a stat block's
+Cast reads the same spell table as the sheet.
+
+Tests: `tests/dmsuite/test_p6_spell_tail_review.py` (32, of which 31 failed on the old code) pins every spell's
+row and compares it with the SRD's text. One assertion in `test_p6_spell_tail.py` changed. It checked that the
+slugs in the two old tables were SRD spells, and it now checks that the new table covers all of them and nothing
+else. No assertion was wrong by the SRD. `test_phase6_spell_tail` gained the double tap, the switch between two
+characters with the same maneuver, a cast the DM makes for a player and a mage's Magic Missile, and its
+screenshots were looked at again. Left alone: a spell with two damage types still uses only the first (R18), and
+the maneuver keys live in memory, so a restart forgets them.

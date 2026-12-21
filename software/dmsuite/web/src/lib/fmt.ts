@@ -42,7 +42,8 @@ export type LiveBlock = {
   target: () => number | undefined;
   /** the cover the panel set for its attacks (T6.29) */
   cover?: () => AttackCover | undefined;
-  act: (op: "use" | "undo", key: string) => void;
+  /** spend or undo a counted use; false when the server refused */
+  act: (op: "use" | "undo", key: string) => Promise<boolean>;
   askSave: (p: Record<string, any>) => void;
   /** why legendary actions can't be used now (its own turn, or incapacitated), if they can't (review M8) */
   noLegendary?: string;

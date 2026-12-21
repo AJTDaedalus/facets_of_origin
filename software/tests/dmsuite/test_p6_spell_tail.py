@@ -53,7 +53,7 @@ def test_t670_target_counts_come_from_data():
 def test_t670_every_table_slug_is_an_srd_spell():
     from dmsuite.rules5e import core as R
     have = {s["index"] for s in R._srd("Spells")}
-    assert set(SR.TARGETS) <= have and set(SR.DELAYED) <= have
+    assert set(SR.SPELLS) | SR.PLAIN == have and not set(SR.SPELLS) & SR.PLAIN      # every one, and nothing else
     assert SR.repeats("eldritch-blast") and SR.repeats("magic-missile") and not SR.repeats("bless")
 
 

@@ -22,11 +22,14 @@ or {"type": "error", "cid", "message"}:
       d20 card's total, so the monster's bonus doesn't show. With "action", the stat block's action the attack
       comes from, the server spends it first (T6.46): a recharge action is marked spent, a counted one uses one,
       and one that can't be used is refused. The action isn't kept on the card.
-  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?, "targets"?}   a spell from a sheet
+  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?, "own"?, "targets"?}   a spell
+      from a sheet
       (T6.17): the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves
       the sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
-      "targets" (T6.70) are token ids the caster can see, up to the spell's count: an attack spell rolls one card
-      per target, a save spell asks a group save of them with its damage rolled once, and darts spread over them.
+      "targets" (T6.70) are token ids the caster can see, on the scene of its own token, up to the spell's count: an
+      attack spell rolls one card per target, a save spell asks a group save of them with its damage rolled once,
+      darts spread over them, and other damage or healing is rolled once, with a card each. "own" is the caster's
+      conditions' mode, as for a roll.
       Damage that comes later (T6.72) isn't rolled; the card or log line carries it as "spell.later".
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
@@ -338,7 +341,10 @@ class Hub:
             await self.broadcast(cid, ev)
         return evs[-1]["seq"]
 
-    async def roll(self, conn: Conn, viewer: Viewer, msg: dict, extra_card: dict | None = None) -> int:
+    async def roll(self, conn: Conn, viewer: Viewer, msg: dict, extra_card: dict | None = None,
+                   shared: list | None = None) -> int:
+        """Roll, judge and log one roll. `shared` holds the dice several cards share (review R15): the first card
+        rolls into it and the rest take its result."""
         if viewer.role == "spectator":
             raise CommandError("spectators can't roll")
         target = None
@@ -388,7 +394,9 @@ class Hub:
                 expr = raw
             if wants_crit(raw_card):
                 expr = crit_dice(expr)
-            result = roll(expr)
+            result = shared[0] if shared else roll(expr)
+            if shared is not None and not shared:
+                shared.append(result)
         except DiceError as e:
             raise CommandError(str(e)) from None
         judged = {**target, "ac": target["ac"] + A.COVER.get(cover, 0)} if target and target["ac"] is not None else target
@@ -561,16 +569,20 @@ class Hub:
             if viewer.role == "spectator":
                 raise CommandError("spectators can't cast")
             from fastapi import HTTPException
+            if msg.get("own") not in (None, "", "adv", "dis"):          # before the slot is spent
+                raise CommandError("a roll's own mode is adv or dis")
             try:
                 specs = await self.app.state.cast_spell(conn.campaign_id, viewer.user_id, msg)
             except HTTPException as e:
                 raise CommandError(str(e.detail)) from None
-            seq = None
+            seq, shared = None, []
             for spec in specs:                    # one card per beam or ray (review S2)
                 out = {"expr": spec["expr"], "label": spec["label"], "card": spec["card"]}
                 if spec["d20"] and msg.get("mode"):
                     out["mode"] = msg["mode"]
-                seq = await self.roll(conn, viewer, out, extra_card=spec["extra"])
+                if spec["d20"] and msg.get("own"):
+                    out["own"] = msg["own"]
+                seq = await self.roll(conn, viewer, out, extra_card=spec["extra"], shared=shared if spec.get("share") else None)
             return seq
         if kind == "point":
             if viewer.role == "spectator":

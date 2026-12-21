@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
-  import { takesMode, type AttackDamage, type CardExtra, type CardKind } from "../lib/fmt";
+  import { signed, takesMode, type AttackDamage, type CardExtra, type CardKind } from "../lib/fmt";
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
@@ -218,8 +218,10 @@
 
   // a spell cast from a sheet (T6.17): the server spends the slot and rolls; the switch applies to an attack
   async function castFrom(msg: Record<string, unknown>, d20: boolean, cond?: "adv" | "dis"): Promise<string> {
-    const m: any = d20 ? modeFor("d20", "attack", cond) : {};
-    try { await table!.send({ type: "cast", ...msg, ...(m.mode ? { mode: m.mode } : {}) }); return ""; }
+    // aimed at a token, the server nets the caster's conditions itself, so they go as `own` (review R12)
+    const aimed = d20 && Array.isArray(msg.targets);
+    const m: any = d20 ? modeFor("d20", "attack", aimed ? undefined : cond) : {};
+    try { await table!.send({ type: "cast", ...msg, ...(m.mode ? { mode: m.mode } : {}), ...(aimed && cond ? { own: cond } : {}) }); return ""; }
     catch (err) { restore(m); return String(err); }
   }
 
@@ -421,17 +423,21 @@
   </dialog>
 {/if}
 
-<!-- damage a spell deals after it's cast (T6.72): the caster or a GM rolls it when it happens, as often as it does -->
+<!-- damage a spell deals after it's cast (T6.72): the caster's player, whoever cast it (review R11), or a GM rolls
+     it when it happens, as often as it does. Damage that needs a hit rolls its attack first -->
 {#snippet later(e: TableEvent, sp: any)}
   {#if sp?.later}
-    {@const l = sp.later}
-    <span class="later small-text" data-testid="card-later-when">later: {l.expr}{l.type ? ` ${l.type}` : ""}{l.save
-      ? `, DC ${l.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when {l.when}</span>
-    {#if isGm || e.actor === myId}
-      <button class="small" onclick={() => rollFrom(l.expr, `${sp.name} damage`, "damage", undefined,
-                                                    { ...(l.type ? { type: l.type } : {}), magical: true })}
-              data-testid="card-later">Roll damage</button>
-    {/if}
+    {#each [sp.later, ...(sp.later.also ?? [])] as l}
+      {@const dmg = { ...(l.type ? { type: l.type } : {}), magical: true }}
+      <span class="later small-text" data-testid="card-later-when">later: {l.expr}{l.type ? ` ${l.type}` : ""}{l.save
+        ? `, DC ${l.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when {l.when}</span>
+      {#if isGm || e.actor === myId || chars.some((x) => x.id === sp.char && x.owner === myId)}
+        <button class="small" onclick={() => l.to_hit !== undefined
+                  ? rollFrom(`d20${signed(l.to_hit)}`, `${sp.name} attack`, "attack", undefined, { damage: [{ expr: l.expr, ...dmg }] })
+                  : rollFrom(l.expr, `${sp.name} damage`, "damage", undefined, dmg)}
+                data-testid="card-later">{l.to_hit !== undefined ? "Roll attack" : "Roll damage"}</button>
+      {/if}
+    {/each}
   {/if}
 {/snippet}
 

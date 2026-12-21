@@ -393,11 +393,27 @@ def build(app) -> APIRouter:
                 f"{sheet.name} {verb} {what} ({left} of {row['max']} left)"
         return await play(cid, char_id, user, fn)
 
+    class UseManeuver(BaseModel):
+        key: str | None = Field(None, min_length=8, max_length=64)
+
+    class SpentAlready(Exception):
+        """A maneuver use the server has taken already, by its key."""
+
+    # the uses each character has made lately, by the key the page gave the tap (review R6)
+    maneuver_keys: dict[int, list[str]] = {}
+
     @r.post("/{char_id}/maneuvers/{slug}")
-    async def maneuver(cid: int, char_id: int, slug: str, user: User = Depends(current_user)):
+    async def maneuver(cid: int, char_id: int, slug: str, body: UseManeuver | None = Body(None),
+                       user: User = Depends(current_user)):
         """Use a picked maneuver (T6.74): one die of the resource it spends, refused with none left. The sheet
-        adds the die to the roll it goes on."""
+        adds the die to the roll it goes on. The page sends one `key` for one use, and the same key again (a double
+        tap, or a try after a lost answer) spends nothing more and answers with the sheet as it is (review R6)."""
+        key = body.key if body else None
+        took = []
+
         def fn(sheet, d, role):
+            if key is not None and key in maneuver_keys.get(char_id, []):
+                raise SpentAlready
             m = next((x for x in d["maneuvers"] if x["slug"] == slug), None)
             if m is None:
                 raise HTTPException(404, f"{sheet.name} has no maneuver {slug!r}")
@@ -409,8 +425,25 @@ def build(app) -> APIRouter:
                 used[row["id"]] = row["used"] + 1
             left = "" if row["max"] is None else f", {row['max'] - used[row['id']]} of {row['max']} left"
             die = f"a {m['die']} from {row['name']}" if m["die"] else row["name"]
+            if key is not None:
+                maneuver_keys[char_id] = [*maneuver_keys.get(char_id, []), key][-20:]
+                took.append(key)
             return sheet.model_copy(update={"class_resources_used": used}), f"{sheet.name} uses {m['name']} ({die}{left})"
-        return await play(cid, char_id, user, fn)
+        try:
+            return await play(cid, char_id, user, fn)
+        except SpentAlready:
+            return full(load(cid, char_id, user, write=True)[0], lookup(cid))
+        except Exception:
+            if took:                                    # the write failed after the key was noted: nothing was spent
+                maneuver_keys[char_id] = [k for k in maneuver_keys[char_id] if k != key]
+            raise
+
+    @r.get("/{char_id}/targets")
+    def cast_targets(cid: int, char_id: int, user: User = Depends(current_user)):
+        """The tokens a spell from this sheet may be aimed at: those the caller sees on the caster's scene (R7)."""
+        _, role = load(cid, char_id, user, write=True)
+        with db.session() as s:
+            return app.state.cast_tokens(s, cid, user.id, role in GM, char_id)
 
     class Inspire(BaseModel):
         action: Literal["grant", "spend"]
@@ -463,13 +496,15 @@ def build(app) -> APIRouter:
             gm = role in GM
 
             def more(s):
-                for t in dict.fromkeys(targets or []):            # seen by the caster, or refused (T6.70)
-                    if app.state.target_of(s, cid, user_id, gm, t) is None:
-                        raise HTTPException(409, "no such target")
-                sv = aim["save"]
-                if sv is None:
+                if not targets:
                     return []
-                return app.state.spell_save(s, cid, user_id, list(dict.fromkeys(targets)), sv)
+                ids = list(dict.fromkeys(targets))
+                mine = app.state.cast_from(s, cid, user_id, gm, char_id, ids)      # seen, or refused (T6.70)
+                for r in rolls:
+                    if mine is not None and r["card"]["kind"] == "attack":
+                        r["card"]["from"] = mine
+                sv = aim["save"]
+                return app.state.spell_save(s, cid, user_id, ids, sv, gm) if sv else []
             # with rolls, their cards are the log line; a dropped concentration still gets a line of its own.
             # The note carries the spell, and any damage that comes later (T6.72), for its Roll damage button.
             spell = {**aim["spell"], "char": char_id}

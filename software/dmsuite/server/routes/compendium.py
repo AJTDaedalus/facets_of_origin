@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dmsuite.compendium.index import LICENCE_TEXT
+from dmsuite.rules5e import spell_rules as SR
 from dmsuite.server.auth import current_user
 from dmsuite.storage.models import User
 
@@ -77,12 +78,15 @@ def build_campaign(app) -> APIRouter:
                              category=category, level_max=level_max)
 
     @r.get("/compendium/{kind}/{slug}")
-    def entry(cid: int, kind: str, slug: str, user: User = Depends(current_user)):
+    def entry(cid: int, kind: str, slug: str, caster: int | None = Query(None, ge=0, le=30),
+              user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         ready(cid)
         e = store.index.get(kind, slug, campaign_id=cid, gm=m.role in ("dm", "codm")) or app.state.compendium.get(kind, slug)
         if e is None:
             raise HTTPException(404, "no such entry")
+        if kind == "spell" and caster is not None and isinstance(e.get("data"), dict):
+            e = {**e, "cast": SR.at_own_level(slug, e["data"], caster)}      # for a stat block's Cast (review R13)
         return e
 
     @r.get("/packs")

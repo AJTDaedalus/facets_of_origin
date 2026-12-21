@@ -364,18 +364,20 @@ def spell_rows(sheet, look, derived: dict, limits: dict) -> list[dict]:
         data = e["data"] or {}
         ok, why = castable(e, sheet, derived, limits)
         st = stats(e, derived) if e["data"] else {"save_dc": None, "attack": None}
+        rule = SR.rules(e["spell"].slug, data)
         rows.append({"source": e["spell"].source, "dc_value": st["save_dc"], "attack_bonus": st["attack"],"slug": e["spell"].slug, "name": data.get("name", e["spell"].slug), "cls": e["cls"],
                      "level": int(data.get("level", 0)), "prepared": e["spell"].prepared,
                      "ritual": bool(data.get("ritual")), "concentration": bool(data.get("concentration")),
-                     "attack": data.get("attack_type") or ATTACK_TYPE.get(e["spell"].slug), "dc": ((data.get("dc") or {}).get("dc_type") or {}).get("index"),
+                     "attack": (data.get("attack_type") or ATTACK_TYPE.get(e["spell"].slug)) if rule["now"] == "attack" else None,
+                     "dc": rule["save"] or ((data.get("dc") or {}).get("dc_type") or {}).get("index"),
                      "school": (data.get("school") or {}).get("name", ""), "castable": ok, "why": why,
                      "ritual_ok": bool(data.get("ritual")) and e["cls"] in RITUAL_CASTERS
                      and (e["cls"] == "wizard" or limits.get(e["cls"], {}).get("kind") == "known" or e["spell"].prepared
                           or e["spell"].source == "subclass"),
                      "targets": target_counts(e["spell"].slug, data, derived["level"], top) if e["data"] else {},
                      "repeat": SR.repeats(e["spell"].slug),
-                     "aims": bool(data.get("damage") or data.get("heal_at_slot_level") or data.get("attack_type")
-                                  or data.get("dc") or e["spell"].slug in ATTACK_TYPE)})
+                     # targets only change a cast that rolls at them or asks their save now (review R14)
+                     "aims": rule["now"] not in ("none", "pool", "temp"), "asks": bool(rule["save"])})
     rows.sort(key=lambda r: (r["level"], r["name"]))
     return rows
 
@@ -480,72 +482,70 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
 
     sc = stats(entry, derived)
     mod = sc["mod"]
-    dc_type = ((data.get("dc") or {}).get("dc_type") or {}).get("index")
-    dmg = (data.get("damage") or [None])[0] if isinstance(data.get("damage"), list) else data.get("damage")
-    dmg_expr, dmg_type = None, None
-    if isinstance(dmg, dict) and SR.damage_now(slug):          # damage that comes later isn't rolled now (T6.72)
-        table = dmg.get("damage_at_slot_level") or {}
-        raw = _at(table, cast_level) if table else _at(dmg.get("damage_at_character_level") or {}, derived["level"])
-        dmg_expr = _dice(raw, mod) if raw else None
-        dmg_type = (dmg.get("damage_type") or {}).get("index")
-    heal = _at(data.get("heal_at_slot_level") or {}, cast_level)
-    heal_expr = _dice(heal, mod) if heal else None
+    rule = SR.rules(slug, data)                                # what the cast does now (review R2-R5)
+    now = rule["now"]
+    dc_type = rule["save"] or ((data.get("dc") or {}).get("dc_type") or {}).get("index")
+    dc = rule.get("dc") or sc["save_dc"]
+    raw, dmg_type = SR.dice(slug, data, cast_level, derived["level"]) if now not in ("none", "save") else (None, None)
+    expr = _dice(raw, mod) if raw else None
     where = "cantrip" if slot_text == "cantrip" else "as a ritual" if ritual else \
         f"pact slot, level {cast_level}" if pact else sp.source if slot_text == sp.source else f"level {cast_level} slot"
     label = f"{sheet.name} casts {name} ({where})"
     spell_info = {"slug": slug, "name": name, "slot": slot_text, "concentration": bool(data.get("concentration"))}
     lat = SR.later(slug, data, cast_level, derived["level"])
     if lat:
-        lat["expr"] = _dice(lat["expr"], mod) or lat["expr"]
-        if lat.get("save"):
-            lat["dc"] = sc["save_dc"]
+        for part in [lat, *lat.get("also", [])]:
+            part["expr"] = _dice(part["expr"], mod) or part["expr"]
+            if part.get("save"):
+                part.setdefault("dc", sc["save_dc"])
+            if part.pop("attack", None):
+                part["to_hit"] = sc["attack"]
         spell_info["later"] = lat
-    extra = {"spell": spell_info, **({"dc": sc["save_dc"], "dc_type": dc_type} if dc_type else {})}
-    # spells of several attacks (review S2): one card per beam or ray; the SRD data has no count for them
-    many = MULTI_ATTACK.get(slug)
-    count = many(cast_level, derived["level"]) if many else 1
-    attack = data.get("attack_type") or ATTACK_TYPE.get(slug)
+    extra = {"spell": spell_info, **({"dc": dc, "dc_type": dc_type} if dc_type else {})}
     aimed = lambda card, t: {**card, "target": t} if t is not None else card
-    save = None
-    rolls = []
-    if attack:
-        if targets and not many:
-            count = len(targets)
+    # one amount for everyone it reaches at once (review R15): the table rolls the first and the rest share it
+    each = lambda card: [{"expr": expr, "label": label, "card": aimed(card, t), "extra": extra, "d20": False,
+                          "share": len(targets) > 1} for t in (targets or [None])]
+    damage = {"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True}
+    save, rolls = None, []
+    if now == "attack":
+        # spells of several attacks (review S2): one card per beam or ray; the SRD data has no count for them
+        many = MULTI_ATTACK.get(slug)
+        count = many(cast_level, derived["level"]) if many else len(targets) or 1
         for i in range(count):
-            each = f"{label}, {MULTI_NOUN[slug]} {i + 1} of {count}" if many and count > 1 else label
-            rolls.append({"expr": f"d20{'+' if sc['attack'] >= 0 else ''}{sc['attack']}", "label": each,
-                          "card": aimed({"kind": "attack", **({"damage": [{"expr": dmg_expr, "type": dmg_type, "magical": True}]}
-                                                              if dmg_expr and dmg_type else {})},
+            text = f"{label}, {MULTI_NOUN[slug]} {i + 1} of {count}" if many and count > 1 else label
+            rolls.append({"expr": f"d20{'+' if sc['attack'] >= 0 else ''}{sc['attack']}", "label": text,
+                          "card": aimed({"kind": "attack", **({"damage": [{"expr": expr, "type": dmg_type, "magical": True}]}
+                                                              if expr and dmg_type else {})},
                                         targets[i % len(targets)] if targets else None),
                           "extra": extra, "d20": True})
-    elif targets and dc_type:
-        # a save spell at tokens (T6.70): a group save with the damage rolled once, and no damage card
-        if SR.save_now(slug):
-            half = (data.get("dc") or {}).get("dc_success") == "half"
-            save = {"ability": dc_type, "dc": sc["save_dc"], "label": f"{sheet.name}: {name}", "half": half,
-                    "damage": {"dice": dmg_expr, **({"type": dmg_type} if dmg_type else {}), "magical": True}
-                    if dmg_expr else None}
-    elif dmg_expr:
-        darts = DARTS[slug](cast_level) if slug in DARTS else None
-        if targets and darts:
+    elif slug in DARTS:
+        darts = DARTS[slug](cast_level)
+        if targets:
             die, plus = DART_DAMAGE[slug]
             for t, n in _spread(targets, darts):
                 rolls.append({"expr": f"{n}d{die}+{n * plus}", "label": f"{label}, {n} dart{'s' if n != 1 else ''}",
-                              "card": {"kind": "damage", "target": t, **({"type": dmg_type} if dmg_type else {}),
-                                       "magical": True},
-                              "extra": {**extra, "darts": n}, "d20": False})
+                              "card": aimed(damage, t), "extra": {**extra, "darts": n}, "d20": False})
         else:
-            for t in (targets or [None]):
-                rolls.append({"expr": dmg_expr, "label": f"{label}, {darts} darts" if darts else label,
-                              "card": aimed({"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True}, t),
-                              "extra": {**extra, **({"darts": darts} if darts else {})}, "d20": False})
-    elif heal_expr:
-        for t in (targets or [None]):
-            rolls.append({"expr": heal_expr, "label": label, "card": aimed({"kind": "spell"}, t), "extra": extra,
-                          "d20": False})
+            rolls.append({"expr": expr, "label": f"{label}, {darts} darts", "card": damage,
+                          "extra": {**extra, "darts": darts}, "d20": False})
+    elif expr and now in ("damage", "apart"):
+        rolls = each(damage)                     # damage no save changes (Heat Metal): a card each, to apply
+    elif expr and now == "heal":
+        rolls = each({"kind": "spell"})
+    elif expr and now in ("pool", "temp"):       # hit points to affect, share out or gain: a number, not damage
+        what = "temporary hit points" if now == "temp" else "hit points in all"
+        rolls.append({"expr": expr, "label": f"{label}, {what}", "card": {"kind": "spell"}, "extra": extra, "d20": False})
+    elif expr and not targets:                   # a save spell at no one: its damage, for the table to use
+        rolls = each(damage)
+    if targets and rule["save"]:
+        # a save spell at tokens (T6.70): a group save, with the damage it bears rolled once
+        save = {"ability": rule["save"], "dc": sc["save_dc"], "label": f"{sheet.name}: {name}", "half": now == "half",
+                "damage": {"dice": expr, **({"type": dmg_type} if dmg_type else {}), "magical": True}
+                if expr and now in ("half", "negates") else None}
     words = [label]
     if dc_type:
-        words.append(f"DC {sc['save_dc']} {ABBR.get(dc_type, dc_type.upper())} save")
+        words.append(f"DC {dc} {ABBR.get(dc_type, dc_type.upper())} save")
     if data.get("concentration"):
         words.append("concentrating")
     if lat:

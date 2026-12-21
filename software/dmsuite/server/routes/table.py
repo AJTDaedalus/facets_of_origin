@@ -3375,9 +3375,17 @@ def build(app) -> APIRouter:
             st.saves = allx
             return []
 
-        def pending(x):                 # an unrolled concentration or save-ends check is kept if it can be (D8)
-            return bool(x.get("link")) and any(e["roll"] is None for e in x["entries"])
-        order = sorted(range(len(allx) - 1), key=lambda i: (pending(allx[i]), i))
+        def keep(x) -> int:
+            """What goes first: a save that's done with, then a player's spell, then the GM's own (review R8), and
+            an unrolled concentration or save-ends check last (D8)."""
+            unrolled = any(e["roll"] is None for e in x["entries"])
+            if x.get("link"):
+                return 3 if unrolled else 0
+            if not unrolled and (not (x.get("damage") or x.get("condition"))
+                                 or all(e["applied"] is not None for e in x["entries"])):
+                return 0
+            return 1 if x.get("cast") else 2
+        order = sorted(range(len(allx) - 1), key=lambda i: (keep(allx[i]), i))
         drop = set(order[:len(allx) - KEEP_SAVES])
         st.saves = [x for i, x in enumerate(allx) if i not in drop]
         return [x for i, x in enumerate(allx) if i in drop]
@@ -3398,7 +3406,7 @@ def build(app) -> APIRouter:
     def new_save(s, cid: int, actor: int, toks: list[Token], ability: str, dc: int, label: str, looks,
                  half: bool = False, damage: dict | None = None, link: dict | None = None,
                  gm_only: bool = False, tr: Tracker | None = None, condition: str | None = None,
-                 advantage: set[int] = frozenset(), cover: dict | None = None) -> tuple[dict, list]:
+                 advantage: set[int] = frozenset(), cover: dict | None = None, cast: bool = False) -> tuple[dict, list]:
         """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11). A monster
         rolls with the mode its conditions and the GM's advantage tick give it, and fails a Str or Dex save
         on its own while paralyzed, petrified, stunned or unconscious; a failure it could turn into a success
@@ -3437,6 +3445,8 @@ def build(app) -> APIRouter:
             sv["link"] = link
         if gm_only:
             sv["gm_only"] = True
+        if cast:
+            sv["cast"] = True
         evs = settle(s, cid, actor, sv, looks, tr)
         dropped = store_save(state(s, cid), sv)
         gone = [ev for old in dropped for ev in save_events(s, cid, actor, old, removed=True)]
@@ -3501,7 +3511,44 @@ def build(app) -> APIRouter:
         await emit(cid, evs)
         return out
 
-    def spell_save(s, cid: int, actor: int, ids: list[int], spec: dict) -> list:
+    def cast_scene(s, cid: int, char_id: int) -> int | None:
+        """The scene a character casts on (review R7): where its token is, and with tokens on several, the scene its
+        player is shown, else the newest token's. None when it has no token."""
+        toks = s.scalars(select(Token).where(Token.campaign_id == cid, Token.character_id == char_id)
+                         .order_by(Token.id)).all()
+        if not toks:
+            return None
+        shown = shown_scene_id(s, cid, s.get(Character, char_id).owner_id)
+        return shown if shown in {t.scene_id for t in toks} else toks[-1].scene_id
+
+    def cast_tokens(s, cid: int, uid: int, gm: bool, char_id: int) -> list[dict]:
+        """The tokens a cast may be aimed at, as this caster sees them (review R7)."""
+        sid = cast_scene(s, cid, char_id)
+        if not gm:
+            return [{"id": t["id"], "name": t["name"], "hidden": False} for t in seen_tokens(s, cid, uid).values()
+                    if sid is None or t["scene"] == sid]
+        sid = sid if sid is not None else (st.scene_id if (st := s.get(TableState, cid)) else None)
+        looks = Looks(cid)
+        return [{"id": t.id, "name": full_token(s, t, looks)["name"], "hidden": bool(t.hidden)}
+                for t in s.scalars(select(Token).where(Token.scene_id == sid).order_by(Token.id))] if sid is not None else []
+
+    def cast_from(s, cid: int, uid: int, gm: bool, char_id: int, ids: list[int]) -> int | None:
+        """Check a cast's targets, each seen by the caster and all on the scene it casts on (one scene, for a caster
+        with no token), and give the caster's own token there, so its conditions count on the attack (review R12)."""
+        scenes = set()
+        for tid in ids:
+            if target_of(s, cid, uid, gm, tid) is None:
+                raise HTTPException(409, "no such target")
+            scenes.add(s.get(Token, tid).scene_id)
+        sid = cast_scene(s, cid, char_id)
+        if len(scenes) > 1 or (sid is not None and scenes - {sid}):
+            raise HTTPException(409, "a spell's targets are on the caster's scene")
+        mine = s.scalar(select(Token.id).where(Token.scene_id == sid, Token.character_id == char_id).order_by(Token.id)) \
+            if sid is not None else None
+        return mine if mine is not None and (gm or mine in seen_tokens(s, cid, uid)) else None
+    app.state.cast_tokens, app.state.cast_from = cast_tokens, cast_from
+
+    def spell_save(s, cid: int, actor: int, ids: list[int], spec: dict, gm: bool) -> list:
         """A save a spell cast at tokens asks (T6.70), through the group-save machinery: the spell's damage is
         rolled once here, as the GM's dice would be, and monsters roll their saves at once. The caster has
         already been checked to see every token."""
@@ -3513,7 +3560,7 @@ def build(app) -> APIRouter:
             r = roll_dice(spec["damage"]["dice"])
             dmg.update(amount=max(0, r.total), roll=r.text[:200])
         _, evs = new_save(s, cid, actor, toks, spec["ability"], spec["dc"], spec["label"][:80], looks,
-                          half=spec["half"], damage=dmg)
+                          half=spec["half"], damage=dmg, cast=not gm)
         return evs
     app.state.spell_save = spell_save
 

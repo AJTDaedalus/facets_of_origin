@@ -3562,6 +3562,10 @@ def test_phase6_spell_tail(server):
                             {"cls": "fighter", "level": 3, "feature": "test-tactics", "choice": "steady-breath"}]}
         status, got = call(p1, "POST", f"{base}/characters", aria)
         assert status == 200, got
+        # a second character with the same maneuvers, for switching sheets (review R6)
+        status, got = call(p1, "POST", f"{base}/characters", {**aria, "name": "Wren", "classes": aria["classes"][:1],
+                                                               "choices": [c for c in aria["choices"] if c["cls"] == "fighter"]})
+        assert status == 200, got
 
         # the DM sets the table: the map, Bram's token and two goblins beside him
         dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
@@ -3635,6 +3639,10 @@ def test_phase6_spell_tail(server):
         seen_bolt = p2.get_by_test_id("roll-card").filter(has_text="Mage: Fire Bolt vs Bram")
         expect(seen_bolt.get_by_test_id("card-verdict")).to_have_count(1)
         expect(seen_bolt).not_to_contain_text("d20")
+        # review R13: a spell with no attack or save rolls its damage at the target
+        block.get_by_test_id("sb-cast-magic-missile").click()
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Mage: Magic Missile damage vs Bram")).to_contain_text("3d4")
+        expect(p2.get_by_test_id("roll-card").filter(has_text="Mage: Magic Missile damage")).to_have_count(1)
         block.get_by_test_id("sb-cast-fireball").click()
         expect(dm.get_by_test_id("save-form")).to_be_visible()
         expect(dm.get_by_test_id("save-dc")).to_have_value("14")
@@ -3660,6 +3668,20 @@ def test_phase6_spell_tail(server):
         expect(beam).to_contain_text("3d10")
         shot(p2, "spell_tail_moonbeam_log")
 
+        # review R11: a cast the DM makes for Bram offers its later damage to Bram's player too, and not to Aria's
+        dm.get_by_test_id("tab-characters").click()
+        dm.get_by_test_id("char-row").filter(has_text="Bram").click()
+        dm.get_by_test_id("spell-cast-moonbeam").click()
+        expect(dm.get_by_test_id("cast-targets")).to_have_count(0)               # R14: nothing to aim at the cast
+        dm.get_by_test_id("cast-slot-2").check()
+        dm.get_by_test_id("cast-go").click()
+        expect(dm.get_by_test_id("cast-dialog")).to_be_hidden()
+        lines = lambda pg: pg.get_by_test_id("log-line").filter(has_text="casts Moonbeam")
+        expect(lines(p2).get_by_test_id("card-later")).to_have_count(2)
+        expect(lines(p1)).to_have_count(2)
+        expect(lines(p1).get_by_test_id("card-later")).to_have_count(0)
+        dm.get_by_test_id("tab-table").click()
+
         # T6.73, T6.74: Aria's sheet; Dueling, Great Weapon Fighting and the off hand show in the numbers
         p1.get_by_test_id("tab-characters").click()
         p1.get_by_test_id("char-row").filter(has_text="Aria").click()
@@ -3672,7 +3694,9 @@ def test_phase6_spell_tail(server):
         expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 4 left")
         p1.get_by_test_id("man-arm-shove-strike").click()
         expect(p1.get_by_test_id("man-arm-shove-strike")).to_have_attribute("aria-pressed", "true")
-        p1.get_by_test_id("dmg-longsword").click()
+        expect(p1.get_by_test_id("man-left")).to_contain_text("made from this sheet")
+        # review R6: a double tap spends one die and rolls once
+        p1.get_by_test_id("dmg-longsword").evaluate("b => { b.click(); b.click(); }")
         hit = dm.get_by_test_id("roll-card").filter(has_text="Aria: Longsword damage + Shove Strike")
         expect(hit).to_have_count(1)
         expect(hit).to_contain_text("1d8")
@@ -3684,6 +3708,23 @@ def test_phase6_spell_tail(server):
         expect(dm.get_by_test_id("log-note").filter(has_text="Aria uses Shove Strike")).to_have_count(1)
         p1.get_by_test_id("sheet-maneuvers").scroll_into_view_if_needed()
         shot(p1, "spell_tail_fighter_sheet")
+        p1.get_by_test_id("man-use-steady-breath").evaluate("b => { b.click(); b.click(); }")
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 1 left")
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Aria: Steady Breath")).to_have_count(2)
+        # an armed maneuver stays with its character: Wren's sheet opens with none, and Aria's comes back with none
+        p1.get_by_test_id("man-arm-shove-strike").click()
+        p1.get_by_test_id("char-row").filter(has_text="Wren").click()
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 4 left")
+        expect(p1.get_by_test_id("man-arm-shove-strike")).to_have_attribute("aria-pressed", "false")
+        p1.get_by_test_id("dmg-longsword").click()
+        wren = dm.get_by_test_id("roll-card").filter(has_text="Wren: Longsword damage")
+        expect(wren).to_have_count(1)
+        expect(wren).not_to_contain_text("Shove Strike")
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 4 left")
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Longsword damage")).to_have_count(2)
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 1 left")
+        expect(p1.get_by_test_id("man-arm-shove-strike")).to_have_attribute("aria-pressed", "false")
 
         # T6.75, P6: Left and Right move along the tabs; Up and Down leave them alone
         dm.get_by_test_id("tab-table").focus()

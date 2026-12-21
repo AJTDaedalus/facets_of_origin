@@ -29,10 +29,10 @@
       .catch((e) => { if (live) error = (e as Error).message; });
     return () => { live = false; };
   });
-  async function act(op: "use" | "undo", action: string) {
+  async function act(op: "use" | "undo", action: string): Promise<boolean> {
     error = "";
-    try { await api("POST", `/api/campaigns/${campaign}/tokens/${token.id}/monster`, { op, action }); changed(); }
-    catch (e) { error = (e as Error).message; }
+    try { await api("POST", `/api/campaigns/${campaign}/tokens/${token.id}/monster`, { op, action }); changed(); return true; }
+    catch (e) { error = (e as Error).message; return false; }
   }
   const live = $derived<LiveBlock | undefined>(block ? {
     by: token.id, who: token.name, features: block.features, state: token.monster_state ?? {},

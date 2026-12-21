@@ -95,36 +95,51 @@
   const FULL: Record<string, string> = { str: "strength", dex: "dexterity", con: "constitution", int: "intelligence",
                                          wis: "wisdom", cha: "charisma" };
   let castNote = $state("");
-  const atLevel = (table: Record<string, string> | undefined, lvl: number) => {
-    let got: string | undefined;
-    for (const [k, v] of Object.entries(table ?? {}).sort((x, y) => Number(x[0]) - Number(y[0]))) if (Number(k) <= lvl) got = v;
-    return got;
-  };
+  let castingSpell = false;
   async function castSpell(a: any, sp: any) {
-    if (!live) return;
+    if (!live || castingSpell) return;
+    castingSpell = true;
+    try { await castNow(a, sp, live); } finally { castingSpell = false; }
+  }
+  async function castNow(a: any, sp: any, live: LiveBlock) {
     castNote = "";
-    const slug = slugOf(sp);
-    let data: any;
-    try { data = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slug}`) as any).data; }
-    catch { castNote = `${sp.name} isn't in the compendium.`; return; }
     const sc = a.spellcasting ?? {};
-    const lvl = Number(data.level ?? sp.level ?? 0);
-    const dm: any = Array.isArray(data.damage) ? data.damage[0] : data.damage;
-    const raw = atLevel(dm?.damage_at_slot_level, lvl) ?? atLevel(dm?.damage_at_character_level, Number(sc.level ?? 1));
+    // what the spell does comes from the server's spell table, the same one a sheet's cast uses (review R13)
+    let does: any;
+    try { does = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slugOf(sp)}?caster=${Number(sc.level ?? 1)}`) as any).cast; }
+    catch { castNote = `${sp.name} isn't in the compendium.`; return; }
     const m = sc.ability?.index && typeof d[FULL[sc.ability.index]] === "number" ? mod(d[FULL[sc.ability.index]]) : 0;
-    const dice = raw ? String(raw).replace(/\s+/g, "").replace(/\+?MOD/i, m ? signed(m) : "") : "";
+    const filled = (x: unknown) => String(x ?? "").replace(/\s+/g, "").replace(/\+?MOD/i, m ? signed(m) : "");
+    const dice = filled(does.dice);
     const ok = /^[0-9d+\-]+$/i.test(dice);
-    const type = DAMAGE_TYPES.includes(dm?.damage_type?.index) ? dm.damage_type.index : undefined;
+    const type = DAMAGE_TYPES.includes(does.type) ? does.type : undefined;
     const key = `spell:${sp.name}`;
     const counted = !!live.features.spells?.[key]?.uses;
-    if (data.attack_type && typeof sc.modifier === "number") {
-      if (counted) live.act("use", key);
-      await roll(`d20${signed(sc.modifier)}`, `${live.who}: ${sp.name}`, "attack", live.target(),
-                 { ...(ok && dice ? { damage: [{ expr: dice, ...(type ? { type } : {}), magical: true }] } : {}), by: live.by });
-    } else if (data.dc?.dc_type?.index && typeof sc.dc === "number") {
-      live.askSave({ ability: data.dc.dc_type.index, dc: sc.dc, label: `${live.who}: ${sp.name}`,
-                     ...(ok && dice ? { dice, type } : {}), half: data.dc.dc_success === "half",
-                     ...(counted ? { source: { token: live.by, action: key } } : {}) });
+    const label = `${live.who}: ${sp.name}`;
+    const spend = async () => !counted || await live.act("use", key);          // refused: nothing is rolled
+    if (does.now === "attack" && typeof sc.modifier === "number") {
+      if (!await spend()) return;
+      for (let i = 1; i <= does.count; i++)
+        await roll(`d20${signed(sc.modifier)}`, does.count > 1 ? `${label}, ${i} of ${does.count}` : label, "attack", live.target(),
+                   { ...(ok && dice ? { damage: [{ expr: dice, ...(type ? { type } : {}), magical: true }] } : {}), by: live.by });
+    } else if (does.save && typeof sc.dc === "number") {
+      const apart = does.now === "apart";                  // damage the save doesn't touch is its own card
+      if (apart && ok) {
+        if (!await spend()) return;
+        await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
+      }
+      live.askSave({ ability: does.save, dc: sc.dc, label, half: does.half, ...(ok && !apart ? { dice, type } : {}),
+                     ...(counted && !(apart && ok) ? { source: { token: live.by, action: key } } : {}) });
+    } else if (does.now === "damage" && ok) {
+      if (!await spend()) return;
+      await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
+    } else if (["heal", "temp", "pool"].includes(does.now) && ok) {
+      if (!await spend()) return;
+      await roll(dice, `${label}, hit points`, "spell");
+    } else if (does.later) {
+      const l = does.later;
+      castNote = `${sp.name} deals nothing when it's cast. Later: ${filled(l.expr)}${l.type ? ` ${l.type}` : ""}${l.save
+        ? `, DC ${l.dc ?? sc.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when ${l.when}.`;
     } else castNote = `${sp.name} has no attack or save to roll.`;
   }
 </script>
