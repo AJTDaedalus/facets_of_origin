@@ -59,6 +59,12 @@ def build(app) -> APIRouter:
     pack_cache: dict = {}            # cid -> (signature, tables)
     book_cache: dict = {}            # cid -> (snapshot, tables)
 
+    def forget(cid: int) -> None:
+        with lock:
+            pack_cache.pop(cid, None)
+            book_cache.pop(cid, None)
+    app.state.forget_campaign.append(forget)
+
     def folder(cid: int) -> Path:
         with db.session() as s:
             c = s.get(Campaign, cid)

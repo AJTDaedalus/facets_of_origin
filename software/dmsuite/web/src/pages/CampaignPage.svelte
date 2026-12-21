@@ -299,7 +299,21 @@
     catch (err) { error = (err as Error).message; return false; }
   }
 
+  // deleting the campaign (T6.64): only the DM, with its title typed, and then back to the campaign list
+  let deleteTyped = $state("");
+  const spaced = (t: string) => t.trim().split(/\s+/).join(" ");
+  const sameTitle = $derived(spaced(deleteTyped) !== "" && spaced(deleteTyped) === spaced(title));
+  let deleteError = $state("");
+  async function deleteCampaign() {
+    deleteError = "";
+    try {
+      await api("DELETE", `/api/campaigns/${id}`, { confirm: deleteTyped });
+      location.hash = "/";
+    } catch (err) { deleteError = (err as Error).message; }
+  }
+
   async function makeInvite() {
+    inviteUrl = "";                       // the last link may be used up, or for another role
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
     inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
   }
@@ -691,6 +705,19 @@
           {#if inviteUrl}<input readonly value={inviteUrl} aria-label="Invite link" data-testid="invite-url" />{/if}
         </div>
       {/if}
+      {#if role === "dm"}
+        <!-- deleting the campaign (T6.64): the DM types its title; its folder stays on disk -->
+        <details class="panel stack" data-testid="campaign-delete">
+          <summary class="small-text">Delete this campaign</summary>
+          <p class="small-text muted">Removes its characters, scenes, tokens, log, sessions, timers and everything else the
+            server keeps for it, for everyone. The campaign folder stays on disk and can be opened again, empty.</p>
+          <label class="stack small-text"><span>Type <b>{title}</b> to confirm</span>
+            <input bind:value={deleteTyped} autocomplete="off" data-testid="campaign-delete-title" /></label>
+          <div class="row delete-go"><button class="danger" disabled={!sameTitle} onclick={deleteCampaign}
+                  data-testid="campaign-delete-go">Delete the campaign</button></div>
+          {#if deleteError}<p class="error small-text" role="alert">{deleteError}</p>{/if}
+        </details>
+      {/if}
     </aside>
   </div>
 </div>
@@ -845,4 +872,5 @@
     .toasts, .toasts.beside-rail { bottom: calc(3.25rem + var(--s3)); }
     .turn-banner { font-size: var(--fs-base); padding: var(--s1) var(--s3); }
   }
+  .delete-go { margin-top: var(--s2); }
 </style>

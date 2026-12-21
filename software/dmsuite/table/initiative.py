@@ -109,9 +109,15 @@ class Tracker:
         return out
 
     def _skip_surprised(self) -> None:
-        """A surprised combatant's first turn passes at once (SRD 5.1, Surprise)."""
+        """A surprised combatant's first turn passes at once (SRD 5.1, Surprise). One marked "rage" (Feral
+        Instinct, T6.61) keeps the turn, since raging first lets it act; it's listed with `rage` for the note."""
         e = self.current()
-        if self.active and e is not None and e.pop("surprised", None):
+        if not self.active or e is None:
+            return
+        mark = e.pop("surprised", None)
+        if mark == "rage":
+            self.skipped.append({"id": e["id"], "name": e["name"], "token": e.get("token"), "rage": True})
+        elif mark:
             self.skipped.append({"id": e["id"], "name": e["name"], "token": e.get("token")})
             self.next()
 

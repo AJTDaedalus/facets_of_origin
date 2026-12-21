@@ -17,6 +17,10 @@ REFILLS = ("short", "long", "long_part_short")
 SIZES = ("Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan")
 HIT_DICE = (4, 6, 8, 10, 12)
 PASSIVES = ("perception", "investigation", "insight")
+# true/false keys a class or subclass feature, or a feat, may carry for the table (T6.61): never surprised,
+# advantage on initiative, and (Feral Instinct's shape) acts on a surprised first turn by raging first
+FEAT_FLAGS = ("no_surprise", "initiative_advantage")
+FEATURE_FLAGS = ("no_surprise", "initiative_advantage", "surprise_rage")
 ABILITY_LIST = ", ".join(ABILITIES)
 
 
@@ -29,7 +33,7 @@ def _level(v) -> bool:
 
 
 def _level_key(k) -> bool:
-    return _level(k) or (isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 20)
+    return _level(k) or (isinstance(k, str) and k.isdecimal() and 1 <= int(k) <= 20)
 
 
 def _ref(v) -> str | None:
@@ -174,6 +178,9 @@ def _feature(i: int, f) -> list[str]:
         out.append(f"{at}.slug must be text")
     if "desc" in f and not _text(f["desc"]):
         out.append(f"{at}.desc must be text or a list of paragraphs")
+    for k in FEATURE_FLAGS:
+        if k in f and not isinstance(f[k], bool):
+            out.append(f"{at}.{k} must be true or false")
     if "choose" in f:
         ch = f["choose"]
         if not isinstance(ch, dict):
@@ -282,6 +289,9 @@ def _feat(data: dict) -> list[str]:
             out.append(f"ability_increase must be {{str: 1}} or {{from: [str, dex], amount: 1}} ({ABILITY_LIST})")
     if "prerequisites" in data and not _prereqs(data["prerequisites"]):
         out.append("prerequisites must map abilities to minimum scores ({str: 13})")
+    for k in FEAT_FLAGS:
+        if k in data and not isinstance(data[k], bool):
+            out.append(f"{k} must be true or false")
     return out
 
 
@@ -352,7 +362,8 @@ SCHEMA_KEYS = {
               "spells_known", "prepares", "spellcasting_type", "spellcasting_ability", "features", "resources"},
     "subclass": {"class", "spell_list", "cantrips_known", "spells_known", "prepares", "desc", "spellcasting_type",
                  "spellcasting_ability", "features", "resources"},
-    "feat": {"desc", "hp_per_level", "initiative", "speed", "passive", "ability_increase", "prerequisites"},
+    "feat": {"desc", "hp_per_level", "initiative", "speed", "passive", "ability_increase", "prerequisites",
+             *FEAT_FLAGS},
     "race": {"desc", "ability_bonuses", "ability_bonus_options", "hp_per_level", "size", "speed", "darkvision",
              "languages", "traits", "racial_traits", "tools", "starting_proficiencies", "skills"},
     "background": {"desc", "skills", "languages", "tools", "starting_proficiencies"},
@@ -363,7 +374,7 @@ SCHEMA_KEYS["subrace"] = SCHEMA_KEYS["race"] | {"race"}
 # background's language choices
 EXTENSION_KEYS = {"subclass": {"spells_by_level"}, "magic-item": {"attunement", "charges", "recharge"},
                   "feat": {"prerequisite"}, "background": {"language_choices"}}
-FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose"})
+FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose", *FEATURE_FLAGS})
 CHOOSE_KEYS = frozenset({"count", "options", "type"})
 OPTION_KEYS = frozenset({"name", "slug", "requires", "effect", "desc"})
 RESOURCE_KEYS = frozenset({"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"})

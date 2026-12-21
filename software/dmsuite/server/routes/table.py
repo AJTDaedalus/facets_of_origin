@@ -180,9 +180,10 @@ class MonsterUse(BaseModel):
     """A change to a monster token's state (T6.28): use or give back an action (a recharge action, a counted
     use, a spell as "spell:<name>", a legendary action), or reset them all."""
     model_config = {"extra": "forbid"}
-    op: Literal["use", "undo", "reset", "exhaustion"]
+    op: Literal["use", "undo", "reset", "exhaustion", "short_rest", "long_rest"]
     action: str | None = Field(None, min_length=1, max_length=120)
     level: int | None = Field(None, ge=0, le=6)              # for "exhaustion" (review M7)
+    slot: int | None = Field(None, ge=1, le=9)               # the slot level a spell is cast with (T6.63)
 
 
 MAX_TIMER_MINUTES = 3650 * 24 * 60
@@ -805,9 +806,53 @@ def build(app) -> APIRouter:
         return 0
 
     def skipped_notes(s, cid: int, actor: int, tr: Tracker) -> list:
-        """A line for each surprised combatant whose first turn was passed over (T6.31)."""
-        return [note(s, cid, actor, f"{e['name']} is surprised and loses the first turn", campaign_token(s, cid, e.get("token")))
-                for e in tr.take_skipped() if tr.find(e["id"]) is not None]     # not one removed in the same change
+        """A line for each surprised combatant whose first turn was passed over (T6.31), or who keeps it by
+        raging first (Feral Instinct, T6.61)."""
+        looks, out = Looks(cid), []
+        for e in tr.take_skipped():
+            if tr.find(e["id"]) is None:                  # not one removed in the same change
+                continue
+            tok = campaign_token(s, cid, e.get("token"))
+            if e.get("rage"):
+                why = ", ".join(surprise_rules(s, tok, looks)["rage"]) or "a feature"
+                stop = [c for c in (conditions_of(s, tok) if tok else []) if c in INCAPACITATING]
+                if stop:                                  # SRD 5.1: only "if you aren't incapacitated" (review Q5)
+                    text = (f"{e['name']} is surprised and loses the first turn ({why} needs them not to be "
+                            f"{' or '.join(stop)})")
+                else:
+                    text = (f"{e['name']} is surprised, but has {why}: entering a rage first lets them act normally "
+                            "this turn; otherwise the turn is lost")
+                    if no_rages_left(s, tok, looks):
+                        text += " (no rages left, so only if already raging)"
+            else:
+                text = f"{e['name']} is surprised and loses the first turn"
+            out.append(note(s, cid, actor, text, tok))
+        return out
+
+    def no_rages_left(s, tok: Token | None, looks) -> bool:
+        try:
+            sheet, d = looks.derived(s.get(Character, tok.character_id))
+            most = next(r["max"] for r in d["class_resources"] if r["id"] == "rage")
+            return most is not None and sheet.class_resources_used.get("rage", 0) >= most
+        except Exception:                                 # no such resource, or a sheet that doesn't derive
+            return False
+
+    def surprise_rules(s, tok: Token | None, looks) -> dict:
+        """What a PC's sheet says about surprise (T6.61): {"immune": [names], "rage": [names]}; empty for others."""
+        if tok is None or tok.kind != "pc" or tok.character_id is None:
+            return {"immune": [], "rage": []}
+        try:
+            return looks.derived(s.get(Character, tok.character_id))[1]["surprise"]
+        except Exception:
+            return {"immune": [], "rage": []}
+
+    def mark_surprised(e: dict, rules: dict) -> bool:
+        """Mark an entry surprised as its creature's rules allow; False for one that can't be surprised."""
+        if rules["immune"]:
+            e.pop("surprised", None)
+            return False
+        e["surprised"] = "rage" if rules["rage"] else True
+        return True
 
     async def change_initiative(cid: int, user: User, gm: bool, fn) -> dict:
         """Run `fn(s, tracker)` inside one write, then announce the change."""
@@ -2198,18 +2243,34 @@ def build(app) -> APIRouter:
         data = monster_data(cid, tok.monster, looks)
         return tok, data, MO.features(data)
 
-    def spend(s, cid: int, actor: int, tok: Token, f: dict, op: str, action: str | None, looks) -> list:
+    def spend(s, cid: int, actor: int, tok: Token, f: dict, op: str, action: str | None, looks,
+              slot: int | None = None) -> list:
         """Change a monster token's state inside a write; returns the token's events."""
         def fn(name):
             if op == "use" and action and action.startswith("legendary:"):
                 legendary_allowed(s, cid, tok, name)
             try:
-                tok.monster_state = MO.reset(tok.monster_state) if op == "reset" else \
-                    (MO.use if op == "use" else MO.undo)(tok.monster_state, f, action)
+                if op == "reset":
+                    tok.monster_state = MO.reset(tok.monster_state)
+                elif op == "short_rest":
+                    tok.monster_state = MO.short_rest(tok.monster_state, f)
+                elif op == "long_rest":
+                    tok.monster_state = MO.long_rest(tok.monster_state)
+                else:
+                    tok.monster_state = (MO.use if op == "use" else MO.undo)(tok.monster_state, f, action, slot)
             except MO.Unknown as e:
                 raise HTTPException(422, str(e))
             except MO.Refused as e:
                 raise HTTPException(409, str(e))
+            if op in ("short_rest", "long_rest"):
+                return [note(s, cid, actor, f"{name} finishes a {op.removesuffix('_rest')} rest", None)]
+            if op == "use" and action and MO.slotted(f, action):
+                level = int(action.removeprefix("slot:")) if action.startswith("slot:") else \
+                    (slot or f["spells"][action]["level"])
+                left = f["slots"][str(level)] - tok.monster_state.get("slots", {}).get(str(level), 0)
+                what = f"{action.removeprefix('spell:')} with a" if action.startswith("spell:") else "spends a"
+                return [note(s, cid, actor, f"{name}: {what} {MO.ordinal(level)}-level slot "
+                                            f"({left} of {f['slots'][str(level)]} left)", None)]
             return []
         return changing(s, cid, actor, tok, looks, fn)
 
@@ -2217,7 +2278,7 @@ def build(app) -> APIRouter:
         """A lair action (T6.45): on the lair's own turn, one a round, not last round's again. GM-only note.
         `undo` takes back this round's (review H5)."""
         n = action.removeprefix("lair:")
-        if not n.isdigit():
+        if not n.isdecimal():
             raise HTTPException(422, "a lair action is lair:<number>, counted from 1")
         st = s.get(TableState, cid)
         tr = Tracker(st.initiative if st is not None else None)
@@ -2256,15 +2317,16 @@ def build(app) -> APIRouter:
             raise HTTPException(409, f"it's {name}'s own turn: legendary actions are taken at the end of another "
                                      "creature's turn")
 
-    def monsters_rest(s, cid: int, actor: int, fn, ids: set[int] | None = None) -> list:
-        """Change every monster token's state in the campaign (or those in `ids`) with `fn`; returns events."""
+    def monsters_rest(s, cid: int, actor: int, fn, ids: set[int] | None = None, by_token: bool = False) -> list:
+        """Change every monster token's state in the campaign (or those in `ids`) with `fn(state)`, or
+        `fn(state, token)` when `by_token`; returns events."""
         evs = []
         q = select(Token).where(Token.campaign_id == cid, Token.kind == "monster")
         looks = Looks(cid)
         for tok in s.scalars(q):
             if (ids is not None and tok.id not in ids) or not tok.monster_state:
                 continue
-            new = fn(tok.monster_state)
+            new = fn(tok.monster_state, tok) if by_token else fn(tok.monster_state)
             if new != tok.monster_state:
                 evs += changing(s, cid, actor, tok, looks, lambda _n, tok=tok, new=new: setattr(tok, "monster_state", new))
         return evs
@@ -2287,8 +2349,14 @@ def build(app) -> APIRouter:
 
     app.state.spend_action = spend_action
 
-    # a long rest gives monsters their day back too (review M9)
+    # a long rest gives monsters their day back too (review M9), and a short one their recharge (T6.62)
     app.state.monsters_long_rest = lambda s, cid, actor: monsters_rest(s, cid, actor, MO.long_rest)
+
+    def monsters_short_rest(s, cid: int, actor: int) -> list:
+        looks = Looks(cid)
+        return monsters_rest(s, cid, actor, lambda st, tok: MO.short_rest(
+            st, MO.features(monster_data(cid, tok.monster, looks)) if tok.monster else {"actions": {}}), by_token=True)
+    app.state.monsters_short_rest = monsters_short_rest
 
     @r.get("/tokens/{tid}/monster")
     def monster_block(cid: int, tid: int, user: User = Depends(current_user)):
@@ -2320,7 +2388,7 @@ def build(app) -> APIRouter:
             elif body.op in ("use", "undo") and body.action.startswith("lair:"):
                 evs = use_lair(s, cid, user.id, tok, f, body.action, looks, undo=body.op == "undo")
             else:
-                evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks)
+                evs = spend(s, cid, user.id, tok, f, body.op, body.action, looks, body.slot)
             return {"state": dict(tok.monster_state or {}), "token": full_token(s, tok, looks)}, evs
         out, evs = await db.write(save)
         await emit(cid, evs)
@@ -2434,10 +2502,19 @@ def build(app) -> APIRouter:
                 groups.setdefault(e.get("group") or e["id"], []).append(e)
             for members in groups.values():
                 e = members[0]
-                dex = e.get("dex") or 0
-                r = roll_dice(f"d20{dex:+d}" if dex else "d20")
+                bonus, mode = e.get("dex") or 0, None
+                tok = s.get(Token, e["token"]) if e.get("token") is not None else None
+                if tok is not None and tok.kind == "pc" and tok.character_id is not None and len(members) == 1:
+                    # a PC rolls from the sheet: its feats' bonus and its mode, Feral Instinct's advantage (T6.61)
+                    try:
+                        d = looks.derived(s.get(Character, tok.character_id))[1]
+                        bonus, mode = d["initiative"], d["roll_modes"]["initiative"]["mode"]
+                    except Exception:
+                        pass
+                r = roll_dice(with_mode(f"d20{bonus:+d}" if bonus else "d20", mode))
                 tr.share([x["id"] for x in members], r.total)
-                card = {"kind": "initiative", "nat": r.parts[0]["dice"][0]["v"]}
+                kept = [x["v"] for x in r.parts[0]["dice"] if x.get("kept", True)]
+                card = {"kind": "initiative", "nat": kept[0] if kept else r.parts[0]["dice"][0]["v"]}
                 who = e["name"] if len(members) == 1 else f"{e['name']} and {len(members) - 1} more"
                 payload = {"expr": r.expr, "label": f"{who}: initiative", "total": r.total, "text": r.text,
                            "secret": gm, "parts": r.parts, "card": card}
@@ -2474,18 +2551,24 @@ def build(app) -> APIRouter:
         """Mark a side surprised, or not, before the fight starts (T6.31): each loses its first turn."""
         require_role(app, user, cid, GM)
 
+        looks = Looks(cid)
+
         def fn(s, tr):
             if tr.active:
                 raise HTTPException(409, "combat has started; surprise is settled before the first turn")
+            evs = []
             for e in tr.entries:
                 tok = campaign_token(s, cid, e.get("token"))
                 kind = tok.kind if tok is not None else None
                 # the party is the PCs; the other side is the monster tokens, not allies or rows with no token (N9)
                 if kind == ("pc" if body.side == "party" else "monster"):
-                    if body.on:
-                        e["surprised"] = True
-                    else:
+                    if not body.on:
                         e.pop("surprised", None)
+                        continue
+                    rules = surprise_rules(s, tok, looks)
+                    if not mark_surprised(e, rules):              # T6.61: never marked, and the GM is told why
+                        evs.append(note(s, cid, user.id, f"{e['name']} can't be surprised ({', '.join(rules['immune'])})", None))
+            return evs
         return await change_initiative(cid, user, True, fn)
 
     @r.post("/initiative/remove")
@@ -2586,22 +2669,27 @@ def build(app) -> APIRouter:
             raise HTTPException(422, "there's no one on the other side in the initiative to surprise")
         rolls = [(e, *sneak_roll(s, tok, looks)) for e, tok in sneakers]
         passives = [(e, tok, passive_of(s, tok, looks)) for e, tok in observers]
+        rules = {e["id"]: surprise_rules(s, tok, looks) for e, tok, _ in passives}
         caught = IN.surprised_by([(e["id"], total) for e, total, _ in rolls],
                                  [(e["id"], p) for e, _, p in passives], group)
+        immune = {i for i, r in rules.items() if r["immune"]}       # T6.61: never surprised, whatever the rolls
+
+        def fate(e) -> str:
+            if e["id"] in immune:
+                return f"can't be surprised ({', '.join(rules[e['id']]['immune'])})"
+            return "surprised" if e["id"] in caught else "notices them"
         words = {"adv": "advantage", "dis": "disadvantage"}
         who = "the party sneaks" if sneak == "party" else "the monsters sneak"
         text = f"Surprise ({who}, {'a group check' if group else 'individual checks'}): " + \
             ", ".join(f"{e['name']} Stealth {t}{f' ({words[m]})' if m else ''}" for e, t, m in rolls) + ". " + \
-            "; ".join(f"{e['name']} (passive Perception {p}): {'surprised' if e['id'] in caught else 'notices them'}"
-                      for e, _, p in passives) + "." + \
+            "; ".join(f"{e['name']} (passive Perception {p}): {fate(e)}" for e, _, p in passives) + "." + \
             "".join(f" {e['name']} can't sneak ({why})." for e, why in out) + \
             " A Stealth total equal to a passive score goes unnoticed (ties go to the sneakers)" + \
             (", and with a group check each observer is judged on its own." if group else ".") + \
             " A surprised creature loses its first turn and takes no reactions until that turn ends."
         evs = [note(s, cid, actor, text, None)]
         for e, tok, _ in passives:
-            if e["id"] in caught:
-                e["surprised"] = True
+            if e["id"] in caught and mark_surprised(e, rules[e["id"]]):
                 if tok.kind == "pc":                  # the party learns its own; nothing of the monsters' (N3)
                     evs.append(note(s, cid, actor, f"{e['name']} is caught by surprise", tok))
         return evs

@@ -4,7 +4,7 @@
   import { api, upload } from "../lib/api";
   import { artProblem } from "../lib/uploads";
   import { ask } from "../lib/confirm.svelte";
-  import { ATTACK_COVERS, signed, type AttackCover, type Roller } from "../lib/fmt";
+  import { ATTACK_COVERS, ordinal, signed, type AttackCover, type Roller } from "../lib/fmt";
   import Stabilise from "./Stabilise.svelte";
 
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
@@ -113,18 +113,24 @@
   const reset = () => run(() => api("POST", `${url}/monster`, { op: "reset" }));
   // recharge actions and per-day uses at a glance (T6.46), read from the block's features
   let counted = $state<{ name: string; recharge: number | null; uses: number | null }[]>([]);
+  let slotMax = $state<[number, number][]>([]);             // spell slots by level (T6.63)
   $effect(() => {
     const id = tokId, on = isMonster;
-    counted = [];
+    counted = []; slotMax = [];
     if (!on) return;
     let live = true;
     api("GET", `/api/campaigns/${campaign}/tokens/${id}/monster`)
-      .then((r: any) => { if (live) counted = Object.entries(r.features?.actions ?? {})
-        .filter(([, f]: [string, any]) => f.section !== "legendary" && (f.recharge || f.uses))
-        .map(([name, f]: [string, any]) => ({ name, recharge: f.recharge ?? null, uses: f.uses ?? null })); })
+      .then((r: any) => { if (!live) return;
+        counted = Object.entries(r.features?.actions ?? {})
+          .filter(([, f]: [string, any]) => f.section !== "legendary" && (f.recharge || f.uses))
+          .map(([name, f]: [string, any]) => ({ name, recharge: f.recharge ?? null, uses: f.uses ?? null }));
+        slotMax = Object.entries(r.features?.slots ?? {}).map(([lv, n]) => [Number(lv), Number(n)] as [number, number]); })
       .catch(() => {});
     return () => { live = false; };
   });
+  const slotsLeft = (lv: number, n: number) => n - Number(token.monster_state?.slots?.[String(lv)] ?? 0);
+  // a short or long rest for this one creature (T6.62)
+  const rest = (kind: "short" | "long") => run(() => api("POST", `${url}/monster`, { op: `${kind}_rest` }));
   const isSpent = (name: string) => (token.monster_state?.spent ?? []).includes(name);
   const usedOf = (name: string) => Number(token.monster_state?.used?.[name] ?? 0);
 
@@ -248,6 +254,12 @@
             {c.name.replace(/\s*\(recharge[^)]*\)/i, "")}: {isSpent(c.name) ? "spent" : "ready"}</span>
           {:else if c.uses}<span class="tag" data-testid="tp-uses">{c.name.replace(/\s*\(\d+\/day[^)]*\)/i, "")}: {c.uses - usedOf(c.name)}/{c.uses} today</span>{/if}
         {/each}
+        {#if slotMax.length}<span class="tag" data-testid="tp-slots" title="Spell slots left, by level">slots
+          {#each slotMax as [lv, n] (lv)}<span class="slotn">{ordinal(lv)} {slotsLeft(lv, n)}/{n}</span>{/each}</span>{/if}
+        <button class="small ghost" onclick={() => rest("short")} data-testid="monster-short-rest"
+                title="Recharge actions and uses that come back after a short or long rest">Short rest</button>
+        <button class="small ghost" onclick={() => rest("long")} data-testid="monster-long-rest"
+                title="Every use, recharge, legendary action and spell slot back, and one level of exhaustion off">Long rest</button>
         {#if showBlock}<button class="small ghost" onclick={reset} data-testid="monster-reset"
                                title="A new day: every use, recharge and legendary action back">Reset uses</button>{/if}
       </div>
@@ -286,6 +298,7 @@
   input[type="number"] { width: 4.5rem; }
   .conds { display: grid; grid-template-columns: 1fr 1fr; }
   .tp-name { font-size: var(--fs-md); }
+  .slotn { margin-left: 0.35rem; }
   .tag.fallen, .tag.spent { border-color: var(--blood); color: var(--blood); }
   .art { gap: var(--s2); }
   .timed { gap: var(--s1) var(--s2); }

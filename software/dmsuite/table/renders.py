@@ -114,6 +114,7 @@ class Renders:
         self._queue: asyncio.Queue | None = None
         self._worker: asyncio.Task | None = None
         self._proc = None
+        self._current: dict | None = None
         self._pending: set = set()
 
     # --- public -----------------------------------------------------------------------------------------
@@ -139,6 +140,14 @@ class Renders:
             self._worker = asyncio.get_running_loop().create_task(self._run())
         self._notify(job)
         return self._public(job)
+
+    def forget(self, cid: int) -> None:
+        """A deleted campaign's renders (review Q1 of 6.10): its list goes, its queued jobs never start, the
+        one running is killed, and none of them is announced."""
+        for job in self._jobs.pop(cid, ()):
+            job["_gone"] = True
+        if self._current is not None and self._current.get("_gone"):
+            self._kill()
 
     async def close(self) -> None:
         if self._worker is not None:
@@ -172,7 +181,7 @@ class Renders:
         return {k: v for k, v in job.items() if not k.startswith("_") and k != "cid"}
 
     def _notify(self, job: dict) -> None:
-        if self.on_change is None:
+        if self.on_change is None or job.get("_gone"):
             return
         res = self.on_change(job["cid"], self._public(job))
         if inspect.isawaitable(res):
@@ -201,6 +210,9 @@ class Renders:
     async def _run(self) -> None:
         while True:
             job = await self._queue.get()
+            if job.get("_gone"):
+                continue
+            self._current = job
             try:
                 await self._render(job)
             except asyncio.CancelledError:
@@ -240,6 +252,8 @@ class Renders:
         self._proc = await asyncio.create_subprocess_exec(
             *self.command(job["_recipe"], tmp, job["draft"]), cwd=str(SOFTWARE), env=env,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+        if job.get("_gone"):                                         # forgotten while the process was starting
+            self._kill()
         try:
             err = await asyncio.wait_for(self._tail(self._proc.stderr), self.timeout)
             await asyncio.wait_for(self._proc.wait(), 10)

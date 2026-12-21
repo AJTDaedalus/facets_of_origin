@@ -285,7 +285,7 @@ def _dice(expr: str, mod: int) -> str | None:
 
 def _at(table: dict, level: int) -> str | None:
     """The entry for `level` in an SRD by-level table: the highest key at or below it."""
-    keys = sorted((int(k), v) for k, v in (table or {}).items() if str(k).isdigit())
+    keys = sorted((int(k), v) for k, v in (table or {}).items() if str(k).isdecimal())
     got = None
     for k, v in keys:
         if k <= level:
@@ -573,9 +573,10 @@ def _mode(dis: list[str], adv: list[str]) -> dict:
     return {"mode": None, "why": ""}
 
 
-def roll_modes(conditions: list[str], exhaustion: int = 0) -> dict:
+def roll_modes(conditions: list[str], exhaustion: int = 0, initiative_adv: list[str] = ()) -> dict:
     """The roll mode a character's own conditions put on its attacks, ability checks and each save, with
-    the words for the button."""
+    the words for the button. Initiative is a Dexterity check, with advantage from the features named in
+    `initiative_adv` (Feral Instinct, T6.61)."""
     c = set(conditions)
     ex = [f"exhaustion {exhaustion}"]
     attack_dis = [x for x in ("blinded", "frightened", "poisoned", "prone", "restrained") if x in c]
@@ -590,7 +591,7 @@ def roll_modes(conditions: list[str], exhaustion: int = 0) -> dict:
         dis = (["restrained"] if a == "dex" and "restrained" in c else []) + (ex if exhaustion >= 3 else [])
         saves[a] = _mode(dis, [])
     return {"attack": _mode(attack_dis, ["invisible"] if "invisible" in c else []), "check": _mode(check_dis, []),
-            "saves": saves}
+            "initiative": _mode(check_dis, list(initiative_adv)), "saves": saves}
 
 
 # --- features and equipment (T6.19) -------------------------------------------------------------------------

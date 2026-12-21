@@ -93,6 +93,7 @@ def build(app) -> APIRouter:
 
     app.state.renders = R.Renders(timeout=settings.render_timeout, memory_mb=settings.render_memory_mb,
                                   on_change=changed)
+    app.state.forget_campaign.append(app.state.renders.forget)
 
     def folder(cid: int) -> Path:
         with db.session() as s:

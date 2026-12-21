@@ -123,7 +123,8 @@
       {#if tk && tk.hp !== undefined && tk.hp !== null}
         <span class="stat" class:low={tk.hp_max && tk.hp * 2 <= tk.hp_max} title="Hit points" data-testid="init-hp">{tk.hp}<span class="muted">/{tk.hp_max ?? "?"}</span></span>{/if}
       {#if tk && tk.ac !== undefined && tk.ac !== null}<span class="stat muted" title="Armour class" data-testid="init-ac">AC {tk.ac}</span>{/if}
-      {#if e.surprised}<span class="tag" title="Loses the first turn" data-testid="init-surprised">surprised</span>{/if}
+      {#if e.surprised}<span class="tag" title={e.surprised === "rage" ? "Surprised; acts on the first turn only by raging first"
+                                                : "Loses the first turn"} data-testid="init-surprised">surprised</span>{/if}
       {#if tk?.fallen}<span class="tag" data-testid="init-fallen" title="Leaves the initiative when this turn ends">{tk.fallen}</span>{/if}
       {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
       {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}

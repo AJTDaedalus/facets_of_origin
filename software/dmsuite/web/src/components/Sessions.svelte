@@ -114,7 +114,10 @@ Notes for the night.
     activating = p;
     try { await p; }
     catch (err) { error = (err as Error).message; }
-    finally { if (activating === p) activating = null; busy = ""; }
+    finally {
+      if (activating === p) activating = null;
+      if (busy === `scene-${scene}`) busy = "";       // an encounter being added keeps its own button shut
+    }
   }
 
   // Adds each of the encounter's monsters to the active scene, hidden, in a row from the top-left corner.
@@ -136,7 +139,7 @@ Notes for the night.
         }
       }
     } catch (err) { error = (err as Error).message; }
-    finally { busy = ""; }
+    finally { if (busy === `enc-${enc.slug}`) busy = ""; }
   }
 
   const TASK = /^\s*[-*+]\s+\[[ xX]\]\s+/;
