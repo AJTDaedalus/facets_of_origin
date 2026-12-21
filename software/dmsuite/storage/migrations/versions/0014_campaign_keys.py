@@ -31,7 +31,7 @@ def upgrade():
     for (key,) in conn.execute(sa.text("SELECT key FROM kv")):
         prefix, _, rest = key.partition(":")
         n = rest.split(":", 1)[0]
-        if prefix in PREFIXES and n.isdigit() and int(n) not in live:
+        if prefix in PREFIXES and n.isdecimal() and int(n) not in live:
             gone.append(key)
     for key in gone:
         conn.execute(sa.text("DELETE FROM kv WHERE key = :k"), {"k": key})

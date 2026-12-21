@@ -39,14 +39,14 @@ def by_level(table, level: int, default=None):
         return default if table is None else table
     best = None
     for k, v in table.items():
-        if str(k).isdigit() and int(k) <= level and (best is None or int(k) > best[0]):
+        if str(k).isdecimal() and int(k) <= level and (best is None or int(k) > best[0]):
             best = (int(k), v)
     return best[1] if best else default
 
 
 def _first_level(table) -> int:
     if isinstance(table, dict):
-        keys = [int(k) for k in table if str(k).isdigit()]
+        keys = [int(k) for k in table if str(k).isdecimal()]
         return min(keys) if keys else 1
     return 1
 

@@ -345,11 +345,14 @@ def test_t663_slot_and_recharge_state_stay_off_every_players_channel(table, clie
     """Socket, REST /events and backlog pages: a cast, a refusal, a recharge spent and a rest."""
     m = caster["mage"]
     d = add(client, table, kind="monster", monster="adult-red-dragon", x=6, y=3).json()["id"]
-    mop(client, table, m, op="use", action="spell:Counterspell")
-    mop(client, table, m, op="use", action="spell:Misty Step", slot=3)
-    mop(client, table, d, op="use", action="Fire Breath")
-    mop(client, table, d, op="short_rest")
-    mop(client, table, m, op="long_rest")
+    assert mop(client, table, m, op="use", action="spell:Counterspell").status_code == 200
+    assert mop(client, table, m, op="use", action="spell:Misty Step", slot=3).status_code == 200
+    assert mop(client, table, d, op="use", action="Fire Breath").status_code == 200
+    assert mop(client, table, d, op="short_rest").status_code == 200
+    assert mop(client, table, m, op="long_rest").status_code == 200
+    told = " / ".join(notes(client, table, "dm"))              # the GM is told, so there was something to leak
+    for word in ("Counterspell", "Misty Step", "short rest", "long rest"):
+        assert word in told, told
     for role in ("player", "spectator"):
         seen = seen_by(client, table, role)
         for secret in ("Counterspell", "Misty Step", "slots", "Fire Breath", "spent", "short rest", "long rest"):
@@ -357,7 +360,7 @@ def test_t663_slot_and_recharge_state_stay_off_every_players_channel(table, clie
 
 
 # === T6.64: deleting a campaign =========================================================================
-KV_PREFIXES_IN_CODE = re.compile(r"f\"([a-z][a-z-]*):\{(?:cid|campaign_id)\}")
+KV_PREFIXES_IN_CODE = re.compile(r"f\"([a-z][a-z-]*):\{(?:cid|(?:\w+\.)*campaign_id|c(?:ampaign)?\.id)\}")
 
 
 def test_t664_every_campaign_key_value_prefix_in_the_code_is_registered():
@@ -484,3 +487,134 @@ def test_t664_campaign_of_key():
     assert M.campaign_of_key("jwt_secret") is None
     assert M.campaign_of_key("timers:x") is None
     assert M.campaign_of_key("unknown:4") is None
+
+
+# === review Q1-Q8 ========================================================================================
+def drop_campaign(client, tb):
+    r = client.request("DELETE", tb["base"], json={"confirm": "The Vale"}, headers=h(tb, "dm"))
+    assert r.status_code == 200, r.text
+
+
+def register_again(client, tb, campaigns_root):
+    r = client.post("/api/campaigns", json={"folder": str(campaigns_root / "vale")}, headers=h(tb, "dm"))
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_q1_to_q3_a_deleted_campaigns_id_is_never_given_out_again(table, client, app, campaigns_root):
+    """The cause behind Q1, Q2 and Q3: whatever still remembers the old campaign by id can't reach a new one."""
+    with app.state.db.session() as s:
+        top = max(s.scalars(sa.select(M.Campaign.id)))
+    first = {**table, "base": f"/api/campaigns/{top}"}
+    if top != table["cid"]:                       # delete the newest one: its id is what SQLite would reuse
+        with app.state.db.session() as s:
+            title = s.get(M.Campaign, top).title
+        assert client.request("DELETE", first["base"], json={"confirm": title}, headers=h(table, "dm")).status_code == 200
+    drop_campaign(client, table)
+    # a write that was queued behind the delete (Q3) leaves a row no later campaign picks up
+    app.state.db.write_sync(lambda s: s.add(M.KeyValue(key=f"macros:{table['cid']}:1", value="[]")))
+    new = register_again(client, table, campaigns_root)
+    assert new > max(top, table["cid"])
+    again = {**table, "cid": new, "base": f"/api/campaigns/{new}"}
+    drop_campaign(client, again)
+    assert register_again(client, table, campaigns_root) > new
+
+
+def test_q1_a_deleted_campaigns_renders_stop_and_say_nothing(tmp_path):
+    import asyncio
+    import sys
+    from dmsuite.table import renders as R
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    for n in ("a", "b", "c"):
+        (maps / f"{n}.map.yaml").write_text("x: 1\n")
+    said = []
+
+    def cmd(recipe, out, draft):
+        return [sys.executable, "-c", "import time; time.sleep(30)" if recipe.name != "c.map.yaml" else "raise SystemExit(3)"]
+
+    async def go():
+        q = R.Renders(timeout=60, memory_mb=0, command=cmd, on_change=lambda cid, job: said.append((cid, job["state"])))
+        q.submit(1, tmp_path, "maps/a.map.yaml")
+        q.submit(1, tmp_path, "maps/b.map.yaml")
+        q.submit(2, tmp_path, "maps/c.map.yaml")
+        while q._proc is None:
+            await asyncio.sleep(0.02)
+        said.clear()
+        q.forget(1)
+        assert q.jobs(1) == []
+        for _ in range(500):                      # the other campaign's job gets its turn at once
+            if q.jobs(2)[0]["state"] == "failed":
+                break
+            await asyncio.sleep(0.02)
+        assert q.jobs(2)[0]["state"] == "failed"
+        await q.close()
+    asyncio.run(go())
+    assert {cid for cid, _ in said} == {2}
+    assert not list(maps.rglob(".render-*"))
+
+
+def test_q1_q2_every_cache_keyed_by_campaign_forgets_it(table, client, app):
+    client.get(f"{table['base']}/codex", headers=h(table, "dm"))
+    client.get(f"{table['base']}/tables", headers=h(table, "dm"))
+    hooks = {f.__module__.rsplit(".", 1)[-1] for f in app.state.forget_campaign}
+    assert {"codex", "rolltables", "renders"} <= hooks
+    cells = [c.cell_contents for f in app.state.forget_campaign if f.__closure__ for c in f.__closure__]
+    caches = [c for c in cells if isinstance(c, dict)]
+    assert len(caches) >= 3                       # the codex's books and cleared reveals, and the roll tables
+    for c in caches:
+        c.setdefault(table["cid"], ["npcs/secret-villain"])
+    drop_campaign(client, table)
+    assert all(table["cid"] not in c for c in caches)
+
+
+def test_q3_the_delete_checks_the_title_inside_its_write(table, client, app, monkeypatch):
+    """The title is read again in the same write as the delete, so a rename in between refuses it."""
+    real = app.state.db.write
+
+    async def renamed_first(fn):
+        def both(s):
+            s.get(M.Campaign, table["cid"]).title = "Another Vale"
+            s.flush()
+            return fn(s)
+        return await real(both)
+    monkeypatch.setattr(app.state.db, "write", renamed_first)
+    r = client.request("DELETE", table["base"], json={"confirm": "The Vale"}, headers=h(table, "dm"))
+    assert r.status_code == 422
+    monkeypatch.undo()
+    assert client.get(table["base"], headers=h(table, "dm")).status_code == 200
+
+
+@pytest.mark.parametrize("title", ["V" * 260, "  The\n  Long  Vale \n"])
+def test_q4_a_long_or_oddly_spaced_title_can_still_be_deleted(table, client, app, title):
+    app.state.db.write_sync(lambda s: setattr(s.get(M.Campaign, table["cid"]), "title", title))
+    r = client.request("DELETE", table["base"], json={"confirm": " ".join(title.split())}, headers=h(table, "dm"))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("change,want", [
+    ({"conditions": ["stunned"]}, "Brak is surprised and loses the first turn (Feral Instinct needs them not to be stunned)"),
+    ({"class_resources_used": {"rage": 4}}, "no rages left"),
+])
+def test_q5_feral_instinct_needs_a_barbarian_who_can_rage(table, client, app, ambush, faces, change, want):
+    def hurt(s):
+        ch = s.get(M.Character, s.get(M.Token, ambush["brak"]["id"]).character_id)
+        ch.sheet = {**ch.sheet, **change}
+    app.state.db.write_sync(hurt)
+    faces(20, 20)
+    ini(client, table, "dm", "start", {"sneak": "monsters", "check": "individual"})
+    ini(client, table, "dm", "next")
+    ini(client, table, "dm", "next")
+    told = [n for n in notes(client, table, "player") if n.startswith("Brak")]
+    assert any(want in n for n in told), told
+
+
+def test_q6_a_short_rest_keeps_this_rounds_lair_action():
+    f = MO.features(Compendium.from_srd().get("monster", "adult-red-dragon")["data"])
+    st = {"lair": {"round": 2, "name": "Rumble"}, "lair_was": {"round": 1, "name": "Fog"}, "spent": ["Fire Breath"]}
+    assert MO.short_rest(st, f) == {"lair": {"round": 2, "name": "Rumble"}, "lair_was": {"round": 1, "name": "Fog"}}
+
+
+def test_q7_digit_lookalikes_are_refused_not_crashed_on(table, client, caster):
+    assert mop(client, table, caster["mage"], op="use", action="slot:²").status_code in (404, 422)
+    assert M.campaign_of_key("timers:²") is None

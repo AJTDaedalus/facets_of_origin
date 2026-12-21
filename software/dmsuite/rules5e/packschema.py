@@ -33,7 +33,7 @@ def _level(v) -> bool:
 
 
 def _level_key(k) -> bool:
-    return _level(k) or (isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 20)
+    return _level(k) or (isinstance(k, str) and k.isdecimal() and 1 <= int(k) <= 20)
 
 
 def _ref(v) -> str | None:

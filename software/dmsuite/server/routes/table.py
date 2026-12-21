@@ -815,12 +815,27 @@ def build(app) -> APIRouter:
             tok = campaign_token(s, cid, e.get("token"))
             if e.get("rage"):
                 why = ", ".join(surprise_rules(s, tok, looks)["rage"]) or "a feature"
-                text = (f"{e['name']} is surprised, but has {why}: entering a rage first lets them act normally "
-                        "this turn; otherwise the turn is lost")
+                stop = [c for c in (conditions_of(s, tok) if tok else []) if c in INCAPACITATING]
+                if stop:                                  # SRD 5.1: only "if you aren't incapacitated" (review Q5)
+                    text = (f"{e['name']} is surprised and loses the first turn ({why} needs them not to be "
+                            f"{' or '.join(stop)})")
+                else:
+                    text = (f"{e['name']} is surprised, but has {why}: entering a rage first lets them act normally "
+                            "this turn; otherwise the turn is lost")
+                    if no_rages_left(s, tok, looks):
+                        text += " (no rages left, so only if already raging)"
             else:
                 text = f"{e['name']} is surprised and loses the first turn"
             out.append(note(s, cid, actor, text, tok))
         return out
+
+    def no_rages_left(s, tok: Token | None, looks) -> bool:
+        try:
+            sheet, d = looks.derived(s.get(Character, tok.character_id))
+            most = next(r["max"] for r in d["class_resources"] if r["id"] == "rage")
+            return most is not None and sheet.class_resources_used.get("rage", 0) >= most
+        except Exception:                                 # no such resource, or a sheet that doesn't derive
+            return False
 
     def surprise_rules(s, tok: Token | None, looks) -> dict:
         """What a PC's sheet says about surprise (T6.61): {"immune": [names], "rage": [names]}; empty for others."""
@@ -2263,7 +2278,7 @@ def build(app) -> APIRouter:
         """A lair action (T6.45): on the lair's own turn, one a round, not last round's again. GM-only note.
         `undo` takes back this round's (review H5)."""
         n = action.removeprefix("lair:")
-        if not n.isdigit():
+        if not n.isdecimal():
             raise HTTPException(422, "a lair action is lair:<number>, counted from 1")
         st = s.get(TableState, cid)
         tr = Tracker(st.initiative if st is not None else None)

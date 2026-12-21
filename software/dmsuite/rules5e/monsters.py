@@ -173,7 +173,7 @@ def multiattack(data: dict) -> list[str]:
                 name = (sub or {}).get("action_name")
                 if name in attacks:
                     n = str(sub.get("count", "1"))
-                    out += [name] * (int(n) if n.isdigit() and 0 < int(n) <= 10 else 1)
+                    out += [name] * (int(n) if n.isdecimal() and 0 < int(n) <= 10 else 1)
             return out
     return []
 
@@ -245,7 +245,7 @@ def _slots(sc) -> dict[str, int]:
     raw = sc.get("slots") if isinstance(sc, dict) else None
     out = {}
     for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
-        if str(k).isdigit() and 1 <= int(k) <= 9 and _int(v) and 0 < v <= 9:
+        if str(k).isdecimal() and 1 <= int(k) <= 9 and _int(v) and 0 < v <= 9:
             out[str(int(k))] = v
     return out
 
@@ -333,8 +333,11 @@ def forget_lair(st: dict | None) -> dict:
 def short_rest(st: dict | None, f: dict) -> dict:
     """A short rest (T6.62, SRD 5.1 "Recharge X-Y" and "Recharge after a Short or Long Rest"): spent recharge
     actions are ready, uses that come back on a short rest are back, and the legendary pool is full. Uses a
-    day, spell slots (2014 rules: a long rest) and exhaustion stay."""
-    out = end_of_combat(st)
+    day, spell slots (2014 rules: a long rest) and exhaustion stay. So does this round's lair action: one
+    creature can be rested while the others fight on, and a fight's end clears it anyway (review Q6)."""
+    out = _copy(st)
+    out.pop("spent", None)
+    out.pop("legendary", None)
     used = {n: k for n, k in out.get("used", {}).items() if (f["actions"].get(n) or {}).get("rest") != "short"}
     out.pop("used", None)
     if any(used.values()):
@@ -368,8 +371,8 @@ def _slot_level(f: dict, key: str, slot: int | None) -> tuple[int, str | None]:
     upcast it. Returns the level and the spell's name (None for a bare slot). Raises Refused or Unknown."""
     if key.startswith("slot:"):
         n = key.removeprefix("slot:")
-        if not n.isdigit() or n.lstrip("0") not in f.get("slots", {}):
-            raise Unknown(f"there's no {ordinal(int(n)) if n.isdigit() and int(n) else n}-level slot on this stat block")
+        if not n.isdecimal() or n.lstrip("0") not in f.get("slots", {}):
+            raise Unknown(f"there's no {ordinal(int(n)) if n.isdecimal() and int(n) else n}-level slot on this stat block")
         return int(n), None
     sp = find(f, key)
     name = _name(key)

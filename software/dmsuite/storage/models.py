@@ -32,7 +32,7 @@ def campaign_of_key(key: str) -> int | None:
     """The campaign a KeyValue row belongs to, by its key, or None for a server-wide one."""
     prefix, _, rest = str(key).partition(":")
     n = rest.split(":", 1)[0]
-    return int(n) if prefix in CAMPAIGN_KEYS and n.isdigit() else None
+    return int(n) if prefix in CAMPAIGN_KEYS and n.isdecimal() else None
 
 
 class User(Base):

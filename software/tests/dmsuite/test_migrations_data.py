@@ -145,7 +145,7 @@ def test_0014_deletes_key_value_rows_of_campaigns_that_no_longer_exist(tmp_path)
     db = Database(tmp_path / "x.db")
     db.migrate("0013")
     keep = {"jwt_secret": "s", "timers:1": "[1]", "hp-undo:1:4": "[2]", "macros:1:2": "[3]", "timers:12": "[4]",
-            "journal:12:1:2": "notes", "ip:1": "not a campaign key", "unknown:2": "x"}
+            "journal:12:1:2": "notes", "ip:1": "not a campaign key", "unknown:2": "x", "timers:²": "odd"}
     drop = {"timers:2": "[5]", "timer-apps:2": "{}", "hp-undo:2:7": "[6]", "clock-minutes:2": "90",
             "calendar:3": "c", "journal:3:1:2": "gone", "weather:2": "rain"}
     with db.engine.begin() as conn:

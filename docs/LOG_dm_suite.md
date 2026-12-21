@@ -1690,3 +1690,11 @@ field. All three are fixed. The token panel's row wraps its rest buttons at 1280
 Gate: `python -m dmsuite check` passed on the committed tree, with the frontend check and build clean, 1,847
 unit tests and 29 browser flows. No flow failed while I wrote this one. Not verified: a migration run on a
 real database with orphaned rows, since no such database is to hand; the data test builds one.
+
+Review (`docs/REVIEW_dmsuite_p6_monster_tail.md`, Q1 to Q8): two Important findings, both from SQLite handing
+a deleted campaign's id to the next one registered. A render still running for the old campaign wrote its
+recipe path into the new one's log, and the new one's codex status listed the old one's cleared entries. Ids
+are now never reused, a deleted campaign's renders are stopped without a word, and the codex forgets its
+cleared list. The nits are fixed too: long titles can be typed to confirm, a stunned barbarian isn't told to
+rage, a short rest in mid-fight keeps the lair action used that round, and odd digit characters are refused
+rather than crashing. The gate for the merged commit is in the pull request.

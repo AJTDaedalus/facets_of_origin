@@ -90,6 +90,7 @@ def build(app) -> APIRouter:
     def forget(cid: int) -> None:
         with lock:
             books.pop(cid, None)
+            cleared.pop(cid, None)          # paths can be spoilers in themselves (review Q2 of 6.10)
     app.state.forget_campaign.append(forget)
 
     def forget_vanished(cid: int, b: Book) -> None:

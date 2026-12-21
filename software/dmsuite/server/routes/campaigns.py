@@ -8,7 +8,7 @@ from typing import Literal
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from dmsuite.server.auth import admin_user, current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
@@ -49,6 +49,30 @@ def check_folder(app, folder: str) -> tuple[Path, dict]:
     return path, data
 
 
+# Server-wide key: the highest campaign id ever deleted. SQLite hands a deleted top id to the next row, and a
+# render, a cache or a queued write may still know the old campaign by it (review Q1-Q3 of 6.10).
+RETIRED_ID = "campaign-id-retired"
+
+
+def next_campaign_id(s) -> int:
+    """An id no campaign has had."""
+    kv = s.get(KeyValue, RETIRED_ID)
+    return max(int(kv.value) if kv else 0, s.scalar(select(func.max(Campaign.id))) or 0) + 1
+
+
+def retire_campaign_id(s, cid: int) -> None:
+    kv = s.get(KeyValue, RETIRED_ID)
+    if kv is None:
+        s.add(KeyValue(key=RETIRED_ID, value=str(cid)))
+    else:
+        kv.value = str(max(int(kv.value), cid))
+
+
+def same_title(typed: str, title: str) -> bool:
+    """Whether the typed title is this one; runs of white space count as one, as the page shows them."""
+    return " ".join(typed.split()) == " ".join(title.split())
+
+
 def membership(s, user_id: int, campaign_id: int) -> Membership | None:
     return s.scalar(select(Membership).where(Membership.user_id == user_id, Membership.campaign_id == campaign_id))
 
@@ -73,7 +97,7 @@ class NewInvite(BaseModel):
 
 
 class DeleteCampaign(BaseModel):
-    confirm: str = Field(max_length=200)          # the campaign's title, typed (T6.64)
+    confirm: str = Field(max_length=10_000)       # the campaign's title, typed (T6.64); titles have no set limit
 
 
 class RoleChange(BaseModel):
@@ -125,7 +149,7 @@ def build(app) -> APIRouter:
         def add(s):
             if s.scalar(select(Campaign).where((Campaign.folder == str(path)) | (Campaign.slug == data["slug"]))):
                 raise HTTPException(409, "that campaign is already registered")
-            c = Campaign(slug=str(data["slug"]), title=str(data["title"]), folder=str(path))
+            c = Campaign(id=next_campaign_id(s), slug=str(data["slug"]), title=str(data["title"]), folder=str(path))
             s.add(c)
             s.flush()
             s.add(Membership(user_id=user.id, campaign_id=c.id, role="dm"))
@@ -251,19 +275,24 @@ def build(app) -> APIRouter:
             raise HTTPException(403, "only the campaign's DM can delete it")
         if c is None:
             raise HTTPException(404, "no such campaign")
-        if body.confirm != c.title:
-            raise HTTPException(422, "type the campaign's title, exactly as it's shown, to delete it")
+        wrong = HTTPException(422, "type the campaign's title, exactly as it's shown, to delete it")
+        if not same_title(body.confirm, c.title):
+            raise wrong
 
         def drop(s):
+            gone = s.get(Campaign, cid)          # looked at again here: it may have changed since (review Q3)
+            if gone is None:
+                raise HTTPException(404, "no such campaign")
+            if not same_title(body.confirm, gone.title):
+                raise wrong
+            retire_campaign_id(s, cid)
             scenes = list(s.scalars(select(Scene.id).where(Scene.campaign_id == cid)))
             if scenes:
                 s.execute(delete(Explored).where(Explored.scene_id.in_(scenes)))
             s.execute(delete(KeyValue).where(or_(*[KeyValue.key == f"{p}:{cid}" for p in CAMPAIGN_KEYS],
                                                  *[KeyValue.key.startswith(f"{p}:{cid}:", autoescape=True)
                                                    for p in CAMPAIGN_KEYS])))
-            gone = s.get(Campaign, cid)
-            if gone is not None:
-                s.delete(gone)                # every table with a campaign_id goes with it (ON DELETE CASCADE)
+            s.delete(gone)                    # every table with a campaign_id goes with it (ON DELETE CASCADE)
         await db.write(drop)
         for conn in list(app.state.hub.rooms.get(cid, ())):
             app.state.hub.close_with(conn, "this campaign has been deleted")

@@ -298,6 +298,8 @@
 
   // deleting the campaign (T6.64): only the DM, with its title typed, and then back to the campaign list
   let deleteTyped = $state("");
+  const spaced = (t: string) => t.trim().split(/\s+/).join(" ");
+  const sameTitle = $derived(spaced(deleteTyped) !== "" && spaced(deleteTyped) === spaced(title));
   let deleteError = $state("");
   async function deleteCampaign() {
     deleteError = "";
@@ -682,7 +684,7 @@
             server keeps for it, for everyone. The campaign folder stays on disk and can be opened again, empty.</p>
           <label class="stack small-text"><span>Type <b>{title}</b> to confirm</span>
             <input bind:value={deleteTyped} autocomplete="off" data-testid="campaign-delete-title" /></label>
-          <div class="row delete-go"><button class="danger" disabled={deleteTyped !== title} onclick={deleteCampaign}
+          <div class="row delete-go"><button class="danger" disabled={!sameTitle} onclick={deleteCampaign}
                   data-testid="campaign-delete-go">Delete the campaign</button></div>
           {#if deleteError}<p class="error small-text" role="alert">{deleteError}</p>{/if}
         </details>

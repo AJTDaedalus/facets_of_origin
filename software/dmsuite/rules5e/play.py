@@ -284,7 +284,7 @@ def _dice(expr: str, mod: int) -> str | None:
 
 def _at(table: dict, level: int) -> str | None:
     """The entry for `level` in an SRD by-level table: the highest key at or below it."""
-    keys = sorted((int(k), v) for k, v in (table or {}).items() if str(k).isdigit())
+    keys = sorted((int(k), v) for k, v in (table or {}).items() if str(k).isdecimal())
     got = None
     for k, v in keys:
         if k <= level:
