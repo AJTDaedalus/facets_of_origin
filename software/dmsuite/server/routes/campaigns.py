@@ -7,14 +7,15 @@ from typing import Literal
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
-from sqlalchemy import delete, select
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, or_, select
 
 from dmsuite.server.auth import admin_user, current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.server.routes.auth import drop_resets, reset_hash, reset_problem
 from dmsuite.rules5e.sheet import Macro
-from dmsuite.storage.models import Campaign, Invite, KeyValue, Membership, PasswordReset, PlayerReveal, User
+from dmsuite.storage.models import (CAMPAIGN_KEYS, Campaign, Explored, Invite, KeyValue, Membership, PasswordReset,
+                                     PlayerReveal, Scene, User)
 from dmsuite.table.events import PAGE, Viewer, clamp_seq, last_seq, visible_since
 
 INVITE_DAYS = 7
@@ -69,6 +70,10 @@ class NewCampaign(BaseModel):
 
 class NewInvite(BaseModel):
     role: Literal["codm", "player", "spectator"]
+
+
+class DeleteCampaign(BaseModel):
+    confirm: str = Field(max_length=200)          # the campaign's title, typed (T6.64)
 
 
 class RoleChange(BaseModel):
@@ -232,6 +237,40 @@ def build(app) -> APIRouter:
                 kv.value = value
         await db.write(save)
         return out
+
+    @r.delete("/campaigns/{cid}")
+    async def delete_campaign(cid: int, body: DeleteCampaign, user: User = Depends(current_user)):
+        """Delete a campaign and every row keyed to it (T6.64): its DM, or an admin, with the title typed to
+        confirm. The tables with a campaign_id go by their foreign keys, the rows keyed through its scenes
+        with them, and its KeyValue rows by their prefixes. Its folder and asset files stay on disk, so it can
+        be registered again, empty."""
+        with db.session() as s:
+            m = membership(s, user.id, cid)
+            c = s.get(Campaign, cid)
+        if not user.is_admin and (m is None or m.role != "dm"):
+            raise HTTPException(403, "only the campaign's DM can delete it")
+        if c is None:
+            raise HTTPException(404, "no such campaign")
+        if body.confirm != c.title:
+            raise HTTPException(422, "type the campaign's title, exactly as it's shown, to delete it")
+
+        def drop(s):
+            scenes = list(s.scalars(select(Scene.id).where(Scene.campaign_id == cid)))
+            if scenes:
+                s.execute(delete(Explored).where(Explored.scene_id.in_(scenes)))
+            s.execute(delete(KeyValue).where(or_(*[KeyValue.key == f"{p}:{cid}" for p in CAMPAIGN_KEYS],
+                                                 *[KeyValue.key.startswith(f"{p}:{cid}:", autoescape=True)
+                                                   for p in CAMPAIGN_KEYS])))
+            gone = s.get(Campaign, cid)
+            if gone is not None:
+                s.delete(gone)                # every table with a campaign_id goes with it (ON DELETE CASCADE)
+        await db.write(drop)
+        for conn in list(app.state.hub.rooms.get(cid, ())):
+            app.state.hub.close_with(conn, "this campaign has been deleted")
+        app.state.packs.forget(cid)
+        for forget in app.state.forget_campaign:
+            forget(cid)
+        return {"ok": True}
 
     @r.delete("/campaigns/{cid}/members/{uid}")
     async def remove(cid: int, uid: int, user: User = Depends(current_user)):

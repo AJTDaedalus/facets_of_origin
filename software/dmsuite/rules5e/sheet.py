@@ -536,6 +536,7 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     resources = P.class_resources(classes, ab)
     have = {r["id"] for r in resources}
     resources += [r for r in C.spec_resources(sheet.classes, look, ab) if r["id"] not in have]
+    flags = C.table_flags(sheet, look)
     names = lambda items: sorted({C._name_of(x, look, "language") for x in items} - {""}, key=str.lower)
     out = {
         "level": level, "pb": pb, "abilities": ab, "ability_sources": ab_sources,
@@ -549,7 +550,9 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         "class_line": " / ".join(f"{(info[c].get('name') or c.title())} {l}" for c, l in classes.items()),
         "versatile": versatile, "spell_limits": limits,
         "class_resources": P.resource_rows(resources, sheet.class_resources_used),
-        "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion),
+        "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion, flags["initiative_advantage"]),
+        # who can't be surprised, and who acts on a surprised first turn by raging first (T6.61)
+        "surprise": {"immune": flags["no_surprise"], "rage": flags["surprise_rage"]},
         "features": P.features(sheet.classes, info, look), "carried": P.carried(sheet, look, ab["str"]),
         "attuned": sum(1 for it in sheet.inventory if it.attuned),
         "feats": C.feat_rows(sheet, look), "choices": choices, "owed": C.owed_rows(sheet), "size": race.get("size") or "",

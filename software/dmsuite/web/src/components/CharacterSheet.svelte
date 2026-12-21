@@ -98,6 +98,8 @@
   const skillName = (k: string) => k.replace(/-/g, " ");
   const am = $derived<Mode>(d?.roll_modes?.attack);
   const cm = $derived<Mode>(d?.roll_modes?.check);
+  // initiative is a Dex check, with advantage from Feral Instinct and the like (T6.61)
+  const im = $derived<Mode>(d?.roll_modes?.initiative ?? d?.roll_modes?.check);
 
   // --- spells (T6.16, T6.17) ----------------------------------------------------------------------------
   const casters = $derived(d ? Object.keys(d.spell_limits ?? {}) : []);
@@ -325,8 +327,8 @@
     </header>
     <div class="top row">
       <div class="stat" data-testid="sheet-ac"><span>AC</span><b>{d.ac}</b></div>
-      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative", "initiative", cm)} data-testid="sheet-init">
-        <span>Init</span><b>{signed(d.initiative)}</b>{#if cm?.why}<span class="why" title={modeWord(cm)}>{modeShort(cm)}</span>{/if}</button>
+      <button class="stat" onclick={() => r(`d20${signed(d.initiative)}`, "initiative", "initiative", im)} data-testid="sheet-init">
+        <span>Init</span><b>{signed(d.initiative)}</b>{#if im?.why}<span class="why" title={modeWord(im)}>{modeShort(im)}</span>{/if}</button>
       <div class="stat"><span>Speed</span><b>{d.speed}</b></div>
       <div class="stat"><span>Prof</span><b>{signed(d.pb)}</b></div>
       <div class="stat hp">

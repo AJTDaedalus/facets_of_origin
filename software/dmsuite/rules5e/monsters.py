@@ -7,6 +7,7 @@ in its text), multiattack as a list of attacks, and spellcasting lists. Private 
 lacks: `lair_actions`, `legendary_actions_per_round`, `magical_attacks`, or a legendary action's `cost`.
 
 A token's state is a small dict: {"spent": [recharge actions used], "used": {name: uses today},
+"slots": {level: spell slots used} (T6.63),
 "legendary": legendary actions used this round, "lair": {"n": the lair action used, "round": when},
 "lair_was": the lair pick before it, for an undo}. `use`, `undo` and `turn_start` return a new one.
 """
@@ -21,6 +22,7 @@ ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
 _RECHARGE = re.compile(r"\(recharge (\d)(?:\s*[-–]\s*6)?\)", re.I)
 _PER_DAY = re.compile(r"\((\d+)/day(?: each)?\)", re.I)
 _COST = re.compile(r"\(costs? (\d) actions?\)", re.I)
+_REST = re.compile(r"\(recharges? after a (short or long|long) rest\)", re.I)
 _AUTO_FAIL = ("paralyzed", "petrified", "stunned", "unconscious")
 # conditions a save's text can name; exhaustion is a level, not something a failed save hands out here
 _SAVE_CONDITIONS = tuple(c for c in CONDITIONS if c != "exhaustion")
@@ -57,8 +59,23 @@ def per_day(a: dict) -> int | None:
             return v if v and v > 0 else None
         if u.get("type") == "recharge after rest":
             return 1
+    if _REST.search(str(a.get("name", ""))):
+        return 1
     m = _PER_DAY.search(str(a.get("name", "")))
     return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+
+def rest_of(a: dict) -> str | None:
+    """The rest that gives an action back (T6.62): "short" for "Recharges after a Short or Long Rest" (the
+    SRD's `usage.rest_types`, or a pack's name), "long" for a long rest only, None for anything else."""
+    u = a.get("usage") or {}
+    if isinstance(u, dict) and u.get("type") == "recharge after rest":
+        kinds = u.get("rest_types")
+        return "short" if not isinstance(kinds, list) or "short" in kinds else "long"
+    m = _REST.search(str(a.get("name", "")))
+    if m:
+        return "long" if m.group(1).lower() == "long" else "short"
+    return None
 
 
 def legendary_cost(a: dict) -> int:
@@ -203,19 +220,48 @@ def features(data: dict) -> dict:
                 continue
             actions[key] = {
                 "section": section, "recharge": recharge(a), "uses": per_day(a),
-                "cost": legendary_cost(a) if section == "legendary" else None,
+                "cost": legendary_cost(a) if section == "legendary" else None, "rest": rest_of(a),
                 "save": save_of(a), "attack": _int(a.get("attack_bonus")), "damage": _damage(a)}
-    spells = {}
+    spells, slots = {}, slots_of(data)
     for a in data.get("special_abilities") or []:
-        for sp in ((a or {}).get("spellcasting") or {}).get("spells") or [] if isinstance(a, dict) else []:
-            if isinstance(sp, dict) and sp.get("name"):
+        sc = ((a or {}).get("spellcasting") or {}) if isinstance(a, dict) else {}
+        slotted = bool(_slots(sc))
+        for sp in sc.get("spells") or [] if isinstance(sc, dict) else []:
+            if isinstance(sp, dict) and sp.get("name") and f"spell:{sp['name']}" not in spells:
                 u = sp.get("usage") or {}
                 times = _int(u.get("times")) if isinstance(u, dict) and u.get("type") == "per day" else None
-                spells[f"spell:{sp['name']}"] = {"name": sp["name"], "slug": _slug(sp), "uses": times or None}
+                level = _int(sp.get("level"))
+                # a spell from a trait with slots, of 1st level or higher, and no count of its own (T6.63)
+                slot = slotted and not times and not (isinstance(u, dict) and u.get("type")) and bool(level)
+                spells[f"spell:{sp['name']}"] = {"name": sp["name"], "slug": _slug(sp), "uses": times or None,
+                                                 **({"level": level, "slot": slot} if slotted else {})}
     lr = _resistance(data)
-    return {"actions": actions, "spells": spells, "legendary": legendary_pool(data),
+    return {"actions": actions, "spells": spells, "slots": slots, "legendary": legendary_pool(data),
             "resistance": lr[1] if lr else 0, "resistance_key": lr[0] if lr else None,
             "multiattack": multiattack(data), "magical": magical(data), "lair": _lair(data)}
+
+
+def _slots(sc) -> dict[str, int]:
+    raw = sc.get("slots") if isinstance(sc, dict) else None
+    out = {}
+    for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
+        if str(k).isdigit() and 1 <= int(k) <= 9 and _int(v) and 0 < v <= 9:
+            out[str(int(k))] = v
+    return out
+
+
+def slots_of(data: dict) -> dict[str, int]:
+    """Spell slots by level ("1": 4, ...) from the spellcasting traits that have them (the SRD shape, T6.63)."""
+    out: dict[str, int] = {}
+    for a in (data or {}).get("special_abilities") or []:
+        if isinstance(a, dict):
+            for k, v in _slots(a.get("spellcasting")).items():
+                out[k] = out.get(k, 0) + v
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
+
+
+def ordinal(n: int) -> str:
+    return f"{n}{'st' if n == 1 else 'nd' if n == 2 else 'rd' if n == 3 else 'th'}"
 
 
 def immune_to(data: dict, condition: str) -> bool:
@@ -252,6 +298,9 @@ def _copy(st: dict | None) -> dict:
         out["used"] = dict(st["used"])
     if st.get("legendary"):
         out["legendary"] = int(st["legendary"])
+    slots = {k: int(v) for k, v in (st.get("slots") or {}).items() if int(v) > 0} if isinstance(st.get("slots"), dict) else {}
+    if slots:
+        out["slots"] = slots
     if st.get("exhaustion"):
         out["exhaustion"] = int(st["exhaustion"])
     if isinstance(st.get("lair"), dict):
@@ -281,8 +330,21 @@ def forget_lair(st: dict | None) -> dict:
     return out
 
 
+def short_rest(st: dict | None, f: dict) -> dict:
+    """A short rest (T6.62, SRD 5.1 "Recharge X-Y" and "Recharge after a Short or Long Rest"): spent recharge
+    actions are ready, uses that come back on a short rest are back, and the legendary pool is full. Uses a
+    day, spell slots (2014 rules: a long rest) and exhaustion stay."""
+    out = end_of_combat(st)
+    used = {n: k for n, k in out.get("used", {}).items() if (f["actions"].get(n) or {}).get("rest") != "short"}
+    out.pop("used", None)
+    if any(used.values()):
+        out["used"] = used
+    return _copy(out)
+
+
 def long_rest(st: dict | None) -> dict:
-    """A long rest: everything back, and one level of exhaustion off."""
+    """A long rest: everything back (uses a day, legendary resistance and spell slots too), and one level of
+    exhaustion off."""
     level = max(0, int((st or {}).get("exhaustion") or 0) - 1)
     return {"exhaustion": level} if level else {}
 
@@ -301,9 +363,47 @@ def find(f: dict, key: str) -> dict:
     return got
 
 
-def use(st: dict | None, f: dict, key: str) -> dict:
+def _slot_level(f: dict, key: str, slot: int | None) -> tuple[int, str | None]:
+    """The slot level a use spends: "slot:<n>" itself, or a slotted spell at its level or the `slot` picked to
+    upcast it. Returns the level and the spell's name (None for a bare slot). Raises Refused or Unknown."""
+    if key.startswith("slot:"):
+        n = key.removeprefix("slot:")
+        if not n.isdigit() or n.lstrip("0") not in f.get("slots", {}):
+            raise Unknown(f"there's no {ordinal(int(n)) if n.isdigit() and int(n) else n}-level slot on this stat block")
+        return int(n), None
+    sp = find(f, key)
+    name = _name(key)
+    if not sp.get("level"):
+        raise Refused(f"{name} is a cantrip; it needs no slot")
+    level = sp["level"] if slot is None else slot
+    if level < sp["level"]:
+        raise Refused(f"{name} is a {ordinal(sp['level'])}-level spell; a {ordinal(level)}-level slot can't cast it")
+    if str(level) not in f.get("slots", {}):
+        raise Refused(f"this stat block has no {ordinal(level)}-level slots")
+    return level, name
+
+
+def slotted(f: dict, key: str) -> bool:
+    """Whether a use goes through a spell slot: a bare "slot:<n>", or a spell cast from a slot."""
+    if key.startswith("slot:"):
+        return True
+    return key.startswith("spell:") and bool((f["spells"].get(key) or {}).get("slot"))
+
+
+def use(st: dict | None, f: dict, key: str, slot: int | None = None) -> dict:
     """Spend an action: a recharge action is marked spent, a counted one uses one, a legendary action spends
-    its cost from the round's pool. Raises Refused when it can't be used."""
+    its cost from the round's pool, a slotted spell (or "slot:<n>") spends a slot of its level or of `slot`.
+    Raises Refused when it can't be used."""
+    if key.startswith("spell:") and (f["spells"].get(key) or {}).get("level") == 0 and f.get("slots"):
+        raise Refused(f"{_name(key)} is a cantrip; it needs no slot")
+    if slotted(f, key):
+        level, _ = _slot_level(f, key, slot)
+        out = _copy(st)
+        have, used = f["slots"][str(level)], out.get("slots", {}).get(str(level), 0)
+        if used >= have:
+            raise Refused(f"no {ordinal(level)}-level slots left ({used} of {have} used)")
+        out["slots"] = {**out.get("slots", {}), str(level): used + 1}
+        return out
     a, out = find(f, key), _copy(st)
     name = _name(key)
     if a.get("section") == "legendary":
@@ -326,9 +426,14 @@ def use(st: dict | None, f: dict, key: str) -> dict:
     return out
 
 
-def undo(st: dict | None, f: dict, key: str) -> dict:
+def undo(st: dict | None, f: dict, key: str, slot: int | None = None) -> dict:
     """Give a use back: a spent action is ready again, a counted one has one more, a legendary action's cost
-    returns to the pool."""
+    returns to the pool, a slot comes back."""
+    if slotted(f, key):
+        level, _ = _slot_level(f, key, slot)
+        out = _copy(st)
+        out["slots"] = {**out.get("slots", {}), str(level): max(0, out.get("slots", {}).get(str(level), 0) - 1)}
+        return _copy(out)
     a, out = find(f, key), _copy(st)
     name = _name(key)
     if a.get("section") == "legendary":

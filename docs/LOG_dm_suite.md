@@ -1604,3 +1604,89 @@ Before the commit, `python -m dmsuite check` passed on the merged tree (this bra
 1,819 unit tests and 28 browser-flow tests. The added lines were searched for capitalised names, and the ones
 that aren't invented are SRD names. Two fixtures first echoed a book's wording for a group's opening line and
 were rewritten in invented words before the commit.
+
+## Phase 6.10: monster and cleanup tail (T6.61–T6.65), 2026-12-21
+
+On `feat/dmsuite-p6-monster-tail`. This slice takes the 6.8 review's leftovers (H7, H12 and H13 in
+`docs/REVIEW_dmsuite_p6_combat_open.md`) and the monster spell slots that 6.3a left uncounted.
+
+What changed:
+
+- T6.61: class and subclass features in a pack can carry `no_surprise`, `initiative_advantage` and
+  `surprise_rage`, and feats the first two, as true or false. The schema checks them and the unknown-key
+  list knows them. SRD 5.1 Feral Instinct gets `initiative_advantage` and `surprise_rage` from a small table
+  in `rules5e/classes.py`, the same way the SRD resources table works, so no feature's text is matched. The derived sheet has a `surprise` block (who can't be surprised, and who acts by raging first) and a
+  new `initiative` roll mode, which is the check mode with that advantage added, so poison still cancels it.
+  Rolled surprise and the GM's side toggle leave unmarked a PC whose sheet says it can't be surprised. The
+  GM's surprise line names the feature, and the toggle leaves a GM note. A surprised PC with Feral Instinct is
+  marked "rage": the tracker doesn't skip that turn, and the table is told the PC can act normally by raging
+  first or else loses the turn. The tracker's initiative roll for a PC now comes from the sheet, so a feat's
+  initiative bonus counts there too (it only counted on the sheet's own button before), and the sheet's Init
+  button uses the new mode.
+- T6.62: `rules5e.monsters` reads which rest gives an action back, from the SRD's `usage.rest_types` or a
+  pack's "(Recharges after a Short or Long Rest)" name. A short rest readies spent recharge actions, gives
+  back the uses that come back on a short rest and refills the legendary pool. Uses a day, Legendary
+  Resistance, spell slots and exhaustion stay as they were. The party's short rest does this for every monster token in
+  the campaign, as the long rest did for its own, and the token panel has Short rest and Long rest
+  buttons for one creature, each with a GM note.
+- T6.63: a spellcasting trait's `slots` (the SRD shape) become the block's slots, and each spell in that
+  trait of 1st level or higher is cast from a slot. Casting spends a slot of the spell's level, or of a higher
+  level picked in the block's "cast at" list to upcast. The server refuses, with the reason, a level with
+  none left, a slot below the spell's level, a level the block doesn't have, and a cantrip. A slot can be given back
+  by level. The block shows pips by level and the token panel a count by level. Only a long rest, the GM's
+  reset or a new day restores slots, following the 2014 monster rules. The state lives in `monster_state`
+  as `slots`, which is kept from players with the rest of that state. Innate per-day spells keep their
+  counters, and each cast is a GM-only note ("Mage: Fireball with a 3rd-level slot (2 of 3 left)").
+- T6.64: there was no way to delete a campaign at all, so H13's leak had no trigger yet beyond a row deleted
+  by hand. `DELETE /campaigns/{id}` now takes the title typed to confirm, from the campaign's DM or an admin,
+  and the Screen drawer has a box for it. The campaign row goes, and with it every table that has a
+  `campaign_id` (by its foreign keys), the explored areas of its scenes, and the `KeyValue` rows under a
+  campaign prefix. The prefixes live in `storage.models.CAMPAIGN_KEYS`, and a test scans the code for
+  `f"<prefix>:{cid}"` keys that aren't listed. Open sockets for the campaign close with a reason, and the
+  caches keyed by campaign id (packs, roll tables, the codex book) forget it, since SQLite gives a new campaign
+  the highest free id again. The folder and the asset files stay on disk, so the campaign can be opened again,
+  empty. Migration 0014 deletes `KeyValue` rows whose campaign no longer exists, with its own frozen prefix
+  list, and leaves server-wide rows alone.
+- T6.65: the browser flow `test_phase6_monster_tail` is described below.
+
+Design calls:
+
+- Feral Instinct is a mark on the tracker entry rather than a skipped turn with a note, because the barbarian
+  may well act and the GM shouldn't have to put the turn back. The rule says the barbarian must rage first.
+  The suite doesn't check that, but the note says it.
+- Besides Feral Instinct, the one SRD source of "can't be surprised" for a PC is the Ioun Stone of Awareness. Inventory items on
+  the sheet are free text with no slug, so items aren't read for it. A pack feat or feature covers the rest.
+- A party rest changes every monster token in the campaign, as the long rest did before this slice. A creature that
+  didn't rest with the party can be put back by hand, and the token buttons rest one creature on its own.
+- One "cast at" list for the block, rather than a level picker on every spell, keeps the spell list readable
+  on parchment. A cast button shows the level when it upcasts.
+- Deleting asks for the exact title instead of a yes or no, since it can't be undone and the server keeps no
+  copy. Asset files are kept because they're stored by hash and another campaign may use the same picture.
+
+Tests: `tests/dmsuite/test_p6_monster_tail.py` (26 tests) covers the schema and the Feral Instinct data, the
+derived sheet, rolled and toggled surprise, the Feral Instinct turn, the tracker's initiative from the sheet,
+rest recharge read from SRD 5.1 octopus and adult red dragon data, the party and token rests, the SRD mage's
+slots, casting, upcasting, refusals and giving back, and per-viewer leak checks for slots, recharge and rest
+notes over the socket, REST `/events` and the backlog. For H13 a test walks every table and key-value row
+for anything left keyed to the deleted campaign, checks a neighbour whose id shares digits keeps its rows,
+and fails on any table it doesn't know how to key. `test_migrations_data.py` gains the 0014 data test, and
+its backup test now names 0014 as the head. A spell gets `level` and `slot` keys in the block's features
+only when its trait has slots, so the innate-spell expectations in `test_p6_monsters.py` and
+`test_p6_import.py` hold as they were.
+
+The browser flow adds a fighter with a fixture Alert feat to a fight where the monsters sneak, and checks the
+GM's line says she can't be surprised and the player gets no surprise note. The GM opens an SRD mage's stat
+block, casts Fireball until the 3rd-level pips are empty and the button is disabled with the reason, sees
+the server refuse a fourth, upcasts with a 4th-level slot, gives a 3rd-level slot back, rests the token short
+(slots stay) and long (they return), and checks neither player's log has any of it. Then the DM deletes the
+campaign by typing its title, and both DM and player are back at an empty campaign list.
+
+What I looked at: the mage's block with pips and the "cast at" list, the token panel's slot counts and rest
+buttons, the surprise line in the GM's log, the delete box and the player's table. The "cast at" label
+first took the dark panel's text colour and nearly vanished on parchment, a per-spell level picker
+cluttered the spell list, and the delete box's prompt broke over three lines with the button touching the
+field. All three are fixed. The token panel's row wraps its rest buttons at 1280 px, which reads fine.
+
+Gate: `python -m dmsuite check` passed on the committed tree, with the frontend check and build clean, 1,847
+unit tests and 29 browser flows. No flow failed while I wrote this one. Not verified: a migration run on a
+real database with orphaned rows, since no such database is to hand; the data test builds one.

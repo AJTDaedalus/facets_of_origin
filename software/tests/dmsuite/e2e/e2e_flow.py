@@ -3514,3 +3514,123 @@ def test_phase6_combat_open(server):
         shot(dm, "combat_open_dm_table")
         shot(p1, "combat_open_player_table")
         browser.close()
+
+
+ALERT_PACK = {"pack": "fixture-alert", "audience": "all", "entries": [
+    {"kind": "feat", "slug": "fixture-alert", "name": "Fixture Alert", "data": {
+        "desc": ["Fixture feat: can't be surprised."], "no_surprise": True}}]}
+ALERT_FIGHTER = {"name": "Aria", "race": "human", "background": "acolyte", "classes": [{"cls": "fighter", "level": 4}],
+                 "abilities": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 8},
+                 "saves": ["str", "con"], "skills": {"athletics": "proficient", "perception": "proficient"},
+                 "armor": "chain-mail", "shield": True, "weapons": [{"slug": "longsword", "proficient": True}],
+                 "advances": [{"cls": "fighter", "level": 4, "feat": "fixture-alert"}]}
+
+
+def test_phase6_monster_tail(server):
+    """T6.61-T6.64: a fighter with a pack feat that says she can't be surprised is left out of the goblins'
+    surprise, with the reason in the GM's log; the GM casts an SRD mage's slotted spells from its stat block
+    until the 3rd-level slots run out, upcasts one, gives a slot back, and rests the token short (slots stay)
+    and long (they come back); players see none of it; and the DM deletes the campaign, which sends everyone
+    back to their campaign list."""
+    import yaml
+    packs = server.campaigns / "lantern_road" / "packs"
+    packs.mkdir(exist_ok=True)
+    (packs / "fixture-alert.yaml").write_text(yaml.safe_dump(ALERT_PACK, sort_keys=False))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        base = f"/api/campaigns/{cid}"
+        status, made = call(p1, "POST", f"{base}/characters", ALERT_FIGHTER)
+        assert status == 200, made
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p1.get_by_test_id("map-image")).to_be_attached()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        for q, name in (("goblin", "Goblin"), ("mage", "Mage")):
+            dm.get_by_test_id("add-monster-q").fill(q)
+            dm.get_by_test_id("add-monster").filter(has_text=re.compile(rf"^\+ {name}$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(3)
+
+        # T6.61: the monsters sneak; Aria can't be surprised, whatever they roll
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(3)
+        tr = call(dm, "GET", f"{base}/table")[1]["initiative"]
+        for e in tr["entries"]:
+            n = {"Aria": 15, "Goblin": 12, "Mage": 8}[e["name"]]
+            assert call(dm, "POST", f"{base}/initiative/set", {"entry": e["id"], "init": n})[0] == 200
+        dm.get_by_test_id("init-sneak-side").select_option("monsters")
+        dm.get_by_test_id("init-start").click()
+        surprise = dm.get_by_test_id("log-note").filter(has_text="Surprise (the monsters sneak")
+        expect(surprise).to_have_count(1)
+        expect(surprise).to_contain_text(re.compile(r"Aria \(passive Perception \d+\): can't be surprised \(Fixture Alert\)"))
+        expect(dm.get_by_test_id("init-entry").filter(has_text="Aria").get_by_test_id("init-surprised")).to_have_count(0)
+        expect(p1.get_by_test_id("log-turn").filter(has_text="round 1:")).to_have_count(1)
+        expect(p1.get_by_test_id("log-note").filter(has_text="Aria is caught by surprise")).to_have_count(0)
+        shot_of(surprise, "monster_tail_surprise_line")
+
+        # T6.63: the mage's stat block has slot pips; Fireball spends 3rd-level slots until none are left
+        token(dm, "Aria").click()
+        token(dm, "Mage").click()
+        mon = dm.get_by_test_id("tp-monster")
+        expect(mon.get_by_test_id("tp-slots")).to_contain_text("3rd 3/3")
+        mon.get_by_test_id("tp-statblock").click()
+        block = dm.get_by_test_id("tp-block")
+        third = block.get_by_test_id("slots-3")
+        expect(third.locator(".pip.on")).to_have_count(3)
+        for left in (2, 1, 0):
+            block.get_by_test_id("cast-Fireball").click()
+            expect(dm.get_by_test_id("log-note").filter(
+                has_text=f"Mage: Fireball with a 3rd-level slot ({left} of 3 left)")).to_have_count(1)
+        expect(third.locator(".pip.on")).to_have_count(0)
+        expect(block.get_by_test_id("cast-Fireball")).to_be_disabled()
+        expect(block.get_by_test_id("cast-Fireball")).to_have_attribute("title", "No 3rd-level slots left")
+        mage = next(t["id"] for t in call(dm, "GET", f"{base}/table")[1]["tokens"] if t["name"] == "Mage")
+        status, out = call(dm, "POST", f"{base}/tokens/{mage}/monster", {"op": "use", "action": "spell:Fireball"})
+        assert status == 409 and "no 3rd-level slots left (3 of 3 used)" in out["detail"], out
+        expect(mon.get_by_test_id("tp-slots")).to_contain_text("3rd 0/3")
+        # upcast with a 4th-level slot, then give a 3rd-level one back
+        block.get_by_test_id("cast-level").select_option("4")
+        expect(block.get_by_test_id("cast-Fireball")).to_have_text("cast (4th)")
+        expect(block.get_by_test_id("cast-Cone-of-Cold")).to_have_text("cast")
+        block.get_by_test_id("cast-Fireball").click()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Mage: Fireball with a 4th-level slot (2 of 3 left)")).to_have_count(1)
+        block.get_by_test_id("cast-level").select_option("0")
+        block.get_by_test_id("slot-undo-3").click()
+        expect(third.locator(".pip.on")).to_have_count(1)
+        shot_of(block.get_by_test_id("sb-action").filter(has=dm.get_by_test_id("sb-slots")), "monster_tail_block_slots")
+        shot_of(mon, "monster_tail_panel_slots")
+
+        # T6.62: a short rest leaves slots spent; a long rest gives them back
+        mon.get_by_test_id("monster-short-rest").click()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Mage finishes a short rest")).to_have_count(1)
+        expect(mon.get_by_test_id("tp-slots")).to_contain_text("3rd 1/3")
+        mon.get_by_test_id("monster-long-rest").click()
+        expect(dm.get_by_test_id("log-note").filter(has_text="Mage finishes a long rest")).to_have_count(1)
+        expect(mon.get_by_test_id("tp-slots")).to_contain_text("3rd 3/3")
+        expect(third.locator(".pip.on")).to_have_count(3)
+        shot(dm, "monster_tail_dm_table")
+        shot(p1, "monster_tail_player_table")
+        for pg in (p1, p2):
+            log = pg.get_by_test_id("log")
+            for secret in ("Fireball", "slot", "Fixture Alert", "short rest", "passive Perception"):
+                expect(log).not_to_contain_text(secret)
+
+        # T6.64: the DM deletes the campaign, typing its title; everyone is back at their list
+        block.get_by_test_id("tp-block-close").click()
+        open_screen(dm)
+        box = dm.get_by_test_id("campaign-delete")
+        box.locator("summary").click()
+        go = box.get_by_test_id("campaign-delete-go")
+        expect(go).to_be_disabled()
+        box.get_by_test_id("campaign-delete-title").fill("Lantern Road")
+        expect(go).to_be_disabled()
+        box.get_by_test_id("campaign-delete-title").fill("Lantern Road (demo)")
+        shot_of(box, "monster_tail_delete_box")
+        go.click()
+        expect(dm).to_have_url(re.compile(r"#/$"))
+        expect(dm.get_by_test_id("campaign-link")).to_have_count(0)
+        assert call(p1, "GET", base)[0] == 403
+        p1.goto(server.url)
+        expect(p1.get_by_test_id("campaign-link")).to_have_count(0)
+        browser.close()

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { crLabel, DAMAGE_TYPES, list, mod, signed, text, type AttackDamage, type LiveBlock, type Roller } from "../lib/fmt";
+  import { crLabel, DAMAGE_TYPES, list, mod, ordinal, signed, text, type AttackDamage, type LiveBlock, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
 
   let { d, roll, campaign, live }: { d: Record<string, any>; roll: Roller; campaign?: number; live?: LiveBlock } = $props();
@@ -90,6 +90,13 @@
     } catch { if (spellOpen === slug) spell = { name: sp.name, desc: ["This spell isn't in the compendium."] }; }
   }
   const tid = (s: string) => s.replace(/\s+/g, "-");
+  // spell slots (T6.63): pips by level, a cast button on each slotted spell, and the level to cast it at
+  const slots = $derived(Object.entries(live?.features.slots ?? {}).map(([lv, n]) => ({ lv: Number(lv), n: Number(n) })));
+  const slotsUsed = (lv: number) => Number(live?.state.slots?.[String(lv)] ?? 0);
+  // one "cast at" pick for the block: each spell at its own level, or upcast to the level picked when that's higher
+  let upcast = $state(0);
+  const castLevel = (base: number) => Math.max(base, upcast);
+  const slotsLeft = (lv: number) => (slots.find((s) => s.lv === lv)?.n ?? 0) - slotsUsed(lv);
 </script>
 
 <article class="block parchment" data-testid="statblock">
@@ -131,6 +138,23 @@
         {@const f = feat(key)}
         <div class="action" data-testid="sb-action" data-name={a.name}>
           <p><b><i>{a.name}{usageLabel(a)}.</i></b> {a.desc}</p>
+          {#if live && a.spellcasting?.slots && slots.length}
+            <div class="slots" data-testid="sb-slots">
+              {#each slots as s (s.lv)}
+                <span class="slot-row" data-testid={`slots-${s.lv}`} title={`${s.n - slotsUsed(s.lv)} of ${s.n} ${ordinal(s.lv)}-level slots left`}>
+                  <span class="small-text">{ordinal(s.lv)}</span>
+                  {#each Array.from({ length: s.n }, (_, i) => i < s.n - slotsUsed(s.lv)) as on}<span class="pip" class:on aria-hidden="true"></span>{/each}
+                  <span class="visually-hidden">{s.n - slotsUsed(s.lv)} of {s.n} left</span>
+                  {#if slotsUsed(s.lv) > 0}<button class="mini ghost" onclick={() => live.act("undo", `slot:${s.lv}`)}
+                    aria-label={`Give back a ${ordinal(s.lv)}-level slot`} data-testid={`slot-undo-${s.lv}`}>undo</button>{/if}
+                </span>
+              {/each}
+              <label class="slot-row small-text castat">cast at
+                <select class="mini-select" bind:value={upcast} data-testid="cast-level" aria-label="Level to cast slotted spells at">
+                  <option value={0}>its level</option>
+                  {#each slots as s (s.lv)}<option value={s.lv}>{ordinal(s.lv)} or its level</option>{/each}</select></label>
+            </div>
+          {/if}
           {#if a.spellcasting && list(a.spellcasting.spells).length}
             <div class="spells" data-testid="sb-spells">
               {#each list(a.spellcasting.spells) as sp}
@@ -143,6 +167,12 @@
                     <span class="muted small-text" data-testid={`uses-${tid(key)}`}>{n - used(sp.name)}/{n}</span>
                     <button class="mini ghost" disabled={used(sp.name) >= n} onclick={() => live.act("use", key)}
                             aria-label={`Use ${sp.name}`}>use</button>
+                  {:else if live && live.features.spells?.[key]?.slot}
+                    {@const lv = castLevel(live.features.spells[key].level)}
+                    <button class="mini ghost" onclick={() => live.act("use", key, lv)} disabled={slotsLeft(lv) <= 0}
+                            title={slotsLeft(lv) <= 0 ? `No ${ordinal(lv)}-level slots left` : `Cast with a ${ordinal(lv)}-level slot`}
+                            aria-label={`Cast ${sp.name} with a ${ordinal(lv)}-level slot`}
+                            data-testid={`cast-${tid(sp.name)}`}>cast{lv > live.features.spells[key].level ? ` (${ordinal(lv)})` : ""}</button>
                   {/if}
                 </span>
               {/each}
@@ -223,6 +253,13 @@
   .wrap { flex-wrap: wrap; gap: 0.2rem; }
   .spells { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; margin: 0.2rem 0; }
   .spell { white-space: nowrap; }
+  .slots { display: flex; flex-wrap: wrap; gap: 0.15rem 0.8rem; margin: 0.25rem 0; }
+  .slot-row { display: inline-flex; align-items: center; gap: 0.2rem; white-space: nowrap; }
+  .pip { width: 0.6rem; height: 0.6rem; border-radius: 50%; border: 1px solid var(--rubric); display: inline-block; }
+  .pip.on { background: var(--rubric); }
+  .castat { color: var(--parch-ink); }
+  .mini-select { font-size: var(--fs-cap); padding: 0 0.2rem; min-height: 0; color: var(--parch-ink);
+                 background: transparent; border-color: var(--parch-muted); }
   .link { background: none; border: 0; padding: 0; color: var(--rubric); text-decoration: underline; cursor: pointer; font: inherit; }
   .inset { margin: 0.3rem 0; }
 </style>
