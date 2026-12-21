@@ -1549,6 +1549,8 @@ def test_an_encounter_added_straight_after_activate_lands(server):
             time.sleep(0.8)
             route.continue_()
         dm.route(f"**/api/campaigns/{cid}/table/activate", hold)
+        # the tokens are held too: the activation ending used to free the button with the adding still under way
+        dm.route(f"**/api/campaigns/{cid}/tokens", hold)
         dm.get_by_test_id("plan-activate").click(no_wait_after=True)
         dm.get_by_test_id("plan-add-encounter").click()
         expect(dm.get_by_test_id("plan-add-encounter")).to_be_enabled()           # disabled until it's done
@@ -2371,10 +2373,14 @@ def test_phase6_polish_review(server):
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
         open_screen(dm)
+        # the box used to keep showing the last link, for another role and already used, until the new one came
+        dm.route("**/invites", lambda route: (time.sleep(0.5), route.continue_()))
+        old = dm.get_by_test_id("invite-url").input_value()
         dm.get_by_test_id("invite-role").select_option("codm")
         dm.get_by_test_id("invite-make").click()
         expect(dm.get_by_test_id("invite-url")).to_have_value(re.compile("/#/invite/"))
         link = dm.get_by_test_id("invite-url").input_value()
+        assert link != old
         close_screen(dm)
         co = browser.new_context().new_page()
         co.goto(link)

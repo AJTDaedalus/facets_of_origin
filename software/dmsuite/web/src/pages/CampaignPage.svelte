@@ -310,6 +310,7 @@
   }
 
   async function makeInvite() {
+    inviteUrl = "";                       // the last link may be used up, or for another role
     const r = await api("POST", `/api/campaigns/${id}/invites`, { role: inviteRole });
     inviteUrl = r.url.startsWith("/") ? `${location.origin}${r.url}` : r.url;
   }
