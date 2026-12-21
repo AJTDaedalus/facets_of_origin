@@ -20,6 +20,21 @@ class KeyValue(Base):
     value: Mapped[str] = mapped_column(Text)
 
 
+# KeyValue rows that belong to one campaign are keyed "<prefix>:<campaign id>" or "<prefix>:<campaign id>:<more>"
+# (T6.64). Deleting a campaign deletes them by these prefixes, so a new prefix must be listed here; a test scans
+# the code for campaign keys that aren't.
+CAMPAIGN_KEYS = ("audio", "calendar", "clock-minutes", "hp-undo", "journal", "macros", "plan-ticks",
+                 "recap-published", "rest", "timer-apps", "timers", "weather")
+CAMPAIGN_KEYS_WITH_TAIL = ("hp-undo", "journal", "macros", "plan-ticks", "recap-published")
+
+
+def campaign_of_key(key: str) -> int | None:
+    """The campaign a KeyValue row belongs to, by its key, or None for a server-wide one."""
+    prefix, _, rest = str(key).partition(":")
+    n = rest.split(":", 1)[0]
+    return int(n) if prefix in CAMPAIGN_KEYS and n.isdecimal() else None
+
+
 class User(Base):
     __tablename__ = "user"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

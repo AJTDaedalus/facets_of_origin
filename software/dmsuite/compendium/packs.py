@@ -177,6 +177,13 @@ class PackStore:
                 out.append((p, (p.name, st.st_size, st.st_mtime_ns, p.is_file())))
         return out
 
+    def forget(self, campaign_id: int) -> None:
+        """A deleted campaign (T6.64): its entries and status go, so a new campaign given its id starts clean."""
+        with self.lock:
+            self.index.drop_campaign(campaign_id)
+            self.signatures.pop(campaign_id, None)
+            self.status.pop(campaign_id, None)
+
     def ensure(self, campaign_id: int, folder: Path) -> None:
         files = self.files(folder)
         sig = tuple(s for _, s in files)

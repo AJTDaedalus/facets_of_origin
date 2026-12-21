@@ -128,7 +128,7 @@ def test_an_upgrade_backs_the_database_up_first(tmp_path):
         fill_0012(conn)
     db.migrate()
     backups = sorted(tmp_path.glob("x.db.before-*"))
-    assert [b.name for b in backups] == ["x.db.before-0013"]
+    assert [b.name for b in backups] == ["x.db.before-0014"]
     assert oct(backups[0].stat().st_mode & 0o777) == "0o600"
     assert len(snapshot(backups[0])["token"]) == 2
     db.migrate()                                                      # nothing to upgrade: no second copy
@@ -137,3 +137,36 @@ def test_an_upgrade_backs_the_database_up_first(tmp_path):
     fresh.migrate()                                                   # a new database has nothing to save
     assert not list(tmp_path.glob("new.db.before-*"))
     db.close(); fresh.close()
+
+
+def test_0014_deletes_key_value_rows_of_campaigns_that_no_longer_exist(tmp_path):
+    """T6.64: KeyValue rows under a campaign prefix whose campaign is gone are deleted; rows of live campaigns,
+    of a campaign whose id only starts with a gone one's digits, and server-wide rows stay, values and all."""
+    db = Database(tmp_path / "x.db")
+    db.migrate("0013")
+    keep = {"jwt_secret": "s", "timers:1": "[1]", "hp-undo:1:4": "[2]", "macros:1:2": "[3]", "timers:12": "[4]",
+            "journal:12:1:2": "notes", "ip:1": "not a campaign key", "unknown:2": "x", "timers:²": "odd"}
+    drop = {"timers:2": "[5]", "timer-apps:2": "{}", "hp-undo:2:7": "[6]", "clock-minutes:2": "90",
+            "calendar:3": "c", "journal:3:1:2": "gone", "weather:2": "rain"}
+    with db.engine.begin() as conn:
+        x = conn.exec_driver_sql
+        x("INSERT INTO user (id, username, password_hash, is_admin, token_epoch, created) VALUES "
+          "(1, 'dm', 'h', 0, 0, '2026-01-01')")
+        x("INSERT INTO campaign (id, slug, title, folder, created) VALUES (1, 'a', 'A', '/a', '2026-01-01'), "
+          "(12, 'b', 'B', '/b', '2026-01-01')")
+        for k, v in {**keep, **drop}.items():
+            x("INSERT INTO kv (key, value) VALUES (?, ?)", (k, v))
+    db.migrate()
+    with db.engine.connect() as conn:
+        assert dict(conn.exec_driver_sql("SELECT key, value FROM kv").fetchall()) == keep
+    command.downgrade(cfg_for(db), "0013")                           # nothing to put back, and no error
+    with db.engine.connect() as conn:
+        assert dict(conn.exec_driver_sql("SELECT key, value FROM kv").fetchall()) == keep
+    db.close()
+
+
+def test_0014_knows_every_prefix_the_code_had_then():
+    import importlib
+    m = importlib.import_module("dmsuite.storage.migrations.versions.0014_campaign_keys")
+    from dmsuite.storage.models import CAMPAIGN_KEYS
+    assert set(m.PREFIXES) <= set(CAMPAIGN_KEYS)

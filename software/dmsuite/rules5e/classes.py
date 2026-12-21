@@ -39,14 +39,14 @@ def by_level(table, level: int, default=None):
         return default if table is None else table
     best = None
     for k, v in table.items():
-        if str(k).isdigit() and int(k) <= level and (best is None or int(k) > best[0]):
+        if str(k).isdecimal() and int(k) <= level and (best is None or int(k) > best[0]):
             best = (int(k), v)
     return best[1] if best else default
 
 
 def _first_level(table) -> int:
     if isinstance(table, dict):
-        keys = [int(k) for k in table if str(k).isdigit()]
+        keys = [int(k) for k in table if str(k).isdecimal()]
         return min(keys) if keys else 1
     return 1
 
@@ -76,6 +76,10 @@ SRD_RESOURCES = {
     "wizard": [{"id": "signature-spells", "name": "Signature Spells", "max": {20: 2}, "refill": "short",
                 "detail": "each of the two spells once at 3rd level without a slot"}],
 }
+# Table flags on SRD features (T6.61), in the pack schema's keys (rules5e.packschema.FEATURE_FLAGS), so an SRD
+# feature and a pack one are read the same way and nothing is matched on a feature's text. SRD 5.1 Feral
+# Instinct: advantage on initiative, and a surprised barbarian may act on the first turn by raging first.
+SRD_FEATURE_FLAGS = {"feral-instinct": {"initiative_advantage": True, "surprise_rage": True}}
 # SRD features whose number of picks grows with the class's own table
 COUNT_FROM_TABLE = {"eldritch-invocations": "invocations_known"}
 
@@ -144,7 +148,8 @@ def _srd_level_features(cls: str, subclass: str | None) -> list[dict]:
             continue
         for f in lv.get("features", []):
             full = feats.get(f["index"], {})
-            row = {"level": lv["level"], "slug": f["index"], "name": f["name"], "desc": full.get("desc", [])}
+            row = {"level": lv["level"], "slug": f["index"], "name": f["name"], "desc": full.get("desc", []),
+                   **SRD_FEATURE_FLAGS.get(f["index"], {})}
             got = _options(full.get("feature_specific") or {})
             if got:
                 count, opts, kind = got
@@ -205,7 +210,7 @@ def _pack_features(raw) -> list[dict]:
     out = []
     for f in raw or []:
         row = {"level": int(f["level"]), "slug": f.get("slug") or slugify(f["name"]), "name": f["name"],
-               "desc": _desc(f.get("desc"))}
+               "desc": _desc(f.get("desc")), **{k: True for k in FLAGS if f.get(k) is True}}
         ch = f.get("choose")
         if ch:
             row["choose"] = {"count": ch.get("count", 1), "type": ch.get("type", "feature"),
@@ -557,6 +562,29 @@ def feat_bonus(sheet, look, key: str) -> int | dict:
         elif key != "passive" and isinstance(v, int):
             total += v
     return total
+
+
+FLAGS = ("no_surprise", "initiative_advantage", "surprise_rage")       # packschema.FEATURE_FLAGS
+
+
+def table_flags(sheet, look) -> dict[str, list[str]]:
+    """The features and feats that set each table flag (T6.61), by name: class and subclass features up to each
+    class's level, and feats. A feat carries only no_surprise and initiative_advantage."""
+    out: dict[str, list[str]] = {k: [] for k in FLAGS}
+    for c in sheet.classes:
+        sub = subclass_rules(c.subclass, look) if c.subclass else {}
+        for f in class_rules(c.cls, look).get("features", []) + sub.get("features", []):
+            if f["level"] <= c.level:
+                for k in FLAGS:
+                    if f.get(k) is True and f["name"] not in out[k]:
+                        out[k].append(f["name"])
+    for adv in sheet.advances:
+        d = (look.get("feat", adv.feat) if adv.feat and look is not None else None) or {}
+        for k in FLAGS[:2]:
+            name = d.get("name", adv.feat)
+            if d.get(k) is True and name not in out[k]:
+                out[k].append(name)
+    return out
 
 
 def increase_problem(abilities: dict) -> str | None:

@@ -87,6 +87,12 @@ def build(app) -> APIRouter:
 
     app.state.codex_book = book                  # the session plan reads NPC quick references through it (T4.2)
 
+    def forget(cid: int) -> None:
+        with lock:
+            books.pop(cid, None)
+            cleared.pop(cid, None)          # paths can be spoilers in themselves (review Q2 of 6.10)
+    app.state.forget_campaign.append(forget)
+
     def forget_vanished(cid: int, b: Book) -> None:
         """A reveal whose entry has left the book is cleared, so a different file later created at that path
         doesn't inherit it (review X10). The DM sees the cleared paths on the status page."""

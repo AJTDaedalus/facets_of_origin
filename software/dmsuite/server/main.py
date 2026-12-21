@@ -99,6 +99,7 @@ def _mount_routes(app: FastAPI) -> None:
     from dmsuite.compendium.index import Compendium
     from dmsuite.server.routes import auth, campaigns, compendium
     app.state.compendium = _srd_compendium()
+    app.state.forget_campaign = []            # caches keyed by campaign id, cleared when one is deleted (T6.64)
     app.include_router(auth.build(app))
     app.include_router(campaigns.build(app))
     app.include_router(compendium.build(app))

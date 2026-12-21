@@ -42,10 +42,14 @@ export type LiveBlock = {
   target: () => number | undefined;
   /** the cover the panel set for its attacks (T6.29) */
   cover?: () => AttackCover | undefined;
-  act: (op: "use" | "undo", key: string) => void;
+  /** spend or give back an action, a use or a spell slot; `slot` is the level a spell is cast with (T6.63) */
+  act: (op: "use" | "undo", key: string, slot?: number) => void;
   askSave: (p: Record<string, any>) => void;
   /** why legendary actions can't be used now (its own turn, or incapacitated), if they can't (review M8) */
   noLegendary?: string;
 };
 export const DAMAGE_TYPES = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing",
                              "poison", "psychic", "radiant", "slashing", "thunder"];
+
+/** "1st", "2nd", "3rd", "4th"... for spell and slot levels */
+export const ordinal = (n: number) => `${n}${n === 1 ? "st" : n === 2 ? "nd" : n === 3 ? "rd" : "th"}`;

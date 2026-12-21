@@ -29,9 +29,9 @@
       .catch((e) => { if (live) error = (e as Error).message; });
     return () => { live = false; };
   });
-  async function act(op: "use" | "undo", action: string) {
+  async function act(op: "use" | "undo", action: string, slot?: number) {
     error = "";
-    try { await api("POST", `/api/campaigns/${campaign}/tokens/${token.id}/monster`, { op, action }); changed(); }
+    try { await api("POST", `/api/campaigns/${campaign}/tokens/${token.id}/monster`, { op, action, ...(slot ? { slot } : {}) }); changed(); }
     catch (e) { error = (e as Error).message; }
   }
   const live = $derived<LiveBlock | undefined>(block ? {
