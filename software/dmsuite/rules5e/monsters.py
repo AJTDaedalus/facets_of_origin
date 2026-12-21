@@ -157,8 +157,11 @@ def save_of(a: dict) -> dict | None:
     dmg = _damage(a)
     desc = str(a.get("desc", ""))
     half = dc.get("success_type") == "half" or bool(re.search(r"half as much damage", desc, re.I))
+    # the other types a save's damage has (a solar's Searing Burst), unless an attack roll deals them (review R18)
+    more = [{"dice": x["expr"], "type": x.get("type")} for x in dmg[1:4]] if _int(a.get("attack_bonus")) is None else []
     return {"ability": ability, "dc": value, "dice": dmg[0]["expr"] if dmg else None,
-            "type": dmg[0].get("type") if dmg else None, "half": half, "condition": condition_in(desc)}
+            "type": dmg[0].get("type") if dmg else None, "half": half, "condition": condition_in(desc),
+            **({"more": more} if more else {})}
 
 
 def multiattack(data: dict) -> list[str]:

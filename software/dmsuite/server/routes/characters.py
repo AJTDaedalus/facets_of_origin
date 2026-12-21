@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import Body
 
 from dmsuite.rules5e import play as P
+from dmsuite.rules5e import spell_rules as SR
 from dmsuite.rules5e.sheet import (Lookup, Sheet, SheetError, check_choices, check_references, derive, settle,
                                    subclass_belongs)
 from dmsuite.server.auth import current_user
@@ -322,9 +323,9 @@ def build(app) -> APIRouter:
         return await play(cid, char_id, user, fn)
 
     # --- the sheet in play (T6.17, T6.18, T6.20): server-side changes, each with a line in the log --------------
-    def note(s, cid: int, actor: int, char_id: int, text: str) -> dict:
+    def note(s, cid: int, actor: int, char_id: int, text: str, extra: dict | None = None) -> dict:
         from dmsuite.table.events import append, as_dict
-        return as_dict(append(s, cid, actor, "note", {"text": text, "char": char_id}, "all"))
+        return as_dict(append(s, cid, actor, "note", {"text": text, "char": char_id, **(extra or {})}, "all"))
 
     async def play(cid: int, char_id: int, user: User, fn) -> dict:
         """Load the sheet in the write, let `fn(sheet, derived)` return (sheet after, log text), save it with
@@ -338,13 +339,21 @@ def build(app) -> APIRouter:
                 sheet = Sheet.model_validate(row.sheet)
             except ValidationError:
                 raise HTTPException(409, f"{row.name}'s sheet doesn't validate; fix it on the sheet first")
-            after, text = fn(sheet, derived(sheet, look), role)
+            got = fn(sheet, derived(sheet, look), role)
+            after, text = got[0], got[1]
+            more = got[2] if len(got) > 2 else None       # more of the same write (a cast's save, T6.70)
             after = settle(after, derived(after, look), new=False)
 
             def change():
                 row.sheet, row.name, row.version = after.model_dump(), after.name, row.version + 1
             evs = app.state.character_changed(s, cid, user.id, char_id, change)
-            return row, evs + ([note(s, cid, user.id, char_id, text)] if text else [])
+            if isinstance(text, dict):                    # a log line with more than words (T6.72)
+                evs.append(note(s, cid, user.id, char_id, text["text"], text.get("extra")))
+            elif text:
+                evs.append(note(s, cid, user.id, char_id, text))
+            if more is not None:
+                evs += more(s)
+            return row, evs
         row, evs = await db.write(save)
         for ev in evs:
             await app.state.hub.broadcast(cid, ev)
@@ -384,6 +393,58 @@ def build(app) -> APIRouter:
                 f"{sheet.name} {verb} {what} ({left} of {row['max']} left)"
         return await play(cid, char_id, user, fn)
 
+    class UseManeuver(BaseModel):
+        key: str | None = Field(None, min_length=8, max_length=64)
+
+    class SpentAlready(Exception):
+        """A maneuver use the server has taken already, by its key."""
+
+    # the uses each character has made lately, by the key the page gave the tap (review R6)
+    maneuver_keys: dict[int, list[str]] = {}
+
+    @r.post("/{char_id}/maneuvers/{slug}")
+    async def maneuver(cid: int, char_id: int, slug: str, body: UseManeuver | None = Body(None),
+                       user: User = Depends(current_user)):
+        """Use a picked maneuver (T6.74): one die of the resource it spends, refused with none left. The sheet
+        adds the die to the roll it goes on. The page sends one `key` for one use, and the same key again (a double
+        tap, or a try after a lost answer) spends nothing more and answers with the sheet as it is (review R6)."""
+        key = body.key if body else None
+        took = []
+
+        def fn(sheet, d, role):
+            if key is not None and key in maneuver_keys.get(char_id, []):
+                raise SpentAlready
+            m = next((x for x in d["maneuvers"] if x["slug"] == slug), None)
+            if m is None:
+                raise HTTPException(404, f"{sheet.name} has no maneuver {slug!r}")
+            row = next((x for x in d["class_resources"] if x["id"] == m["resource"]), None)
+            if row is None or (row["max"] is not None and row["left"] < 1):
+                raise HTTPException(409, f"{sheet.name} has no {m['resource_name']} left")
+            used = dict(sheet.class_resources_used)
+            if row["max"] is not None:
+                used[row["id"]] = row["used"] + 1
+            left = "" if row["max"] is None else f", {row['max'] - used[row['id']]} of {row['max']} left"
+            die = f"a {m['die']} from {row['name']}" if m["die"] else row["name"]
+            if key is not None:
+                maneuver_keys[char_id] = [*maneuver_keys.get(char_id, []), key][-20:]
+                took.append(key)
+            return sheet.model_copy(update={"class_resources_used": used}), f"{sheet.name} uses {m['name']} ({die}{left})"
+        try:
+            return await play(cid, char_id, user, fn)
+        except SpentAlready:
+            return full(load(cid, char_id, user, write=True)[0], lookup(cid))
+        except Exception:
+            if took:                                    # the write failed after the key was noted: nothing was spent
+                maneuver_keys[char_id] = [k for k in maneuver_keys[char_id] if k != key]
+            raise
+
+    @r.get("/{char_id}/targets")
+    def cast_targets(cid: int, char_id: int, user: User = Depends(current_user)):
+        """The tokens a spell from this sheet may be aimed at: those the caller sees on the caster's scene (R7)."""
+        _, role = load(cid, char_id, user, write=True)
+        with db.session() as s:
+            return app.state.cast_tokens(s, cid, user.id, role in GM, char_id)
+
     class Inspire(BaseModel):
         action: Literal["grant", "spend"]
 
@@ -404,8 +465,9 @@ def build(app) -> APIRouter:
 
     async def cast_spell(cid: int, user_id: int, msg: dict) -> list[dict]:
         """The table's cast command (T6.17): spend the slot, set concentration and save the sheet. Returns the
-        rolls to make (one per beam or ray), or none when the log line says it all. Players cast
-        for their own characters, GMs for any (the same rule as a sheet edit)."""
+        rolls to make (one per beam, ray or target), or none when the log line says it all. Players cast
+        for their own characters, GMs for any (the same rule as a sheet edit). `targets` (T6.70) are token ids
+        the caster can see; a save spell asks their save in the same write, so a refused target spends no slot."""
         from types import SimpleNamespace
         char_id, slug = msg.get("char"), msg.get("spell")
         if type(char_id) is not int or not isinstance(slug, str) or len(slug) > 64:
@@ -414,12 +476,17 @@ def build(app) -> APIRouter:
         mode = msg.get("mode") or None
         if mode not in (None, "adv", "dis"):
             raise HTTPException(422, "a roll mode is adv or dis")
+        targets = msg.get("targets")
+        if targets is not None and not (isinstance(targets, list) and len(targets) <= SR.AREA_MAX and all(
+                type(x) is int and 0 < x < 2**31 for x in targets)):
+            raise HTTPException(422, f"targets are up to {SR.AREA_MAX} token ids")
         look = lookup(cid)
         out = {}
 
         def fn(sheet, d, role):
             try:
-                after, rolls, text, stopped = P.plan_cast(sheet, d, look, slug, level, pact, ritual)
+                after, rolls, text, stopped, aim = P.plan_cast(sheet, d, look, slug, level, pact, ritual, targets,
+                                                              msg.get("grows"))
             except P.CastError as e:
                 raise HTTPException(409, str(e))
             if mode and not any(r["d20"] for r in rolls):
@@ -427,10 +494,25 @@ def build(app) -> APIRouter:
             for r in rolls:                      # the table reloads only this sheet (review S9)
                 r["extra"]["spell"]["char"] = char_id
             out["rolls"] = rolls
-            # with rolls, their cards are the log line; a dropped concentration still gets a line of its own
+            gm = role in GM
+
+            def more(s):
+                if not targets:
+                    return []
+                ids = list(dict.fromkeys(targets))
+                mine = app.state.cast_from(s, cid, user_id, gm, char_id, ids)      # seen, or refused (T6.70)
+                for r in rolls:
+                    if mine is not None and r["card"]["kind"] == "attack":
+                        r["card"]["from"] = mine
+                sv = aim["save"]
+                return app.state.spell_save(s, cid, user_id, ids, sv, gm) if sv else []
+            # with rolls, their cards are the log line; a dropped concentration still gets a line of its own.
+            # The note carries the spell, and any damage that comes later (T6.72), for its Roll damage button.
+            spell = {**aim["spell"], "char": char_id}
             if not rolls:
-                return after, text + (f"; {sheet.name} stops concentrating on {stopped}" if stopped else "")
-            return after, (f"{sheet.name} stops concentrating on {stopped}" if stopped else None)
+                line = text + (f"; {sheet.name} stops concentrating on {stopped}" if stopped else "")
+                return after, {"text": line, "extra": {"spell": spell}}, more
+            return after, (f"{sheet.name} stops concentrating on {stopped}" if stopped else None), more
         try:
             await play(cid, char_id, SimpleNamespace(id=user_id), fn)
         except HTTPException as e:

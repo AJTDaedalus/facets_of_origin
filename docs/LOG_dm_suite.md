@@ -1708,3 +1708,147 @@ flows' own: they pressed Next again after the log line and before the tracker ha
 ignores a Next for a turn that has passed (it guards against double clicks). They now wait for the tracker through one helper.
 
 The gate for the merged commit is in the pull request.
+
+## Phase 6.11: spell and sheet tail (T6.70–T6.76), 2026-12-21
+
+On `feat/dmsuite-p6-spell-tail`, under P6-D8. The rows went in as their own commit first. Every rule here
+comes from structured data, either the SRD's own fields or two small tables keyed by SRD slug in the new
+`rules5e/spell_rules.py`, and the code doesn't read a spell's prose at runtime. A test checks that every slug in
+those tables is an SRD spell.
+
+What changed:
+
+- T6.70: the `cast` command takes `targets`, token ids the caster can see on their scene. How many a cast
+  may pick comes from `spell_rules.target_count`: beams and rays by their count, Magic Missile's darts, the
+  SRD's "one more creature for each slot level" spells from a table, anyone at all for a spell with an area
+  (capped at 50, the group save's limit), and one otherwise. Too many, the same creature twice for a spell
+  that can't, or a token the caster can't see is refused inside the same write as the slot, so the slot
+  stays unspent. An attack spell rolls one card per target (beams and rays go round the picks in order),
+  each judged
+  against the target's AC through the existing roll path, so players get the verdict and not the AC. A
+  save spell asks a group save through the existing machinery, made in the same write as the cast, with the
+  spell's DC and ability and its damage rolled once (half on a success when the data says `half`).
+  Monsters roll at once and players roll their own from the save panel. Magic Missile's darts spread over
+  the picks, one damage card per target. With no targets a cast does what it did before. Spell rows now say
+  how many targets each slot level allows and whether picks may repeat.
+- T6.71: the sheet's cast dialog lists the tokens the caster sees (a GM sees hidden ones, marked), with
+  checkboxes up to the count, or a number per token for beams and darts. A cantrip with something to aim at
+  opens the dialog when there are tokens to pick, and goes at once when there aren't. A GM's live stat block
+  has "cast" beside each spell. A spell attack rolls as the monster (`by`) at the token the panel targets, so
+  players see hit or miss but not the bonus. A save spell opens the group save filled in with the
+  stat block's DC, the spell's ability, damage and half, and a counted spell spends its use when the save is
+  asked. Scorching Ray's rows now say it's an attack, which the data alone didn't.
+- T6.72: `spell_rules.DELAYED` lists the SRD spells whose damage comes after the cast (Moonbeam, Cloudkill,
+  Spirit Guardians, Flaming Sphere and so on), says when, and says whether any damage comes at cast too (Acid
+  Arrow's hit, Wall of Fire's first save). Casting one doesn't roll damage it hasn't dealt yet and asks
+  no save that waits for it, though Phantasmal Killer still asks its fear save. The log line or card
+  carries `spell.later`, worked out at the cast's slot level (Moonbeam from a level 3 slot is 3d10), and
+  shows a "Roll damage" button to the caster and the GMs. Spirit Guardians and Acid Arrow's later damage
+  have dice in the table, since the SRD data lacks them or gives a different amount.
+- T6.73: a chosen option can carry an `effect`. The SRD's fighting styles get theirs from a table keyed by
+  the style's slug, so the fighter's, paladin's and ranger's copies read the same. Defense and Archery still
+  count as before. Dueling turned out not to change anything until now, and it now adds 2 to one-handed
+  melee damage, with a note that it holds only with no other weapon in hand. Two-Weapon Fighting was the
+  same, and a light melee weapon now shows its off-hand damage, with the ability modifier only under that
+  style (or when the modifier is a penalty). Great Weapon Fighting rerolls 1s and 2s once (`r2`) on
+  two-handed damage and on a versatile weapon's two-handed damage, and says so on the row. Protection is a
+  reaction reminder with the SRD text, greyed with "needs a shield" when the sheet has no shield.
+- T6.74: `packschema` takes an option's `effect` (`armored_ac`, `ranged_to_hit`, `one_hand_damage`,
+  `offhand_mod`, `reroll_below`, `reaction`, `needs_shield`, `spends`, `adds`) and `desc`, checks them when
+  the pack loads, and the unknown-key check knows them. The SRD has no maneuvers, so the tests use an
+  invented subclass. The sheet lists the character's maneuvers with the dice left. "Add" readies one for the
+  next attack or damage roll it goes on, and that roll first spends the die on the server (refused when
+  they're used up) and then carries `+1d8`, or whatever the resource's die is at that level. A maneuver
+  whose die
+  stands alone spends and rolls it on its own card.
+- T6.75: the 6.2b review's open nits. P6: the campaign tabs come from one list, and a tab that disappears
+  (a GM demoted off Party) sends the page back to the table, so a tab stays in the Tab order. Arrow keys
+  follow the tablist's orientation, so Up and Down no longer move a horizontal one. P8: the DM's rail folds
+  or opens again when the window crosses 1100 px, and Escape shuts it when it's a drawer, unless a dialog
+  has the key. P5: the DM's seven tabs share a 375 px bar without scrolling, at caption size. P10: a role
+  change sends the GMs' sockets a `member` notice and a removal a `member.gone`, so a co-DM's list keeps
+  up, and neither is stored.
+
+Design calls. A cast at targets validates them inside the write that spends the slot (the sheet write now
+takes an optional "more of the same write" step), so a bad target can't cost a slot and a save spell can't
+spend a slot without its save. The note a cast leaves carries the spell as data (`spell`, with `later`),
+which the log reads for its button, and its text says only "damage later" so the line doesn't repeat itself.
+Dueling and the off-hand damage can't know what's in the character's hands, so the numbers assume the usual
+case and the note says when they hold. Maneuvers spend through their own route rather than the roll command,
+so a refused spend doesn't leave a roll in the log. The stat block's Cast doesn't know the later-damage
+table, since it works from the compendium entry in the browser, so a monster's Moonbeam fills the save
+panel and the GM decides. No sheet field was added, so there's no migration. Choice rows, spell rows and
+attack rows gained keys, all derived.
+
+Tests: `tests/dmsuite/test_p6_spell_tail.py` was written first and failed on the old code (the module it
+imports didn't exist, then each row's tests failed until its code went in). It covers target counts from
+data, the attack cards and their AC over the socket, REST `/events` and the backlog, a hidden target a GM
+aims at, too many or unseen targets refused with the slot kept, the save spell and its hidden monster rolls,
+darts, no-target casts, the later damage and its upcasting, each fighting style, the schema's `effect`, the
+maneuver route and a short rest giving the dice back, and the co-DM's member notices. The browser flow
+`test_phase6_spell_tail` drives the same from three browsers, plus the mage's stat block, the tab keys, the
+rail at 1000 and 1440 px, and the DM's phone bar. I looked at its screenshots for layout and palette, and
+changed the cast dialog's hint and the log line's wording after the first look.
+
+Not done: the stat block's Cast offers a button on spells with no roll (Light, Mage Hand) and says
+so when pressed, rather than knowing beforehand. Maneuvers that add to a check, a save or AC roll the die on
+its own card. A Two-Weapon Fighting off-hand row shows for any light melee weapon, not only when two are
+carried.
+
+The gate for the merged commit is in the pull request.
+
+**Review fixes** (`docs/REVIEW_dmsuite_p6_spell_tail.md`, R1–R18). The review found wrong timing, saves and target
+counts in about a dozen spells, so every bundled SRD spell was read again and the two short tables became one:
+`SPELLS`, a row per spell for what the cast does now, the save, the targets at each slot level and the damage
+that comes later, and `PLAIN`, the ones that roll nothing. 82 of the 319 changed. The data's own fields were
+wrong or thin more often than expected. Call Lightning and Flaming Sphere have no save in them, Disintegrate has
+an area though it takes one target, and five spells had no dice for higher slots, so their rows carry the dice.
+Prismatic Spray asks its save and leaves the damage to the log's button, because each creature's own d8 picks the
+ray. A pack's spell has no row, so what it does comes from its fields and it takes several targets.
+
+The rest of the fixes: a fighting style counts once across classes and can't be picked twice, one tap on a
+maneuver spends one die (a guard on the page and a key the server takes once), an armed maneuver goes when the
+sheet changes character, targets come from the caster's scene, a GM's cast counts the caster's conditions,
+healing for several creatures is one roll, a player's spell saves don't push out the GM's, and a stat block's
+Cast reads the same spell table as the sheet.
+
+Tests: `tests/dmsuite/test_p6_spell_tail_review.py` (32, of which 31 failed on the old code) pins every spell's
+row and compares it with the SRD's text. One assertion in `test_p6_spell_tail.py` changed. It checked that the
+slugs in the two old tables were SRD spells, and it now checks that the new table covers all of them and nothing
+else. No assertion was wrong by the SRD. `test_phase6_spell_tail` gained the double tap, the switch between two
+characters with the same maneuver, a cast the DM makes for a player and a mage's Magic Missile, and its
+screenshots were looked at again. Left alone: the maneuver keys live in memory, so a restart forgets them. R18 has its
+own entry below.
+
+**One Cast on the stat block** (after merging 6.10). 6.10's button spent a monster's slot and 6.11's resolved the
+spell, so the merged block had two. They're one button now. It asks the server what the spell does at the slot
+level picked (`?caster=N&slot=M` on the compendium route), so dice, rays, darts and later damage are upcast. Then it
+spends the slot or the counted use, and rolls only if the server accepts. A save spell fills in the group save, and the
+slot goes when the save is asked, since the save's `source` can now name a `slot`. Cancelling the form costs nothing. A
+spell with nothing to roll still spends its slot. A counted spell's separate "use" button went, and an "undo"
+took its place. Six of the ten server tests in `tests/dmsuite/test_p6_one_cast.py` failed first.
+`test_phase6_monster_tail` pressed 6.10's button and now goes through the save form for the same slots, then covers a
+slot that ran out while the form was open, an upcast Magic Missile, a refused one that rolls nothing, Misty Step, and
+a drow's counted spells.
+
+**Spells with several types of damage** (R18). Casts used the first `damage` entry only, so Flame Strike lost its
+radiant damage, Ice Storm its cold and Meteor Swarm its bludgeoning. A scan of the SRD's data and text found no
+others that deal two types together. The rest that name several are a choice or one type after another (Fire Shield,
+Glyph of Warding, Spirit Guardians, the prismatic spells, Storm of Vengeance), and their rows said so already.
+
+- A group save with several types stores them under `parts` beside the total, and a save with one type keeps the old
+  shape, so saves asked before this still show and apply. A success halves the total once, rounding down, and then each
+  part meets the target's resistances and immunities by itself. What's left is dealt as one hit, so there's one
+  concentration save.
+- `POST /saves` takes a list of up to four damages, the save form shows a row for each, and players see the amounts
+  without the dice. The solar's Searing Burst, the one SRD monster action with two types on a save, fills both rows.
+  The form now also passes on that a spell's damage is magical, which it had dropped.
+- The data has Flame Strike's higher slots as "4d6 OR 5d6", so its row carries the dice and the choice. The `cast`
+  command takes `grows`, and refuses a type the spell doesn't offer before the slot is spent. On a stat block the fire
+  grows, and the GM can change either row in the form.
+- Left alone: with no save to hold them together, two types are still two cards and so two hits when applied, as a
+  monster's bite with poison has always been. An imported pack spell has only the first type its text names.
+
+Tests: 28 of the 29 in `tests/dmsuite/test_p6_multi_damage.py` failed first, and the other checks that an old stored
+save still applies. `test_phase6_monster_tail` casts Ice Storm from a mage and `test_phase6_spell_tail` a 6th-level
+Flame Strike with the radiant damage raised.

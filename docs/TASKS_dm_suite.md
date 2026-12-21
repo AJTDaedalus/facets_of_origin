@@ -261,7 +261,7 @@ The owner ruled that the suite's sheet is the table's live sheet (P6-D1), so the
 | T6.25 | Level-up choices | Level-up records the choices the level asks for: subclass, ASI or feat, new spells known, and the class's named choices from data (fighting style, expertise, invocations, maneuvers, metamagic), as a list of `{feature, choice}`. The sheet shows them. Browser flow: a fighter levelled 1 to 4 picks a fighting style, an archetype and an increase |
 
 - T6.16–T6.20 merged as #76 after review S1–S15.
-- T6.21–T6.25 done on `feat/dmsuite-p6-packs` (LOG "Phase 6.6"), awaiting review.
+- T6.21–T6.25 merged as #77 after review K1–K12 (LOG "Phase 6.6").
 
 ## 6.3 Monsters in combat
 
@@ -364,4 +364,23 @@ features and feats (P6-D8), never from matching their text. Monster content in t
 | T6.64 | Deleting a campaign | The campaign's DM (or an admin) can delete it with its title typed to confirm. Every row keyed to it goes: the tables with a `campaign_id`, rows keyed through its scenes, and every `KeyValue` row under a campaign prefix (undo history, timers, clock, calendar, weather, rest, macros, journals, session ticks and recaps, audio). Open sockets for it close. Its folder and asset files stay on disk. A test walks every table for leftover rows, and a source scan fails when a new campaign `KeyValue` prefix isn't registered. A migration removes `KeyValue` rows left by campaigns that no longer exist, with a data test |
 | T6.65 | The 6.10 flow | `test_phase6_monster_tail` starts a fight where a pack-feat PC can't be surprised, casts a mage's slotted spell from the stat block until a level runs out, rests the token, and checks the players see none of it, with screenshots looked at |
 
-- T6.61–T6.65 on `feat/dmsuite-p6-monster-tail`.
+- T6.61–T6.65 merged as #84 after review Q1–Q8.
+
+## 6.11 Spell and sheet tail
+
+What the live sheet still lacked after 6.5 and 6.6: casting at tokens, spells whose damage comes later, the
+class choices that don't change a number, and the 6.2b review's open nits (`docs/REVIEW_dmsuite_p6_polish.md`
+P5, P6, P8, P10). Spell and option rules come from structured data (the SRD's own fields, or small tables
+keyed by SRD slug); nothing reads a spell's prose at runtime. Tests use SRD data or invented fixtures only.
+
+| # | Task | Done when |
+|---|---|---|
+| T6.70 | Casting at targets | The `cast` command takes `targets`, token ids the caster can see on their scene, up to the spell's count at the slot level: one for most spells, the SRD's "one more creature for each slot level" from a table keyed by slug, beams, rays and darts by their count, and any number for a spell with an area. Too many, or a token the caster can't see, is refused before the slot is spent. An attack spell rolls one attack card per target (beams and rays cycle through them), judged against each AC. A save spell asks a group save of the targets through the existing machinery, with the spell's DC and ability and its damage rolled once (half or none on a success, from the data); monsters roll at once and players roll their own. A damage spell with no attack or save (Magic Missile) gives each target a damage card with its share of darts. Without targets, a cast does what it did. Per-viewer tests: the AC, a monster's save roll and a hidden target don't reach players over the socket, REST `/events` or the backlog |
+| T6.71 | Picking targets on the sheet and the stat block | The sheet's cast dialog lists the tokens on the caster's scene that they can see, and lets them tick up to the spell's count for the picked slot (repeats for beams and darts). A GM's live stat block has Cast beside each spell it can resolve: an attack spell rolls against the targeted token as the monster (`by`, so players see the verdict only), and a save spell opens the group save filled in with the stat block's DC, the spell's ability, damage and half, spending a counted use when asked. Browser flow |
+| T6.72 | Damage that comes later | A table keyed by SRD slug says which spells deal their damage later (at the start or end of a turn, when a creature enters the area, on the next hit) and whether any comes at cast. Casting one sets concentration and rolls no damage it doesn't deal yet; its log line carries the later damage, worked out at the cast's slot level, and a "Roll damage" button that the caster or a GM uses when it happens. A spell that also deals damage at cast (Acid Arrow, Wall of Fire) still rolls that. Tests for no damage at cast, upcasting the later dice, the button's card and who sees it |
+| T6.73 | Fighting styles that act | A fighting-style option carries a structured `effect` (SRD styles from a table keyed by slug, pack options from their data). Defense and Archery are checked. Dueling adds +2 to one-handed melee damage, with a note that it needs no other weapon in hand. Two-Weapon Fighting gives a light melee weapon's off-hand damage its ability modifier (the off-hand damage shows on the row either way). Great Weapon Fighting rerolls 1s and 2s on two-handed and versatile two-handed damage (`r2`), said on the row. Protection is a reaction reminder with the SRD text, noting the shield it needs. Tests per style |
+| T6.74 | Maneuvers from packs | `packschema` takes an option `effect` with `spends` (a resource id) and `adds` (attack, damage or roll), and `desc`, checked when the pack loads, and the unknown-key check knows them. The sheet lists the character's maneuvers with the dice left; using one spends a die on the server (refused with none left) and adds the resource's die to the next attack or damage roll, or rolls it on its own card. Invented fixture pack only |
+| T6.75 | The 6.2b nits | P6: a tab set whose selected key has gone keeps one tab focusable and the page goes back to the table, and only Left, Right, Home and End move along a horizontal tablist. P8: the DM rail folds or opens again when the window crosses 1100 px, and Escape closes the drawer. P5: the DM's seven tabs fit a 375 px bar without scrolling. P10: a co-DM's member list hears of role changes and removals (`member` and `member.gone` notices to the GMs). Tests for each |
+| T6.76 | The 6.11 browser flow | `test_phase6_spell_tail`: a wizard casts at two goblins and the player sees hits without AC; a save spell asks the goblins' saves; Moonbeam's later damage is rolled from its log line; a fighter's Dueling, Great Weapon Fighting and a fixture maneuver show and roll; the nits' keyboard and resize cases. Screenshots in the scratch folder, looked at for layout and palette |
+
+- T6.70–T6.76 merged as #85 after review R1–R18.

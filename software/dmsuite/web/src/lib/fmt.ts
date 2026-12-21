@@ -42,8 +42,9 @@ export type LiveBlock = {
   target: () => number | undefined;
   /** the cover the panel set for its attacks (T6.29) */
   cover?: () => AttackCover | undefined;
-  /** spend or give back an action, a use or a spell slot; `slot` is the level a spell is cast with (T6.63) */
-  act: (op: "use" | "undo", key: string, slot?: number) => void;
+  /** spend or give back an action, a use or a spell slot; `slot` is the level a spell is cast with (T6.63).
+   *  False when the server refused */
+  act: (op: "use" | "undo", key: string, slot?: number) => Promise<boolean>;
   askSave: (p: Record<string, any>) => void;
   /** why legendary actions can't be used now (its own turn, or incapacitated), if they can't (review M8) */
   noLegendary?: string;

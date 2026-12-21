@@ -256,10 +256,12 @@ class SaveDamage(BaseModel):
 
 
 class SaveSource(BaseModel):
-    """The monster action a save comes from (T6.27): asking it spends the action (T6.28)."""
+    """The monster action a save comes from (T6.27): asking it spends the action (T6.28), or for a slotted spell
+    a slot of its own level or of `slot` (T6.63)."""
     model_config = {"extra": "forbid"}
     token: int = Field(ge=1, le=2**31 - 1)
     action: str = Field(min_length=1, max_length=120)
+    slot: int | None = Field(None, ge=1, le=9)
 
 
 class SaveAsk(BaseModel):
@@ -272,7 +274,7 @@ class SaveAsk(BaseModel):
     template: str | None = Field(None, max_length=16)
     scene: int | None = Field(None, ge=1, le=2**31 - 1)
     half: bool = True
-    damage: SaveDamage | None = None
+    damage: SaveDamage | Annotated[list[SaveDamage], Field(min_length=1, max_length=4)] | None = None    # a list: several types
     condition: str | None = Field(None, max_length=40)       # put on a token that fails (T6.27)
     advantage: list[Annotated[int, Field(ge=1, le=2**31 - 1)]] = Field([], max_length=50)   # the GM's ticks
     source: SaveSource | None = None
@@ -887,16 +889,21 @@ def build(app) -> APIRouter:
         return DMG.Defences(), []
 
     def hurt(s, cid: int, actor: int, tok: Token, before: dict, amount: int, kind: str | None, magical: bool,
-             multiplier: float | None, looks, crit: bool = False, ko: bool = False) -> tuple[dict, int, float, list[str], list]:
+             multiplier: float | None, looks, crit: bool = False, ko: bool = False,
+             parts: list[tuple[int, str | None, bool]] | None = None) -> tuple[dict, int, float, list[str], list]:
         """Inside a write: damage (or, negative, heal) a token with HP, after its defences. Temporary HP go
         first and healing stops at the maximum; a PC's HP live on its sheet, with its death saves (T3.15,
         P3-D12). Damage to a concentrating token asks for a CON save, or ends it at 0 HP (T3.16, P3-D13).
-        Returns the token after, the amount and multiplier used, the GM's notes, and the events."""
+        `parts` are (amount, type, magical) for one hit of several types (review R18): each meets the defences by
+        itself, and what's left is dealt together. Returns the token after, the amount and multiplier used, the GM's notes, and the events."""
         notes: list[str] = []
         mult: float = 1
         if amount > 0:
             d, notes = defences(s, tok, looks)
-            amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
+            if parts:
+                amount = sum(DMG.adjust(n, k, d, m, multiplier)[0] for n, k, m in parts if n > 0)
+            else:
+                amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
         hp, temp = before["hp"], before["temp_hp"] or 0
         dealt = 0
         if amount >= 0:
@@ -3422,7 +3429,9 @@ def build(app) -> APIRouter:
         seen_now = seen_tokens(s, cid, uid) if seen_now is None else seen_now
         out = {k: v for k, v in sv.items() if k not in ("entries", "link")}
         if out.get("damage"):                   # the amount, not the monster's dice or roll (review M2)
-            out["damage"] = {k: v for k, v in out["damage"].items() if k in ("amount", "type", "magical")}
+            shown = lambda d: {k: v for k, v in d.items() if k in ("amount", "type", "magical")}
+            dmg = out["damage"]
+            out["damage"] = {**shown(dmg), **({"parts": [shown(p) for p in dmg["parts"]]} if dmg.get("parts") else {})}
         out["entries"] = []
         for e in sv["entries"]:
             t = seen_now.get(e["token"])
@@ -3463,9 +3472,17 @@ def build(app) -> APIRouter:
             st.saves = allx
             return []
 
-        def pending(x):                 # an unrolled concentration or save-ends check is kept if it can be (D8)
-            return bool(x.get("link")) and any(e["roll"] is None for e in x["entries"])
-        order = sorted(range(len(allx) - 1), key=lambda i: (pending(allx[i]), i))
+        def keep(x) -> int:
+            """What goes first: a save that's done with, then a player's spell, then the GM's own (review R8), and
+            an unrolled concentration or save-ends check last (D8)."""
+            unrolled = any(e["roll"] is None for e in x["entries"])
+            if x.get("link"):
+                return 3 if unrolled else 0
+            if not unrolled and (not (x.get("damage") or x.get("condition"))
+                                 or all(e["applied"] is not None for e in x["entries"])):
+                return 0
+            return 1 if x.get("cast") else 2
+        order = sorted(range(len(allx) - 1), key=lambda i: (keep(allx[i]), i))
         drop = set(order[:len(allx) - KEEP_SAVES])
         st.saves = [x for i, x in enumerate(allx) if i not in drop]
         return [x for i, x in enumerate(allx) if i in drop]
@@ -3483,10 +3500,23 @@ def build(app) -> APIRouter:
             e["roll"], e["success"] = {"auto": auto, "text": f"fails automatically ({auto})"}, False
         return bool(auto)
 
+    def roll_save_damage(damage: list[dict]) -> dict | None:
+        """A save's damage, its dice rolled here once for everyone in it and never a heal (review M5). One type is
+        {amount, type?, dice?, roll?, magical}; several (review R18) are those under `parts`, with their total."""
+        out = []
+        for d in damage:
+            if d.get("dice") is not None:
+                r = roll_dice(d["dice"])
+                d = {**d, "amount": max(0, r.total), "roll": r.text[:200]}
+            out.append(d)
+        if len(out) < 2:
+            return out[0] if out else None
+        return {"amount": sum(d["amount"] for d in out), "magical": all(d.get("magical") for d in out), "parts": out}
+
     def new_save(s, cid: int, actor: int, toks: list[Token], ability: str, dc: int, label: str, looks,
                  half: bool = False, damage: dict | None = None, link: dict | None = None,
                  gm_only: bool = False, tr: Tracker | None = None, condition: str | None = None,
-                 advantage: set[int] = frozenset(), cover: dict | None = None) -> tuple[dict, list]:
+                 advantage: set[int] = frozenset(), cover: dict | None = None, cast: bool = False) -> tuple[dict, list]:
         """Make and store a save; monsters roll at once (P3-D9) and a linked save settles (P3-D11). A monster
         rolls with the mode its conditions and the GM's advantage tick give it, and fails a Str or Dex save
         on its own while paralyzed, petrified, stunned or unconscious; a failure it could turn into a success
@@ -3525,6 +3555,8 @@ def build(app) -> APIRouter:
             sv["link"] = link
         if gm_only:
             sv["gm_only"] = True
+        if cast:
+            sv["cast"] = True
         evs = settle(s, cid, actor, sv, looks, tr)
         dropped = store_save(state(s, cid), sv)
         gone = [ev for old in dropped for ev in save_events(s, cid, actor, old, removed=True)]
@@ -3535,17 +3567,19 @@ def build(app) -> APIRouter:
         require_role(app, user, cid, GM)
         if body.ability not in SV.ABILITIES:
             raise HTTPException(422, f"an ability is one of {', '.join(SV.ABILITIES)}")
-        if body.damage and body.damage.type is not None and body.damage.type not in DMG.TYPES:
+        damage = body.damage if isinstance(body.damage, list) else [body.damage] if body.damage else []
+        if any(d.type is not None and d.type not in DMG.TYPES for d in damage):
             raise HTTPException(422, f"a damage type is one of {', '.join(DMG.TYPES)}")
         if (body.tokens is None) == (body.template is None) or (body.tokens is not None and not body.tokens):
             raise HTTPException(422, "pick the tokens, or a template")
-        if body.damage and (body.damage.amount is None) == (body.damage.dice is None):
-            raise HTTPException(422, "a save's damage is an amount or dice")
-        if body.damage and body.damage.dice is not None:
-            try:
-                parse_dice(body.damage.dice)
-            except DiceError as e:
-                raise HTTPException(422, f"the save's damage: {e}")
+        for d in damage:
+            if (d.amount is None) == (d.dice is None):
+                raise HTTPException(422, "a save's damage is an amount or dice")
+            if d.dice is not None:
+                try:
+                    parse_dice(d.dice)
+                except DiceError as e:
+                    raise HTTPException(422, f"the save's damage: {e}")
         if body.condition is not None and body.condition not in MO._SAVE_CONDITIONS:
             raise HTTPException(422, f"a condition is one of {', '.join(MO._SAVE_CONDITIONS)}")
         looks = Looks(cid)
@@ -3575,19 +3609,64 @@ def build(app) -> APIRouter:
             evs = []
             if body.source is not None:            # the action is spent, or the save is refused (T6.28)
                 src, _, f = monster_token(s, cid, body.source.token, looks)
-                evs += spend(s, cid, user.id, src, f, "use", body.source.action, looks)
-            dmg = None
-            if body.damage:
-                dmg = body.damage.model_dump(exclude_none=True)
-                if body.damage.dice is not None:   # rolled here, once, for everyone in the save
-                    r = roll_dice(body.damage.dice)
-                    dmg.update(amount=max(0, r.total), roll=r.text[:200])     # never a heal (review M5)
+                evs += spend(s, cid, user.id, src, f, "use", body.source.action, looks, body.source.slot)
+            dmg = roll_save_damage([d.model_dump(exclude_none=True) for d in damage])
             sv, more = new_save(s, cid, user.id, toks, body.ability, body.dc, body.label, looks, half=body.half,
                                 damage=dmg, condition=body.condition, advantage=set(body.advantage), cover=body.cover)
             return sv, evs + more
         out, evs = await db.write(save)
         await emit(cid, evs)
         return out
+
+    def cast_scene(s, cid: int, char_id: int) -> int | None:
+        """The scene a character casts on (review R7): where its token is, and with tokens on several, the scene its
+        player is shown, else the newest token's. None when it has no token."""
+        toks = s.scalars(select(Token).where(Token.campaign_id == cid, Token.character_id == char_id)
+                         .order_by(Token.id)).all()
+        if not toks:
+            return None
+        shown = shown_scene_id(s, cid, s.get(Character, char_id).owner_id)
+        return shown if shown in {t.scene_id for t in toks} else toks[-1].scene_id
+
+    def cast_tokens(s, cid: int, uid: int, gm: bool, char_id: int) -> list[dict]:
+        """The tokens a cast may be aimed at, as this caster sees them (review R7)."""
+        sid = cast_scene(s, cid, char_id)
+        if not gm:
+            return [{"id": t["id"], "name": t["name"], "hidden": False} for t in seen_tokens(s, cid, uid).values()
+                    if sid is None or t["scene"] == sid]
+        sid = sid if sid is not None else (st.scene_id if (st := s.get(TableState, cid)) else None)
+        looks = Looks(cid)
+        return [{"id": t.id, "name": full_token(s, t, looks)["name"], "hidden": bool(t.hidden)}
+                for t in s.scalars(select(Token).where(Token.scene_id == sid).order_by(Token.id))] if sid is not None else []
+
+    def cast_from(s, cid: int, uid: int, gm: bool, char_id: int, ids: list[int]) -> int | None:
+        """Check a cast's targets, each seen by the caster and all on the scene it casts on (one scene, for a caster
+        with no token), and give the caster's own token there, so its conditions count on the attack (review R12)."""
+        scenes = set()
+        for tid in ids:
+            if target_of(s, cid, uid, gm, tid) is None:
+                raise HTTPException(409, "no such target")
+            scenes.add(s.get(Token, tid).scene_id)
+        sid = cast_scene(s, cid, char_id)
+        if len(scenes) > 1 or (sid is not None and scenes - {sid}):
+            raise HTTPException(409, "a spell's targets are on the caster's scene")
+        mine = s.scalar(select(Token.id).where(Token.scene_id == sid, Token.character_id == char_id).order_by(Token.id)) \
+            if sid is not None else None
+        return mine if mine is not None and (gm or mine in seen_tokens(s, cid, uid)) else None
+    app.state.cast_tokens, app.state.cast_from = cast_tokens, cast_from
+
+    def spell_save(s, cid: int, actor: int, ids: list[int], spec: dict, gm: bool) -> list:
+        """A save a spell cast at tokens asks (T6.70), through the group-save machinery: the spell's damage is
+        rolled once here, as the GM's dice would be, and monsters roll their saves at once. The caster has
+        already been checked to see every token."""
+        looks = Looks(cid)
+        toks = [token_of(s, cid, tid) for tid in ids]
+        got = spec.get("damage")
+        dmg = roll_save_damage(got if isinstance(got, list) else [got] if got else [])
+        _, evs = new_save(s, cid, actor, toks, spec["ability"], spec["dc"], spec["label"][:80], looks,
+                          half=spec["half"], damage=dmg, cast=not gm)
+        return evs
+    app.state.spell_save = spell_save
 
     @r.post("/saves/{sid}/roll")
     async def roll_saving_throw(cid: int, sid: str, body: SaveRoll, user: User = Depends(current_user)):
@@ -3647,9 +3726,11 @@ def build(app) -> APIRouter:
                 if before is None:
                     continue
                 if dmg and before["hp"] is not None:
-                    amount = SV.damage_taken(dmg["amount"], e["success"], sv["half"])
-                    _, e["applied"], _, _, more = hurt(s, cid, user.id, tok, before, amount, dmg.get("type"),
-                                                       bool(dmg.get("magical")), None, looks)
+                    kinds = dmg.get("parts") or [dmg]             # one stored with a single type has no parts
+                    took = SV.parts_taken([p["amount"] for p in kinds], e["success"], sv["half"])
+                    parts = [(n, p.get("type"), bool(p.get("magical"))) for n, p in zip(took, kinds)]
+                    _, e["applied"], _, _, more = hurt(s, cid, user.id, tok, before, sum(took), None, False, None, looks,
+                                                       parts=parts)
                     evs += more
                 if cond and e["success"] is False:
                     evs += put_condition(s, cid, user.id, tok, cond, looks, e)

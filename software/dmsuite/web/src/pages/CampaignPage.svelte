@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, token } from "../lib/api";
   import { Table, type TableEvent } from "../lib/table";
-  import { takesMode, type AttackDamage, type CardExtra, type CardKind } from "../lib/fmt";
+  import { signed, takesMode, type AttackDamage, type CardExtra, type CardKind } from "../lib/fmt";
   import Compendium from "../components/Compendium.svelte";
   import Characters from "../components/Characters.svelte";
   import Codex from "../components/Codex.svelte";
@@ -140,7 +140,8 @@
                         });
     t.onTransient = (m) => {
       if (m.type === "point") lastPoint = { ...m, at: performance.now() };
-      if (m.type === "member") refreshMembers();      // someone joined through an invite (T6.15)
+      // someone joined through an invite (T6.15), changed role or was removed (review P10)
+      if (m.type === "member" || m.type === "member.gone") refreshMembers();
     };
     t.start();
     table = t;
@@ -217,8 +218,10 @@
 
   // a spell cast from a sheet (T6.17): the server spends the slot and rolls; the switch applies to an attack
   async function castFrom(msg: Record<string, unknown>, d20: boolean, cond?: "adv" | "dis"): Promise<string> {
-    const m: any = d20 ? modeFor("d20", "attack", cond) : {};
-    try { await table!.send({ type: "cast", ...msg, ...(m.mode ? { mode: m.mode } : {}) }); return ""; }
+    // aimed at a token, the server nets the caster's conditions itself, so they go as `own` (review R12)
+    const aimed = d20 && Array.isArray(msg.targets);
+    const m: any = d20 ? modeFor("d20", "attack", aimed ? undefined : cond) : {};
+    try { await table!.send({ type: "cast", ...msg, ...(m.mode ? { mode: m.mode } : {}), ...(aimed && cond ? { own: cond } : {}) }); return ""; }
     catch (err) { restore(m); return String(err); }
   }
 
@@ -362,6 +365,12 @@
   };
 
   // the bottom bar on a phone has room for short names (T6.14)
+  // the tabs this viewer has; a tab that goes (a GM demoted off Party) sends the page back to the table, so one
+  // tab stays in the Tab order (review P6)
+  const tabList = $derived<[string, string][]>([["table", "Table"], ["sessions", "Sessions"], ["characters", "Characters"],
+    ...(isGm ? [["party", "Party"]] as [string, string][] : []), ["codex", "Codex"],
+    ...(isGm ? [["encounters", "Encounters"]] as [string, string][] : []), ["compendium", "Compendium"]]);
+  $effect(() => { if (!tabList.some(([k]) => k === tab)) tab = "table"; });
   const SHORT: Record<string, string> = { characters: "Sheets", encounters: "Fights", compendium: "Lookup" };
   // the rules, tables, names, weather, audio and invites sit in a drawer opened from the header (T6.10)
   let screenOpen = $state(false);
@@ -428,6 +437,24 @@
   </dialog>
 {/if}
 
+<!-- damage a spell deals after it's cast (T6.72): the caster's player, whoever cast it (review R11), or a GM rolls
+     it when it happens, as often as it does. Damage that needs a hit rolls its attack first -->
+{#snippet later(e: TableEvent, sp: any)}
+  {#if sp?.later}
+    {#each [sp.later, ...(sp.later.also ?? [])] as l}
+      {@const dmg = { ...(l.type ? { type: l.type } : {}), magical: true }}
+      <span class="later small-text" data-testid="card-later-when">later: {l.expr}{l.type ? ` ${l.type}` : ""}{l.save
+        ? `, DC ${l.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when {l.when}</span>
+      {#if isGm || e.actor === myId || chars.some((x) => x.id === sp.char && x.owner === myId)}
+        <button class="small" onclick={() => l.to_hit !== undefined
+                  ? rollFrom(`d20${signed(l.to_hit)}`, `${sp.name} attack`, "attack", undefined, { damage: [{ expr: l.expr, ...dmg }] })
+                  : rollFrom(l.expr, `${sp.name} damage`, "damage", undefined, dmg)}
+                data-testid="card-later">{l.to_hit !== undefined ? "Roll attack" : "Roll damage"}</button>
+      {/if}
+    {/each}
+  {/if}
+{/snippet}
+
 {#snippet rail()}
   <RestPrompt campaign={id} changes={partyChanges} />
   <section class="talkbox panel" aria-label="Log, chat and dice">
@@ -477,6 +504,7 @@
           <span class="muted" data-testid="log-handout">shows {e.payload.to ? (e.payload.to === myId ? "you" : names.get(e.payload.to) ?? "one player") : "the table"} “{e.payload.title}”</span>
         {:else if e.type === "note"}
           <span class="muted" data-testid="log-note">{e.payload.text}</span>
+          {@render later(e, e.payload.spell)}
         {:else if e.type === "initiative.changed"}
           <span class="turn" data-testid="log-turn">round {e.payload.round}: {e.payload.turn}'s turn</span>
         {:else if e.type === "roll" && e.payload.card}
@@ -503,6 +531,7 @@
             {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
             {#if c.dc}<span class="tag" data-testid="card-dc">DC {c.dc} {String(c.dc_type ?? "").toUpperCase()} save</span>{/if}
             {#if c.spell?.concentration}<span class="tag" title="concentration">concentrating</span>{/if}
+            {@render later(e, c.spell)}
             {#if c.result}<span class="tag" data-testid="card-result">{c.result}</span>{/if}
             <span class="muted">{e.payload.text}</span>
             {#if c.kind === "damage" && c.target_id}
@@ -597,9 +626,8 @@
       <span class="status" class:ok={status === "open"} data-testid="status">{status}</span>
     </div>
     <!-- on phones this is a bar along the bottom of the screen (T6.14) -->
-    <div role="tablist" aria-label="Campaign" class="tabs" tabindex="-1" onkeydown={tabKeys} data-testid="campaign-tabs">
-      {#each [["table", "Table"], ["sessions", "Sessions"], ["characters", "Characters"], ...(isGm ? [["party", "Party"]] : []),
-               ["codex", "Codex"], ...(isGm ? [["encounters", "Encounters"]] : []), ["compendium", "Compendium"]] as [k, l] (k)}
+    <div role="tablist" aria-label="Campaign" class="tabs" class:many={tabList.length > 5} tabindex="-1" onkeydown={tabKeys} data-testid="campaign-tabs">
+      {#each tabList as [k, l] (k)}
         <button role="tab" id={`ctab-${k}`} aria-selected={tab === k} aria-controls="campaign-panel" tabindex={tab === k ? 0 : -1}
                 onclick={() => (tab = k as any)} data-testid={`tab-${k}`}><span class="lbl-long">{l}</span><span class="lbl-short" aria-hidden="true">{SHORT[k] ?? l}</span>{#if k === "table" && unread}<span class="chip unread" aria-label={`${unread} new`} data-testid="unread">{unread}</span>{/if}</button>
       {/each}
@@ -774,6 +802,7 @@
   .nat.hit::before { content: "★ "; }
   .nat.bad::before { content: "☠ "; }
   .card .why { display: block; color: var(--muted); font-style: italic; }
+  .later { display: block; color: var(--muted); }
   .short, .lbl-short { display: none; }
   @media (max-width: 1100px) {
     .long { display: none; }
@@ -836,6 +865,9 @@
     .tabs > button[role="tab"] { position: relative; flex: 1 0 auto; min-width: 3.4rem; min-height: 3.25rem; font-size: var(--fs-sm);
                                  box-shadow: inset 0 3px 0 transparent; padding: 0 var(--s2); }
     .tabs > button[role="tab"][aria-selected="true"] { box-shadow: inset 0 3px 0 var(--brass); color: var(--brass); }
+    /* the DM's seven share the bar without scrolling it (review P5) */
+    .tabs.many { overflow-x: hidden; }
+    .tabs.many > button[role="tab"] { flex: 1 1 0; min-width: 0; padding: 0 1px; font-size: var(--fs-cap); letter-spacing: -0.01em; }
     :global(body:has(.campaign)) { padding-bottom: calc(3.5rem + env(safe-area-inset-bottom)); }
     .toasts, .toasts.beside-rail { bottom: calc(3.25rem + var(--s3)); }
     .turn-banner { font-size: var(--fs-base); padding: var(--s1) var(--s3); }

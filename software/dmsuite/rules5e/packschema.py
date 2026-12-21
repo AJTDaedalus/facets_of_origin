@@ -126,7 +126,43 @@ def _requires(r) -> bool:
 def _option(o) -> bool:
     return isinstance(o, str) or (isinstance(o, dict) and isinstance(o.get("name"), str)
                                   and ("slug" not in o or isinstance(o["slug"], str))
-                                  and ("requires" not in o or _requires(o["requires"])))
+                                  and ("requires" not in o or _requires(o["requires"]))
+                                  and ("desc" not in o or _text(o["desc"])))
+
+
+# An option's `effect` (T6.73, T6.74): what a picked fighting style or maneuver does, as fields the sheet reads.
+# armored_ac and ranged_to_hit are bonuses (Defense, Archery), one_hand_damage a bonus to one-handed melee
+# damage (Dueling), offhand_mod adds the ability modifier to off-hand damage (Two-Weapon Fighting),
+# reroll_below rerolls two-handed damage dice under it once (Great Weapon Fighting), reaction makes the option
+# a reaction reminder (with needs_shield for Protection), and spends names the resource a maneuver uses, with
+# adds saying where its die goes.
+EFFECT_ADDS = ("attack", "damage", "roll")
+EFFECT_KEYS = frozenset({"armored_ac", "ranged_to_hit", "one_hand_damage", "offhand_mod", "reroll_below", "reaction",
+                         "needs_shield", "spends", "adds"})
+
+
+def _effect(at: str, e) -> list[str]:
+    if not isinstance(e, dict):
+        return [f"{at}.effect must be a mapping, such as {{spends: tactic-dice, adds: damage}}"]
+    out = []
+    for k in ("armored_ac", "ranged_to_hit", "one_hand_damage"):
+        if k in e and not (_int(e[k]) and 0 <= e[k] <= 10):
+            out.append(f"{at}.effect.{k} must be a whole number from 0 to 10")
+    if "reroll_below" in e and not (_int(e["reroll_below"]) and 2 <= e["reroll_below"] <= 6):
+        out.append(f"{at}.effect.reroll_below must be a whole number from 2 to 6")
+    for k in ("offhand_mod", "reaction", "needs_shield"):
+        if k in e and not isinstance(e[k], bool):
+            out.append(f"{at}.effect.{k} must be true or false")
+    if "spends" in e:
+        rid = e["spends"]
+        if not (isinstance(rid, str) and rid and len(rid) <= 40 and all(c.isalnum() or c == "-" for c in rid)
+                and rid == rid.lower()):
+            out.append(f"{at}.effect.spends must be a resource id (lowercase letters, digits and dashes)")
+        if e.get("adds", "roll") not in EFFECT_ADDS:
+            out.append(f"{at}.effect.adds must be one of {', '.join(EFFECT_ADDS)}")
+    elif "adds" in e:
+        out.append(f"{at}.effect.adds goes with spends")
+    return out
 
 
 def _feature(i: int, f) -> list[str]:
@@ -154,6 +190,10 @@ def _feature(i: int, f) -> list[str]:
                 out.append(f"{at}.choose.count must be a number or a table by level")
             if not (isinstance(ch.get("options"), list) and ch["options"] and all(_option(o) for o in ch["options"])):
                 out.append(f"{at}.choose.options must list the options (names, or slug and name)")
+            else:
+                for j, o in enumerate(ch["options"], 1):
+                    if isinstance(o, dict) and "effect" in o:
+                        out += _effect(f"{at}.choose.options[{j}]", o["effect"])
     return out
 
 
@@ -336,7 +376,7 @@ EXTENSION_KEYS = {"subclass": {"spells_by_level"}, "magic-item": {"attunement", 
                   "feat": {"prerequisite"}, "background": {"language_choices"}}
 FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose", *FEATURE_FLAGS})
 CHOOSE_KEYS = frozenset({"count", "options", "type"})
-OPTION_KEYS = frozenset({"name", "slug", "requires"})
+OPTION_KEYS = frozenset({"name", "slug", "requires", "effect", "desc"})
 RESOURCE_KEYS = frozenset({"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"})
 PREPARES_KEYS = frozenset({"ability", "divisor"})
 BONUS_OPTION_KEYS = frozenset({"choose", "from", "amount", "type"})       # `type` is in the SRD's own shape
@@ -410,6 +450,8 @@ def unknown_keys(kind: str, data: dict) -> list[str]:
                 for j, o in enumerate(ch.get("options") or [] if isinstance(ch.get("options"), list) else [], 1):
                     if isinstance(o, dict):
                         out += unknown(o, OPTION_KEYS, f"features[{i}].choose.options[{j}]: ")
+                        if isinstance(o.get("effect"), dict):
+                            out += unknown(o["effect"], EFFECT_KEYS, f"features[{i}].choose.options[{j}].effect: ")
         for i, r in enumerate(data.get("resources") or [] if isinstance(data.get("resources"), list) else [], 1):
             if isinstance(r, dict):
                 out += unknown(r, RESOURCE_KEYS, f"resources[{i}]: ")

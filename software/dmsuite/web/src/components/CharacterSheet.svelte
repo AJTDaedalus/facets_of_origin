@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api } from "../lib/api";
+  import { api, ApiError } from "../lib/api";
   import { ask } from "../lib/confirm.svelte";
   import { DAMAGE_TYPES, signed, type CardKind, type Caster, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
@@ -23,7 +23,7 @@
     if (forId === id) c = got;                     // ignore a late answer for a character no longer shown
   }
   // Switching characters clears the sheet first, so no edit can be made against the old one (review H10).
-  $effect(() => { const forId = id; c = null; preview = null; castFor = null; load(forId); });
+  $effect(() => { const forId = id; c = null; preview = null; castFor = null; armed = ""; useKeys = {}; load(forId); });
   // The server changed a sheet (a rest, a spend, a cast, a level): read it again, after any edit in flight (T6.18).
   let seen: number | null = null;
   $effect(() => {
@@ -94,6 +94,48 @@
   const withMode = (m: Mode, extra: object = {}) => (m?.mode ? { ...extra, mode: m.mode } : extra);
   const r = (expr: string, label: string, kind?: CardKind, m?: Mode) =>
     roll(expr, `${s.name}: ${label}`, kind, undefined, withMode(m) as any);
+  // a maneuver (T6.74) picked for the next attack or damage roll: the server spends its die first, then the
+  // die rides on the roll; a maneuver whose die stands alone rolls on its own card
+  let armed = $state<string>("");
+  const armedM = $derived((d?.maneuvers ?? []).find((m: any) => m.slug === armed) ?? null);
+  // one tap spends one die at most (review R6): `spending` is set before anything is awaited, so a second tap does
+  // nothing, and each use has a key the server takes once, kept for a new try when the answer didn't arrive
+  let spending = $state(false);
+  let useKeys: Record<string, string> = {};
+  async function spendManeuver(m: any): Promise<boolean> {
+    const forId = id;
+    const key = (useKeys[m.slug] ??= Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""));
+    error = "";
+    try {
+      const got = await api("POST", `/api/campaigns/${campaign}/characters/${forId}/maneuvers/${m.slug}`, { key });
+      if (forId === id) { c = got; delete useKeys[m.slug]; }        // a sheet opened meanwhile stays as it is
+      return true;
+    } catch (err) {
+      if (forId === id) {
+        error = (err as Error).message;
+        if (err instanceof ApiError) { delete useKeys[m.slug]; load(forId).catch(() => {}); }
+      }
+      return false;
+    }
+  }
+  async function rollWith(kind: "attack" | "damage", expr: string, label: string, go: (e: string, l: string) => unknown) {
+    if (spending) return;
+    const m = armedM, forId = id;
+    if (!m || m.adds !== kind || !m.die) { go(expr, label); return; }
+    spending = true;
+    armed = "";
+    try {
+      if (await spendManeuver(m)) go(`${expr}+1${m.die}`, `${label} + ${m.name}`);
+      else if (forId === id && m.left > 0) armed = m.slug;            // refused: ready still, for another try
+    } finally { spending = false; }
+  }
+  async function maneuverAlone(m: any) {
+    if (spending) return;
+    const who = s.name;
+    spending = true;
+    try { if (await spendManeuver(m)) roll(`1${m.die ?? "d6"}`, `${who}: ${m.name}`, "check"); }
+    finally { spending = false; }
+  }
   const typed = (a: any) => ({ ...(a.damage_type ? { type: a.damage_type } : {}), ...(a.magical ? { magical: true } : {}) });
   const skillName = (k: string) => k.replace(/-/g, " ");
   const am = $derived<Mode>(d?.roll_modes?.attack);
@@ -169,12 +211,32 @@
       out.push({ key: "pact", text: `Pact slot, level ${d.pact.level} (${pfree} free)` });
     return out;
   });
-  function startCast(sp: any) {
+  // targets (T6.70): tokens on the caster's scene that they can see, up to the spell's count for the slot
+  let aimTokens = $state<{ id: number; name: string; hidden?: boolean }[]>([]);
+  let aim = $state<Record<number, number>>({});                // token id -> times picked (beams and darts repeat)
+  let grows = $state("");                                      // the damage a higher slot raises, by choice (review R18)
+  const aimsAt = (sp: any) => !!sp.aims;
+  const castLevel = $derived(!castFor ? 0 : castPick === "pact" ? d.pact.level
+    : /^\d+$/.test(castPick) ? Number(castPick) : castFor.level);
+  const aimMax = $derived(castFor ? Number(castFor.targets?.[String(castLevel)] ?? castFor.targets?.[String(castFor.level)] ?? 1) : 0);
+  const aimCount = $derived(Object.values(aim).reduce((a, b) => a + b, 0));
+  const aimList = () => Object.entries(aim).flatMap(([t, n]) => Array(n).fill(Number(t)));
+  async function loadAim() {
+    try {
+      aimTokens = await api("GET", `/api/campaigns/${campaign}/characters/${id}/targets`);     // on the caster's scene (review R7)
+    } catch { aimTokens = []; }
+  }
+  async function startCast(sp: any) {
     castError = "";
-    if (sp.level === 0) { doCast(sp, {}); return; }
+    aim = {};
+    grows = sp.grows?.[0] ?? "";
+    if (sp.level === 0) {
+      if (aimsAt(sp)) await loadAim(); else aimTokens = [];
+      if (!aimTokens.length) { doCast(sp, {}); return; }
+    } else if (aimsAt(sp)) await loadAim(); else aimTokens = [];
     castFor = sp;
     queueMicrotask(() => {
-      castPick = slotOptions[0]?.key ?? (sp.ritual_ok ? "ritual" : "");
+      castPick = sp.level === 0 ? "cantrip" : slotOptions[0]?.key ?? (sp.ritual_ok ? "ritual" : "");
       castDlg?.showModal();
     });
   }
@@ -183,7 +245,10 @@
     casting = true;
     castError = "";
     const d20 = !!sp.attack && !how.ritual;
-    const why = await cast({ char: id, spell: sp.slug, ...how }, d20, d20 ? (am?.mode ?? undefined) : undefined);
+    const targets = castFor ? aimList() : [];
+    const why = await cast({ char: id, spell: sp.slug, ...how, ...(targets.length ? { targets } : {}),
+                             ...(castFor?.grows && castLevel > sp.level ? { grows } : {}) }, d20,
+                           d20 ? (am?.mode ?? undefined) : undefined);
     casting = false;
     if (why) { castError = why; if (!castFor) error = why; return; }
     castFor = null;
@@ -191,7 +256,7 @@
     queue = queue.then(() => load(id));
   }
   const castHow = (pick: string) => pick === "ritual" ? { ritual: true } : pick === "pact" ? { pact: true }
-    : pick === "free" ? {} : { level: Number(pick) };
+    : pick === "free" || pick === "cantrip" ? {} : { level: Number(pick) };
 
   // --- the player's own resources, and weapons ------------------------------------------------------------
   let resName = $state("");
@@ -359,17 +424,52 @@
         {#each d.attacks as a}
           <div class="line atk">
             <span class="name">{a.name}</span>
-            <button class="small" onclick={() => roll(`d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`, "attack", undefined,
-                                                      withMode(am, { damage: [{ expr: a.damage, ...typed(a) }] }) as any)}
+            <button class="small" onclick={() => rollWith("attack", `d20${signed(a.to_hit)}`, `${s.name}: ${a.name} attack`,
+                                                          (e, l) => roll(e, l, "attack", undefined, withMode(am, { damage: [{ expr: a.damage, ...typed(a) }] }) as any))}
                     aria-label={`${a.name} attack ${signed(a.to_hit)}${am?.why ? `, ${modeShort(am)}` : ""}`}
                     data-testid={`atk-${a.slug}`}>{signed(a.to_hit)}{#if am?.why}<span class="why" title={modeWord(am)}>{modeShort(am)}</span>{/if}</button>
-            <button class="small ghost" onclick={() => roll(a.damage, `${s.name}: ${a.name} damage`, "damage", undefined, typed(a))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
+            <button class="small ghost" onclick={() => rollWith("damage", a.damage, `${s.name}: ${a.name} damage`,
+                                                                (e, l) => roll(e, l, "damage", undefined, typed(a)))} data-testid={`dmg-${a.slug}`}>{a.damage} {a.damage_type}</button>
             {#if d.versatile?.[a.slug]}
-              <button class="small ghost" title="Two-handed (versatile)" onclick={() => roll(d.versatile[a.slug], `${s.name}: ${a.name} damage (two hands)`, "damage", undefined, typed(a))}
+              <button class="small ghost" title="Two-handed (versatile)" onclick={() => rollWith("damage", d.versatile[a.slug], `${s.name}: ${a.name} damage (two hands)`,
+                                                                                                   (e, l) => roll(e, l, "damage", undefined, typed(a)))}
                       data-testid={`atk-vers-${a.slug}`}>{d.versatile[a.slug]} two hands</button>
             {/if}
+            {#if a.offhand}
+              <button class="small ghost" title="The off-hand attack's damage, a bonus action" onclick={() => rollWith("damage", a.offhand, `${s.name}: ${a.name} damage (off hand)`,
+                                                                                                         (e, l) => roll(e, l, "damage", undefined, typed(a)))}
+                      data-testid={`atk-off-${a.slug}`}>{a.offhand} off hand</button>
+            {/if}
+            {#if a.notes?.length}<span class="notes small-text" data-testid={`atk-notes-${a.slug}`}>{a.notes.join("; ")}</span>{/if}
           </div>
         {/each}
+        {#if d.maneuvers?.length}
+          <!-- maneuvers (T6.74): pick one for the next attack or damage roll, or use one whose die stands alone -->
+          <div class="maneuvers" data-testid="sheet-maneuvers">
+            <h5 class="sub">Maneuvers</h5>
+            {#each d.maneuvers as m (m.slug)}
+              <div class="line" data-testid={`man-${m.slug}`}>
+                <span class="name" title={m.text}>{m.name}</span>
+                <span class="muted small-text">{m.die ?? ""} {m.adds === "attack" ? "on an attack roll" : m.adds === "damage" ? "on a damage roll" : "on its own"}</span>
+                {#if m.adds === "roll"}
+                  <button class="small ghost" disabled={!m.left || spending} onclick={() => maneuverAlone(m)} data-testid={`man-use-${m.slug}`}>Use</button>
+                {:else}
+                  <button class="small ghost" class:armed={armed === m.slug} aria-pressed={armed === m.slug} disabled={spending || (!m.left && armed !== m.slug)}
+                          onclick={() => (armed = armed === m.slug ? "" : m.slug)} data-testid={`man-arm-${m.slug}`}>{armed === m.slug ? "Ready" : "Add"}</button>
+                {/if}
+              </div>
+            {/each}
+            <p class="muted small-text" data-testid="man-left">{d.maneuvers[0].resource_name}: {d.maneuvers[0].left} left{armedM ? `. ${armedM.name} goes on the next ${armedM.adds} roll made from this sheet, not on the log's Damage button` : ""}</p>
+          </div>
+        {/if}
+        {#if d.reactions?.length}
+          <div class="reactions" data-testid="sheet-reactions">
+            <h5 class="sub">Reactions</h5>
+            {#each d.reactions as rx}
+              <p class="small-text" class:muted={!rx.ready}><b>{rx.name}.</b> {rx.text}{#if !rx.ready} <span class="chip">needs {rx.needs}</span>{/if}</p>
+            {/each}
+          </div>
+        {/if}
         <details class="add" ontoggle={(e) => (e.target as HTMLDetailsElement).open && loadWeapons()}>
           <summary class="small-text">Add or remove a weapon</summary>
           {#each s.weapons as w, i}
@@ -799,6 +899,7 @@
       <form method="dialog" class="stack" onsubmit={(e) => { e.preventDefault(); if (castPick) doCast(castFor, castHow(castPick)); }}>
         <h3 id="cast-title">Cast {castFor.name}</h3>
         <p class="muted small-text">{levelName(castFor.level)}{castFor.concentration ? ", concentration" : ""}{castFor.attack ? ", spell attack" : ""}{castFor.dc ? `, ${castFor.dc.toUpperCase()} save` : ""}</p>
+        {#if castFor.level > 0}
         <fieldset class="stack">
           <legend>Slot</legend>
           {#each slotOptions as o (o.key)}
@@ -809,9 +910,35 @@
           {/if}
           {#if !slotOptions.length && !castFor.ritual_ok}<p class="muted">No free slot.</p>{/if}
         </fieldset>
+        {/if}
+        {#if castFor.grows && castLevel > castFor.level}
+          <label>The higher slot raises <select bind:value={grows} data-testid="cast-grows">
+            {#each castFor.grows as t}<option value={t}>the {t} damage</option>{/each}</select></label>
+        {/if}
+        {#if aimTokens.length}
+          <fieldset class="stack aim" data-testid="cast-targets">
+            <legend>Targets <span class="muted small-text" data-testid="cast-target-count">{aimCount} of {aimMax >= 50 ? "any number" : aimMax}{castFor.repeat ? `, a creature may take more than one ${castFor.slug === "magic-missile" ? "dart" : "beam"}` : ""}</span></legend>
+            {#each aimTokens as t (t.id)}
+              {#if castFor.repeat}
+                <label class="row"><input type="number" class="count" min="0" max={aimMax} value={aim[t.id] ?? 0}
+                       aria-label={`${castFor.slug === "magic-missile" ? "Darts" : "Beams"} at ${t.name}`} data-testid={`cast-target-${t.id}`}
+                       oninput={(e) => { const n = Math.max(0, Math.floor(Number((e.target as HTMLInputElement).value) || 0));
+                                         aim = { ...aim, [t.id]: n }; }} /> {t.name}{t.hidden ? " (hidden)" : ""}</label>
+              {:else}
+                <label><input type="checkbox" checked={!!aim[t.id]} disabled={!aim[t.id] && aimCount >= aimMax}
+                       data-testid={`cast-target-${t.id}`}
+                       onchange={(e) => { const { [t.id]: _, ...rest } = aim; aim = (e.target as HTMLInputElement).checked ? { ...rest, [t.id]: 1 } : rest; }} />
+                  {t.name}{t.hidden ? " (hidden)" : ""}</label>
+              {/if}
+            {/each}
+            <p class="muted small-text">{castFor.attack ? "An attack roll for each pick, against its AC." : castFor.asks
+              ? "Each pick makes the save, and any damage is rolled once." : "Each pick gets its own card."}
+              With none picked, the card goes to the log.</p>
+          </fieldset>
+        {/if}
         {#if castError}<p class="error" data-testid="cast-error">{castError}</p>{/if}
         <div class="row">
-          <button class="primary" disabled={!castPick || casting} data-testid="cast-go">Cast</button>
+          <button class="primary" disabled={!castPick || casting || aimCount > aimMax} data-testid="cast-go">Cast</button>
           <button type="button" class="ghost" onclick={() => castDlg?.close()} data-testid="cast-cancel">Cancel</button>
         </div>
       </form>
@@ -830,6 +957,9 @@
 <style>
   .sheet { display: flex; flex-direction: column; gap: 0.75rem; }
   .ready { color: var(--verdigris); font-weight: 600; }
+  .atk .notes { flex-basis: 100%; color: var(--muted); }
+  .armed { border-color: var(--brass); color: var(--brass); }
+  .aim .count { width: 3.5rem; }
   .alert { position: sticky; top: var(--s2); z-index: 5; display: flex; gap: var(--s2); align-items: center;
            justify-content: space-between; background: var(--raised); border: 1px solid var(--blood); color: var(--blood);
            border-radius: var(--r-panel); padding: var(--s2) var(--s3); box-shadow: var(--shadow-float); }

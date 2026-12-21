@@ -4,12 +4,13 @@
   // (the GM can roll for anyone), and the GM applies the damage: in full on a failure, by half on a success.
   import { untrack } from "svelte";
   import { api } from "../lib/api";
-  import { COVERS, DAMAGE_TYPES, type Cover } from "../lib/fmt";
+  import { COVERS, DAMAGE_TYPES, ordinal, type Cover } from "../lib/fmt";
 
   let { campaign, isGm, saves, tokens, templates, scene, changed, prefill = null }:
     { campaign: number; isGm: boolean; saves: any[]; tokens: any[]; templates: any[]; scene: number | null;
       changed: () => void;
-      /** a save from a monster's action (T6.27): ability, dc, label, dice, type, half, condition, source */
+      /** a save from a monster's action (T6.27): ability, dc, label, dice, type, `more` types of damage ({dice, type}),
+       *  magical, half, condition, source */
       prefill?: Record<string, any> | null } = $props();
   const CONDITIONS = ["blinded", "charmed", "deafened", "frightened", "grappled", "incapacitated", "invisible",
                       "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
@@ -24,23 +25,26 @@
   let picked = $state<number[]>([]);
   let amount = $state<string | number | null>(null);         // a number, or dice the server rolls (T6.27)
   let dtype = $state("");
+  let more = $state<{ amount: string; type: string }[]>([]);     // the other types a spell deals (review R18), up to three
+  let magical = $state(false);                                   // from a spell, for what resists only nonmagical damage
   let half = $state(true);
   let condition = $state("");
   let adv = $state<number[]>([]);
   let cover = $state<Record<number, Cover | "">>({});          // per token, on a Dex save (T6.29)
-  let source = $state<{ token: number; action: string } | null>(null);
+  let source = $state<{ token: number; action: string; slot?: number } | null>(null);
   let formEl: HTMLElement | undefined = $state();
   $effect(() => {
     const p = prefill;
     if (!p) return;
     untrack(() => {
       ability = p.ability ?? "dex"; dc = p.dc ?? 13; label = p.label ?? ""; amount = p.dice ?? null;
-      dtype = p.type ?? ""; half = !!p.half; condition = p.condition ?? ""; source = p.source ?? null;
+      dtype = p.type ?? ""; magical = !!p.magical;
+      more = (p.more ?? []).map((x: any) => ({ amount: x.dice ?? "", type: x.type ?? "" })); half = !!p.half; condition = p.condition ?? ""; source = p.source ?? null;
       picked = []; adv = []; cover = {}; from = ""; asking = true;
       queueMicrotask(() => formEl?.scrollIntoView({ block: "nearest" }));
     });
   });
-  function close() { asking = false; source = null; condition = ""; adv = []; cover = {}; }
+  function close() { asking = false; source = null; condition = ""; more = []; magical = false; adv = []; cover = {}; }
   let mode = $state<Record<string, string>>({});          // per save card (review C14)
   // a picked token or template that has gone is dropped, so Ask doesn't send a stale id (review C14)
   $effect(() => {
@@ -57,8 +61,10 @@
   function ask() {
     const body: Record<string, unknown> = { ability, dc: Number(dc), label, half };
     if (from) { body.template = from; body.scene = scene; } else body.tokens = picked;
-    const dmg = String(amount ?? "").trim();
-    if (dmg) body.damage = { ...(/^\d+$/.test(dmg) ? { amount: Number(dmg) } : { dice: dmg }), ...(dtype ? { type: dtype } : {}) };
+    const dmgs = [{ amount, type: dtype }, ...more].map((x) => ({ n: String(x.amount ?? "").trim(), type: x.type })).filter((x) => x.n)
+      .map((x) => ({ ...(/^\d+$/.test(x.n) ? { amount: Number(x.n) } : { dice: x.n }), ...(x.type ? { type: x.type } : {}),
+                     ...(magical ? { magical: true } : {}) }));
+    if (dmgs.length) body.damage = dmgs.length > 1 ? dmgs : dmgs[0];
     if (condition) body.condition = condition;
     const advIds = adv.filter((x) => from || picked.includes(x));
     if (advIds.length && !from) body.advantage = advIds;
@@ -71,6 +77,9 @@
   const applyAll = (sid: string) => run(() => api("POST", `${base()}/${sid}/apply`));
   const resist = (sid: string, tid: number) => run(() => api("POST", `${base()}/${sid}/legendary`, { token: tid }));
   const dismiss = (sid: string) => run(() => api("DELETE", `${base()}/${sid}`));
+  // "28 fire", or "13 fire + 12 radiant" for a save with several types; the dice are for GMs
+  const burns = (dmg: any) => (dmg.parts ?? [dmg]).map((p: any) =>
+    `${p.amount}${p.type ? ` ${p.type}` : ""}${isGm && p.dice ? ` (${p.dice})` : ""}`).join(" + ");
   const pending = (sv: any) => sv.entries.some((e: any) => e.roll === null);
 </script>
 
@@ -110,11 +119,21 @@
           <select bind:value={dtype} aria-label="Damage type" data-testid="save-dtype"><option value="">untyped</option>{#each DAMAGE_TYPES as t}<option value={t}>{t}</option>{/each}</select>
           <label><input type="checkbox" bind:checked={half} data-testid="save-half" /> half on a success</label>
         </div>
+        {#each more as m, i}
+          <div class="row">
+            <label>and <input type="text" inputmode="text" bind:value={m.amount} size="6" aria-label={`Damage ${i + 2}`}
+                              data-testid={`save-damage-${i + 2}`} /></label>
+            <select bind:value={m.type} aria-label={`Damage type ${i + 2}`} data-testid={`save-dtype-${i + 2}`}><option value="">untyped</option>{#each DAMAGE_TYPES as t}<option value={t}>{t}</option>{/each}</select>
+          </div>
+        {/each}
+        {#if more.length < 3 && String(amount ?? "").trim()}
+          <button class="small ghost" onclick={() => (more = [...more, { amount: "", type: "" }])} data-testid="save-damage-add">Another damage type</button>
+        {/if}
         <div class="row">
           <label>on a failure <select bind:value={condition} data-testid="save-condition"><option value="">no condition</option>
             {#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select></label>
         </div>
-        {#if source}<p class="muted" data-testid="save-source">Asking it uses {source.action}.</p>{/if}
+        {#if source}<p class="muted" data-testid="save-source">Asking it uses {source.action.replace(/^spell:/, "")}{source.slot ? ` with a ${ordinal(source.slot)}-level slot` : ""}.</p>{/if}
         <div class="row">
           <button class="small" onclick={ask} disabled={!from && !picked.length} data-testid="save-ask">Ask</button>
           <button class="small ghost" onclick={close}>Cancel</button>
@@ -125,7 +144,7 @@
   {#each saves as sv (sv.id)}
     <div class="panel small-text" data-testid="save-card">
       <div class="row"><b class="grow">{sv.label || "Save"}: {sv.ability.toUpperCase()} DC {sv.dc}</b>
-        {#if sv.damage}<span class="muted" data-testid="save-dmg">{sv.damage.amount}{sv.damage.type ? ` ${sv.damage.type}` : ""}{isGm && sv.damage.dice ? ` (${sv.damage.dice})` : ""}{sv.half ? ", half on a success" : ""}</span>{/if}
+        {#if sv.damage}<span class="muted" data-testid="save-dmg">{burns(sv.damage)}{sv.half ? ", half on a success" : ""}</span>{/if}
         {#if sv.condition}<span class="tag" data-testid="save-cond">{sv.condition} on a failure</span>{/if}
       </div>
       {#each sv.entries as e (e.token)}

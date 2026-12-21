@@ -172,6 +172,20 @@
   // the DM's rail folds away to give the map the room (T6.10); below 1100 px it's a drawer, shut at first (T6.14)
   const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 1100px)").matches;
   let railFolded = $state(narrow());
+  // crossing 1100 px (a tablet turned, a window resized) folds or opens the rail again (review P8)
+  $effect(() => {
+    if (typeof matchMedia !== "function") return;
+    const mq = matchMedia("(max-width: 1100px)");
+    const on = (e: MediaQueryListEvent) => { railFolded = e.matches; };
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  });
+  // Escape shuts the rail when it's a drawer over the map, unless a dialog takes the key first (review P8, P9)
+  function railKey(ev: KeyboardEvent) {
+    if (ev.key !== "Escape" || railFolded || !narrow() || ev.defaultPrevented || document.querySelector("dialog[open]")) return;
+    railFolded = true;
+    document.querySelector<HTMLElement>('[data-testid="rail-fold"]')?.focus();
+  }
 
   // the view box, in map pixels
   let vx = $state(0), vy = $state(0), vw = $state(1), vh = $state(1);
@@ -598,7 +612,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={(e) => { keydown(e); railKey(e); }} />
 <div class="tablegrid" class:gm-grid={isGm} class:folded={railFolded}>
   {#if isGm}
     <aside class="leftrail" aria-label="The DM's tools">
