@@ -328,7 +328,7 @@ surprise toggle exist from 6.3a and 6.3b; the rows build on them and don't rebui
 | T6.48 | Undo damage and healing | The GM, or the player who applied it to their own PC, can undo the last damage or healing applied to a token, including one applied from a damage card (which can then be applied again). The server restores HP, temporary HP, death saves, and the conditions and concentration the change caused (falling unconscious, a knock-out, concentration lost at 0), and drops a concentration save it asked for that hasn't been rolled. It keeps the last five changes per token, refuses an undo after any newer change to that token with the reason, and logs each undo (to the GMs for a monster). Tests for each kind of change, the refusals, who may undo, and that players learn nothing of a monster's history |
 | T6.49 | The 6.8 flow | `test_phase6_combat_open` adds a lair creature to the initiative and uses a lair action on 20, spends a recharge attack from the stat block and sees it recharge at the turn start, starts a fight with the monsters sneaking and checks what the GM and a player see, and undoes damage applied from a card, with screenshots looked at |
 
-- T6.45–T6.49 on `feat/dmsuite-p6-combat-open`.
+- T6.45–T6.49 merged as #82 after review H1–H13.
 
 ## 6.9 Timers, packs and importer loose ends
 
@@ -345,7 +345,23 @@ re-run reports shares, never names or text from the books.
 | T6.59 | Class lists the layout text loses | For a PDF, the spell import also reads `pdftotext -raw` and takes classes from its lists for spells the layout text left without one. Whether OCR (`pdfimages` and `tesseract`) is needed is checked on the owner's books; OCR is adopted only if it recovers lists the text layer lacks, and only when the tools are installed. Tests on invented raw text |
 | T6.60 | The private re-run | The subclass packs, and the spell pack of the book whose lists the layout text lost, are imported again (`--replace` only for importer-made packs) and COVERAGE.md is updated. The LOG gives shares only |
 
-- T6.55–T6.60 on `feat/dmsuite-p6-loose-ends`.
+- T6.55–T6.60 merged as #83 after review J1–J11.
 - Review J (`docs/REVIEW_dmsuite_p6_loose_ends.md`) fixed on the same branch. T6.56's nested shapes are the
   ones listed; a race's `ability_bonuses` items, a feat's `prerequisites` and `ability_increase`, a spell's
   or monster's nested objects and a subclass's `spells_by_level` aren't checked for unknown keys (J8).
+
+## 6.10 Monster and cleanup tail
+
+What the 6.8 review left as pre-existing or out of scope (`docs/REVIEW_dmsuite_p6_combat_open.md` H7, H12 and
+H13), and the monster spell slots 6.3a left uncounted. Surprise exemptions come from structured keys on class
+features and feats (P6-D8), never from matching their text. Monster content in tests is SRD 5.1 or invented.
+
+| # | Task | Done when |
+|---|---|---|
+| T6.61 | Creatures that can't be surprised | A class feature or a feat can carry `no_surprise: true` (pack schema, and the unknown-key list), and a PC whose derived sheet has one is never marked surprised, by rolled surprise or by the GM's side toggle; the GM's surprise line names who was exempt and why. SRD 5.1 Feral Instinct is set from structured data on the SRD feature: advantage on initiative (on the sheet's button and on the tracker's roll, which now uses the sheet's initiative bonus), and a surprised barbarian's first turn isn't skipped but carries a note that raging first lets them act. Tests: a fixture feat, a pack class feature, a level 7 SRD barbarian, the manual toggle, and players learning nothing of the monsters |
+| T6.62 | Rests recharge monsters | A short rest, for the party (`POST /rest`) or for one token (`op: short_rest`), readies spent recharge actions and gives back uses that recharge after a short or long rest (the SRD's `usage.rest_types`, or a pack's name). A long rest, for the party or one token, also gives back per-day uses, legendary resistance and spell slots. Tests on SRD 5.1 monsters (octopus, boar, adult red dragon, mage) and the token panel's buttons |
+| T6.63 | Monster spell slots | A monster whose spellcasting trait has `slots` (the SRD shape) shows slot pips by level in its stat block and the token panel. Casting a slotted spell from the block spends a slot of its level (or a higher one picked to upcast), a level with none left is refused with the reason, and a slot can be given back. Cantrips cost nothing; innate per-day spells keep their counters. Only a long rest restores slots (2014 rules). Slot state lives in `monster_state`, so players get none of it; leak tests for slots and recharge state over the socket, REST `/events` and the backlog |
+| T6.64 | Deleting a campaign | The campaign's DM (or an admin) can delete it with its title typed to confirm. Every row keyed to it goes: the tables with a `campaign_id`, rows keyed through its scenes, and every `KeyValue` row under a campaign prefix (undo history, timers, clock, calendar, weather, rest, macros, journals, session ticks and recaps, audio). Open sockets for it close. Its folder and asset files stay on disk. A test walks every table for leftover rows, and a source scan fails when a new campaign `KeyValue` prefix isn't registered. A migration removes `KeyValue` rows left by campaigns that no longer exist, with a data test |
+| T6.65 | The 6.10 flow | `test_phase6_monster_tail` starts a fight where a pack-feat PC can't be surprised, casts a mage's slotted spell from the stat block until a level runs out, rests the token, and checks the players see none of it, with screenshots looked at |
+
+- T6.61–T6.65 on `feat/dmsuite-p6-monster-tail`.
