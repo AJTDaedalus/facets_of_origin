@@ -3514,3 +3514,203 @@ def test_phase6_combat_open(server):
         shot(dm, "combat_open_dm_table")
         shot(p1, "combat_open_player_table")
         browser.close()
+
+
+# an invented subclass whose maneuvers spend its own dice (T6.74); no book content
+TACTICS_PACK = {"pack": "fixture-tactics", "audience": "all", "entries": [
+    {"kind": "subclass", "slug": "test-tactician", "name": "Test Tactician", "data": {
+        "class": "fighter",
+        "resources": [{"id": "tactic-dice", "name": "Tactic Dice", "max": {3: 4, 7: 5}, "refill": "short",
+                       "die": {3: "d8", 10: "d10"}}],
+        "features": [{"level": 3, "name": "Tactics", "slug": "test-tactics", "choose": {"count": {3: 2}, "options": [
+            {"name": "Shove Strike", "slug": "shove-strike", "effect": {"spends": "tactic-dice", "adds": "damage"}},
+            {"name": "Steady Breath", "slug": "steady-breath", "effect": {"spends": "tactic-dice", "adds": "roll"}}]}}]}}]}
+
+
+def test_phase6_spell_tail(server):
+    """T6.70-T6.75: Bram casts Scorching Ray at two goblins (two rays at one) and Aria sees hits without their AC;
+    Fireball asks the goblins' saves; Moonbeam rolls nothing at cast and its later damage comes from its log
+    line. Aria's sheet (fighter 3, paladin 2) shows Dueling and Great Weapon Fighting in its numbers, an off-hand button, and a fixture
+    maneuver that spends a die and rides on a damage roll. The nits: the tab keys, the DM's rail across 1100 px
+    and Escape, and seven tabs on a phone."""
+    import yaml
+    packs = server.campaigns / "lantern_road" / "packs"
+    packs.mkdir(exist_ok=True)
+    (packs / "fixture-tactics.yaml").write_text(yaml.safe_dump(TACTICS_PACK, sort_keys=False))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        cid = re.search(r"/campaign/(\d+)", dm.url).group(1)
+        base = f"/api/campaigns/{cid}"
+        bram = {"name": "Bram", "race": "human", "background": "acolyte", "classes": [{"cls": "wizard", "level": 5}],
+                "abilities": {"str": 10, "dex": 14, "con": 14, "int": 16, "wis": 12, "cha": 10}, "saves": ["int", "wis"],
+                "skills": {}, "armor": None, "shield": False, "weapons": [],
+                "spells": [{"slug": "scorching-ray", "prepared": True}, {"slug": "fireball", "prepared": True},
+                           {"slug": "moonbeam", "source": "other"}]}
+        status, got = call(p2, "POST", f"{base}/characters", bram)
+        assert status == 200, got
+        aria = {"name": "Aria", "race": "human", "background": "acolyte",
+                "classes": [{"cls": "fighter", "level": 3, "subclass": "test-tactician"}, {"cls": "paladin", "level": 2}],
+                "abilities": {"str": 16, "dex": 12, "con": 14, "int": 10, "wis": 12, "cha": 13}, "saves": ["str", "con"],
+                "skills": {}, "armor": "chain-mail", "shield": True,
+                "weapons": [{"slug": "longsword"}, {"slug": "greatsword"}, {"slug": "shortsword"}],
+                "choices": [{"cls": "fighter", "level": 1, "feature": "fighter-fighting-style",
+                             "choice": "fighter-fighting-style-dueling"},
+                            {"cls": "paladin", "level": 2, "feature": "paladin-fighting-style",
+                             "choice": "fighting-style-great-weapon-fighting"},
+                            {"cls": "fighter", "level": 3, "feature": "test-tactics", "choice": "shove-strike"},
+                            {"cls": "fighter", "level": 3, "feature": "test-tactics", "choice": "steady-breath"}]}
+        status, got = call(p1, "POST", f"{base}/characters", aria)
+        assert status == 200, got
+
+        # the DM sets the table: the map, Bram's token and two goblins beside him
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-activate").click()
+        expect(p2.get_by_test_id("map-image")).to_be_attached()
+        dm.get_by_test_id("add-pc").filter(has_text="Bram").click()
+        dm.get_by_test_id("add-monster-q").fill("goblin")
+        for n in (2, 3):
+            dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Goblin$")).click()
+            expect(dm.get_by_test_id("token")).to_have_count(n)
+        tb = call(dm, "GET", f"{base}/table")[1]
+        me = next(t for t in tb["tokens"] if t["name"] == "Bram")
+        gobs = [t["id"] for t in tb["tokens"] if t["kind"] == "monster"]
+        for i, g in enumerate(gobs):
+            assert call(dm, "PATCH", f"{base}/tokens/{g}", {"x": me["x"] + 1, "y": me["y"] + i})[0] == 200
+        seen = {t["id"] for t in call(p2, "GET", f"{base}/table")[1]["tokens"]}
+        assert set(gobs) <= seen, "Bram should see both goblins"
+
+        # T6.70, T6.71: Scorching Ray from a level 2 slot, two rays at one goblin and one at the other
+        p2.get_by_test_id("tab-characters").click()
+        p2.get_by_test_id("char-row").filter(has_text="Bram").click()
+        p2.get_by_test_id("spell-cast-scorching-ray").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_visible()
+        p2.get_by_test_id("cast-slot-2").check()
+        expect(p2.get_by_test_id("cast-target-count")).to_contain_text("0 of 3")
+        p2.get_by_test_id(f"cast-target-{gobs[0]}").fill("2")
+        p2.get_by_test_id(f"cast-target-{gobs[1]}").fill("1")
+        expect(p2.get_by_test_id("cast-target-count")).to_contain_text("3 of 3")
+        shot(p2, "spell_tail_cast_targets")
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_hidden()
+        rays = dm.get_by_test_id("roll-card").filter(has_text="Scorching Ray")
+        expect(rays).to_have_count(3)
+        expect(rays.get_by_test_id("card-ac")).to_have_count(3)
+        expect(rays.filter(has_text="vs Goblin")).to_have_count(3)
+        seen_rays = p1.get_by_test_id("roll-card").filter(has_text="Scorching Ray")
+        expect(seen_rays).to_have_count(3)
+        expect(seen_rays.get_by_test_id("card-verdict")).to_have_count(3)
+        expect(seen_rays.get_by_test_id("card-ac")).to_have_count(0)            # the goblins' AC stays the GM's
+
+        # a save spell: Fireball asks both goblins' Dex saves, rolled at once, with its damage on the save
+        p2.get_by_test_id("spell-cast-fireball").click()
+        p2.get_by_test_id("cast-slot-3").check()
+        for g in gobs:
+            p2.get_by_test_id(f"cast-target-{g}").check()
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_hidden()
+        dm.get_by_test_id("tab-table").click()
+        card = dm.get_by_test_id("save-card").filter(has_text="Bram: Fireball")
+        expect(card).to_be_visible()
+        expect(card.get_by_test_id("save-entry")).to_have_count(2)
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Fireball")).to_have_count(0)
+        sv = call(dm, "GET", f"{base}/table")[1]["saves"][-1]
+        assert sv["dc"] == 14 and sv["ability"] == "dex" and all(e["roll"] for e in sv["entries"])
+        shot(dm, "spell_tail_dm_fireball_save")
+
+        # T6.71 from a stat block: a mage's Fire Bolt at Bram rolls as the monster; its Fireball fills the save
+        dm.get_by_test_id("add-monster-q").fill("mage")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Mage$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        token(dm, "Bram").click()
+        token(dm, "Mage").click()
+        mon = dm.get_by_test_id("tp-monster")
+        mon.get_by_test_id("tp-statblock").click()
+        block = dm.get_by_test_id("tp-block")
+        expect(mon.get_by_test_id("tp-target").locator("option:checked")).to_have_text("Bram")
+        block.get_by_test_id("sb-cast-fire-bolt").click()
+        bolt = dm.get_by_test_id("roll-card").filter(has_text="Mage: Fire Bolt vs Bram")
+        expect(bolt).to_have_count(1)
+        expect(bolt.get_by_test_id("card-ac")).to_have_text("AC 12")
+        seen_bolt = p2.get_by_test_id("roll-card").filter(has_text="Mage: Fire Bolt vs Bram")
+        expect(seen_bolt.get_by_test_id("card-verdict")).to_have_count(1)
+        expect(seen_bolt).not_to_contain_text("d20")
+        block.get_by_test_id("sb-cast-fireball").click()
+        expect(dm.get_by_test_id("save-form")).to_be_visible()
+        expect(dm.get_by_test_id("save-dc")).to_have_value("14")
+        expect(dm.get_by_test_id("save-label")).to_have_value("Mage: Fireball")
+        shot_of(block, "spell_tail_mage_statblock")
+
+        # T6.72: Moonbeam from a level 3 slot rolls nothing now; its line offers the later damage, upcast
+        p2.get_by_test_id("spell-cast-moonbeam").click()
+        p2.get_by_test_id("cast-slot-3").check()
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_hidden()
+        line = p2.get_by_test_id("log-line").filter(has_text="casts Moonbeam")
+        expect(line.get_by_test_id("card-later-when")).to_contain_text("3d10 radiant")
+        expect(line.get_by_test_id("card-later-when")).to_contain_text("CON save for half")
+        expect(p1.get_by_test_id("log-line").filter(has_text="casts Moonbeam").get_by_test_id("card-later")).to_have_count(0)
+        expect(dm.get_by_test_id("log-line").filter(has_text="casts Moonbeam").get_by_test_id("card-later")).to_have_count(1)
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Moonbeam")).to_have_count(0)
+        p2.get_by_test_id("tab-table").click()
+        line.get_by_test_id("card-later").click()
+        beam = dm.get_by_test_id("roll-card").filter(has_text="Moonbeam damage")
+        expect(beam).to_have_count(1)
+        expect(beam).to_contain_text("radiant")
+        expect(beam).to_contain_text("3d10")
+        shot(p2, "spell_tail_moonbeam_log")
+
+        # T6.73, T6.74: Aria's sheet; Dueling, Great Weapon Fighting and the off hand show in the numbers
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(p1.get_by_test_id("dmg-longsword")).to_contain_text("1d8+5")
+        expect(p1.get_by_test_id("atk-notes-longsword")).to_contain_text("Dueling +2")
+        expect(p1.get_by_test_id("dmg-greatsword")).to_contain_text("2d6r2+3")
+        expect(p1.get_by_test_id("atk-notes-greatsword")).to_contain_text("1s and 2s")
+        expect(p1.get_by_test_id("atk-vers-longsword")).to_contain_text("1d10r2+3")
+        expect(p1.get_by_test_id("atk-off-shortsword")).to_contain_text("1d6 off hand")
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 4 left")
+        p1.get_by_test_id("man-arm-shove-strike").click()
+        expect(p1.get_by_test_id("man-arm-shove-strike")).to_have_attribute("aria-pressed", "true")
+        p1.get_by_test_id("dmg-longsword").click()
+        hit = dm.get_by_test_id("roll-card").filter(has_text="Aria: Longsword damage + Shove Strike")
+        expect(hit).to_have_count(1)
+        expect(hit).to_contain_text("1d8")
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 3 left")
+        expect(p1.get_by_test_id("man-arm-shove-strike")).to_have_attribute("aria-pressed", "false")
+        p1.get_by_test_id("man-use-steady-breath").click()
+        expect(dm.get_by_test_id("roll-card").filter(has_text="Aria: Steady Breath")).to_have_count(1)
+        expect(p1.get_by_test_id("man-left")).to_contain_text("Tactic Dice: 2 left")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Aria uses Shove Strike")).to_have_count(1)
+        p1.get_by_test_id("sheet-maneuvers").scroll_into_view_if_needed()
+        shot(p1, "spell_tail_fighter_sheet")
+
+        # T6.75, P6: Left and Right move along the tabs; Up and Down leave them alone
+        dm.get_by_test_id("tab-table").focus()
+        dm.keyboard.press("ArrowDown")
+        expect(dm.get_by_test_id("tab-table")).to_have_attribute("aria-selected", "true")
+        dm.keyboard.press("ArrowRight")
+        expect(dm.get_by_test_id("tab-sessions")).to_have_attribute("aria-selected", "true")
+        dm.keyboard.press("ArrowLeft")
+        expect(dm.get_by_test_id("tab-table")).to_have_attribute("aria-selected", "true")
+        # P8: across 1100 px the rail folds and opens again; as a drawer, Escape shuts it
+        dm.set_viewport_size({"width": 1000, "height": 800})
+        expect(dm.get_by_test_id("scene-panel")).to_be_hidden()
+        dm.get_by_test_id("rail-fold").click()
+        expect(dm.get_by_test_id("scene-panel")).to_be_visible()
+        dm.keyboard.press("Escape")
+        expect(dm.get_by_test_id("scene-panel")).to_be_hidden()
+        dm.set_viewport_size({"width": 1440, "height": 900})
+        expect(dm.get_by_test_id("scene-panel")).to_be_visible()
+        # P5: the DM's seven tabs fit a phone's bar, none cut short
+        ph = same_login(browser, dm, dm.url, **PHONE)
+        bar = ph.get_by_test_id("campaign-tabs")
+        expect(bar.locator('[role="tab"]')).to_have_count(7)
+        assert bar.evaluate("b => b.scrollWidth <= b.clientWidth"), "the tab bar scrolls"
+        assert ph.eval_on_selector_all('[data-testid=campaign-tabs] [role="tab"] .lbl-short',
+                                       "els => els.every(e => e.scrollWidth <= e.parentElement.clientWidth)")
+        for t in ph.get_by_test_id("campaign-tabs").locator('[role="tab"]').all():
+            box = t.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= 375.5
+        shot_of(bar, "spell_tail_dm_phone_tabs")
+        browser.close()

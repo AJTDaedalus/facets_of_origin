@@ -10,6 +10,7 @@ import re
 from functools import lru_cache
 
 from dmsuite.rules5e import core as R
+from dmsuite.rules5e import spell_rules as SR
 
 ABBR = {"str": "STR", "dex": "DEX", "con": "CON", "int": "INT", "wis": "WIS", "cha": "CHA"}
 
@@ -357,6 +358,7 @@ def free_slots(sheet, derived: dict, at_least: int) -> list[dict]:
 
 def spell_rows(sheet, look, derived: dict, limits: dict) -> list[dict]:
     casting = list(derived["spellcasting"])
+    top = max(len(derived["slots"]), derived["pact"]["level"] if derived["pact"]["slots"] else 0)
     rows = []
     for e in spell_entries(sheet, look, casting):
         data = e["data"] or {}
@@ -365,31 +367,55 @@ def spell_rows(sheet, look, derived: dict, limits: dict) -> list[dict]:
         rows.append({"source": e["spell"].source, "dc_value": st["save_dc"], "attack_bonus": st["attack"],"slug": e["spell"].slug, "name": data.get("name", e["spell"].slug), "cls": e["cls"],
                      "level": int(data.get("level", 0)), "prepared": e["spell"].prepared,
                      "ritual": bool(data.get("ritual")), "concentration": bool(data.get("concentration")),
-                     "attack": data.get("attack_type"), "dc": ((data.get("dc") or {}).get("dc_type") or {}).get("index"),
+                     "attack": data.get("attack_type") or ATTACK_TYPE.get(e["spell"].slug), "dc": ((data.get("dc") or {}).get("dc_type") or {}).get("index"),
                      "school": (data.get("school") or {}).get("name", ""), "castable": ok, "why": why,
                      "ritual_ok": bool(data.get("ritual")) and e["cls"] in RITUAL_CASTERS
                      and (e["cls"] == "wizard" or limits.get(e["cls"], {}).get("kind") == "known" or e["spell"].prepared
-                          or e["spell"].source == "subclass")})
+                          or e["spell"].source == "subclass"),
+                     "targets": target_counts(e["spell"].slug, data, derived["level"], top) if e["data"] else {},
+                     "repeat": SR.repeats(e["spell"].slug),
+                     "aims": bool(data.get("damage") or data.get("heal_at_slot_level") or data.get("attack_type")
+                                  or data.get("dc") or e["spell"].slug in ATTACK_TYPE)})
     rows.sort(key=lambda r: (r["level"], r["name"]))
     return rows
 
 
-# Spells that make several attacks, which the SRD data doesn't count (review S2). Eldritch Blast: a beam,
-# two at character level 5, three at 11, four at 17. Scorching Ray: three rays with a level 2 slot and one
-# more for each level above; the SRD data gives it no attack type. Magic Missile: three darts and one more
-# for each slot level above 1, one damage roll (the SRD dice already add the darts up).
-MULTI_ATTACK = {"eldritch-blast": lambda slot, lvl: 1 + (lvl >= 5) + (lvl >= 11) + (lvl >= 17),
-                "scorching-ray": lambda slot, lvl: 3 + max(0, slot - 2)}
+# Spells that make several attacks, which the SRD data doesn't count (review S2), and the darts of Magic
+# Missile, live with the other spell tables in spell_rules (T6.70). Scorching Ray has no attack type in the data.
+MULTI_ATTACK = SR.BEAMS
 MULTI_NOUN = {"eldritch-blast": "beam", "scorching-ray": "ray"}
 ATTACK_TYPE = {"scorching-ray": "ranged"}
-DARTS = {"magic-missile": lambda slot: 3 + max(0, slot - 1)}
+DARTS = SR.DARTS
+DART_DAMAGE = {"magic-missile": (4, 1)}            # each dart: 1d4 + 1 force
 
 
-def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = False, ritual: bool = False):
+def _spread(targets: list[int], n: int) -> list[tuple[int, int]]:
+    """n darts over the targets in turn: [(target, darts)], in the order first picked."""
+    share: dict[int, int] = {}
+    for i in range(n):
+        t = targets[i % len(targets)]
+        share[t] = share.get(t, 0) + 1
+    return list(share.items())
+
+
+def check_targets(name: str, slug: str, data: dict, cast_level: int, char_level: int, targets: list[int]) -> None:
+    """Too many targets for the cast, or one creature twice for a spell that can't, is refused (T6.70)."""
+    n = SR.target_count(slug, data, cast_level, char_level)
+    if len(targets) > n:
+        at = "as a cantrip" if cast_level == 0 else f"at level {cast_level}"
+        raise CastError(f"{name} takes {n} target{'s' if n != 1 else ''} {at}, not {len(targets)}")
+    if len(set(targets)) < len(targets) and not SR.repeats(slug):
+        raise CastError(f"{name} can pick each creature once")
+
+
+def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = False, ritual: bool = False,
+              targets: list[int] | None = None):
     """What casting a spell does: the sheet after (slot spent, concentration set), the rolls to make (none,
-    one, or one per beam or ray), the words for the log, and the spell whose concentration it ends, if any.
-    Raises CastError with the reason when it can't be cast."""
+    one, or one per beam, ray or target), the words for the log, the spell whose concentration it ends, if
+    any, and the save to ask of the targets (T6.70), if any. Raises CastError with the reason when it can't
+    be cast."""
     from dmsuite.rules5e.sheet import Sheet
+    targets = list(targets or [])
     casting = list(derived["spellcasting"])
     limits = derived["spell_limits"]
     entry = next((e for e in spell_entries(sheet, look, casting) if e["spell"].slug == slug), None)
@@ -444,6 +470,8 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
             used[level - 1] += 1
             update["slots_used"] = used[:len(slots)]
             slot_text, cast_level = level, level
+    if targets:
+        check_targets(name, slug, data, cast_level, derived["level"], targets)
     stopped = None
     if data.get("concentration"):
         stopped = sheet.concentration if sheet.concentration and sheet.concentration != name else None
@@ -455,7 +483,7 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
     dc_type = ((data.get("dc") or {}).get("dc_type") or {}).get("index")
     dmg = (data.get("damage") or [None])[0] if isinstance(data.get("damage"), list) else data.get("damage")
     dmg_expr, dmg_type = None, None
-    if isinstance(dmg, dict):
+    if isinstance(dmg, dict) and SR.damage_now(slug):          # damage that comes later isn't rolled now (T6.72)
         table = dmg.get("damage_at_slot_level") or {}
         raw = _at(table, cast_level) if table else _at(dmg.get("damage_at_character_level") or {}, derived["level"])
         dmg_expr = _dice(raw, mod) if raw else None
@@ -466,33 +494,72 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
         f"pact slot, level {cast_level}" if pact else sp.source if slot_text == sp.source else f"level {cast_level} slot"
     label = f"{sheet.name} casts {name} ({where})"
     spell_info = {"slug": slug, "name": name, "slot": slot_text, "concentration": bool(data.get("concentration"))}
+    lat = SR.later(slug, data, cast_level, derived["level"])
+    if lat:
+        lat["expr"] = _dice(lat["expr"], mod) or lat["expr"]
+        if lat.get("save"):
+            lat["dc"] = sc["save_dc"]
+        spell_info["later"] = lat
     extra = {"spell": spell_info, **({"dc": sc["save_dc"], "dc_type": dc_type} if dc_type else {})}
     # spells of several attacks (review S2): one card per beam or ray; the SRD data has no count for them
     many = MULTI_ATTACK.get(slug)
     count = many(cast_level, derived["level"]) if many else 1
     attack = data.get("attack_type") or ATTACK_TYPE.get(slug)
+    aimed = lambda card, t: {**card, "target": t} if t is not None else card
+    save = None
     rolls = []
     if attack:
+        if targets and not many:
+            count = len(targets)
         for i in range(count):
-            each = f"{label}, {MULTI_NOUN[slug]} {i + 1} of {count}" if count > 1 else label
+            each = f"{label}, {MULTI_NOUN[slug]} {i + 1} of {count}" if many and count > 1 else label
             rolls.append({"expr": f"d20{'+' if sc['attack'] >= 0 else ''}{sc['attack']}", "label": each,
-                          "card": {"kind": "attack", **({"damage": [{"expr": dmg_expr, "type": dmg_type, "magical": True}]}
-                                                         if dmg_expr and dmg_type else {})},
+                          "card": aimed({"kind": "attack", **({"damage": [{"expr": dmg_expr, "type": dmg_type, "magical": True}]}
+                                                              if dmg_expr and dmg_type else {})},
+                                        targets[i % len(targets)] if targets else None),
                           "extra": extra, "d20": True})
+    elif targets and dc_type:
+        # a save spell at tokens (T6.70): a group save with the damage rolled once, and no damage card
+        if SR.save_now(slug):
+            half = (data.get("dc") or {}).get("dc_success") == "half"
+            save = {"ability": dc_type, "dc": sc["save_dc"], "label": f"{sheet.name}: {name}", "half": half,
+                    "damage": {"dice": dmg_expr, **({"type": dmg_type} if dmg_type else {}), "magical": True}
+                    if dmg_expr else None}
     elif dmg_expr:
         darts = DARTS[slug](cast_level) if slug in DARTS else None
-        rolls.append({"expr": dmg_expr, "label": f"{label}, {darts} darts" if darts else label,
-                      "card": {"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True},
-                      "extra": {**extra, **({"darts": darts} if darts else {})}, "d20": False})
+        if targets and darts:
+            die, plus = DART_DAMAGE[slug]
+            for t, n in _spread(targets, darts):
+                rolls.append({"expr": f"{n}d{die}+{n * plus}", "label": f"{label}, {n} dart{'s' if n != 1 else ''}",
+                              "card": {"kind": "damage", "target": t, **({"type": dmg_type} if dmg_type else {}),
+                                       "magical": True},
+                              "extra": {**extra, "darts": n}, "d20": False})
+        else:
+            for t in (targets or [None]):
+                rolls.append({"expr": dmg_expr, "label": f"{label}, {darts} darts" if darts else label,
+                              "card": aimed({"kind": "damage", **({"type": dmg_type} if dmg_type else {}), "magical": True}, t),
+                              "extra": {**extra, **({"darts": darts} if darts else {})}, "d20": False})
     elif heal_expr:
-        rolls.append({"expr": heal_expr, "label": label, "card": {"kind": "spell"}, "extra": extra, "d20": False})
+        for t in (targets or [None]):
+            rolls.append({"expr": heal_expr, "label": label, "card": aimed({"kind": "spell"}, t), "extra": extra,
+                          "d20": False})
     words = [label]
     if dc_type:
         words.append(f"DC {sc['save_dc']} {ABBR.get(dc_type, dc_type.upper())} save")
     if data.get("concentration"):
         words.append("concentrating")
+    if lat:
+        words.append("damage later")             # the line's spell.later says what and when (T6.72)
     text = words[0] + (": " + ", ".join(words[1:]) if len(words) > 1 else "")
-    return after, rolls, text, stopped
+    return after, rolls, text, stopped, {"save": save, "spell": spell_info}
+
+
+def target_counts(slug: str, data: dict, char_level: int, top: int) -> dict[str, int]:
+    """Targets by the slot level a spell can be cast at, up to `top` (T6.70): {"0": n} for a cantrip."""
+    lvl = int((data or {}).get("level", 0))
+    if lvl == 0:
+        return {"0": SR.target_count(slug, data, 0, char_level)}
+    return {str(k): SR.target_count(slug, data, k, char_level) for k in range(lvl, max(lvl, top) + 1)}
 
 
 # --- conditions on rolls (T6.20) ----------------------------------------------------------------------------
@@ -588,6 +655,47 @@ def martial_attack(attack: dict, abilities: dict, pb: int, proficient: bool, mag
     dice = die if size(die) > size(own) else own
     return {**attack, "to_hit": m + (pb if proficient else 0) + magic, "damage": _signed(dice, m + magic),
             "ability": ability}
+
+
+def _props(data: dict) -> set:
+    return {(p.get("index") if isinstance(p, dict) else str(p)) for p in (data or {}).get("properties", [])}
+
+
+def reroll(expr: str, below: int) -> str:
+    """Damage dice that reroll once under `below` (Great Weapon Fighting's 1s and 2s: 'r2' on each die term)."""
+    return re.sub(r"(\d*d\d+)(?!\d|r)", lambda m: f"{m.group(1)}r{below - 1}", expr) if below > 1 else expr
+
+
+def _plus(expr: str, n: int) -> str:
+    """'1d8+3' with 2 more: '1d8+5'."""
+    m = re.fullmatch(r"(.*?d\d+(?:r\d+)?)([+-]\d+)?", expr)
+    if not m:
+        return expr
+    return _signed(m.group(1), int(m.group(2) or 0) + n)
+
+
+def styled_attack(attack: dict, data: dict, style: dict, abilities: dict, magic: int = 0) -> dict:
+    """A weapon's attack row with the picked styles (T6.73): Dueling's bonus on a one-handed melee weapon, Great
+    Weapon Fighting's rerolls on a two-handed one, and a light melee weapon's off-hand damage, which takes the
+    ability modifier only with Two-Weapon Fighting (or when it's a penalty). Each says so in `notes`."""
+    props, melee = _props(data), (data or {}).get("weapon_range") == "Melee"
+    if not melee or not data.get("damage"):
+        return attack
+    out, notes = dict(attack), list(attack.get("notes") or [])
+    if style.get("one_hand_damage") and "two-handed" not in props:
+        out["damage"] = _plus(out["damage"], style["one_hand_damage"])
+        notes.append(f"Dueling +{style['one_hand_damage']} with no other weapon in hand")
+    if style.get("reroll_below") and "two-handed" in props:
+        out["damage"] = reroll(out["damage"], style["reroll_below"])
+        notes.append("Great Weapon Fighting: 1s and 2s rerolled once")
+    if "light" in props:
+        m = R.ability_mod(abilities[attack.get("ability") or "str"])
+        out["offhand"] = _signed(data["damage"]["damage_dice"], (m if style.get("offhand_mod") or m < 0 else 0) + magic)
+        if style.get("offhand_mod"):
+            notes.append("Two-Weapon Fighting: off-hand damage adds the modifier")
+    if notes:
+        out["notes"] = notes
+    return out
 
 
 def versatile(abilities: dict, data: dict, magic: int = 0, monk_level: int = 0) -> str | None:

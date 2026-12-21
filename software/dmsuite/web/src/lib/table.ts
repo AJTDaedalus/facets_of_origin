@@ -73,7 +73,7 @@ export class Table {
       for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
       this.accept(msg.event, true);
-    } else if (msg.type === "point" || msg.type === "member") {
+    } else if (msg.type === "point" || msg.type === "member" || msg.type === "member.gone") {
       this.onTransient?.(msg);
     } else if (msg.type === "closed") {
       this.stopped = true;                        // removed, logged out or expired: don't reconnect

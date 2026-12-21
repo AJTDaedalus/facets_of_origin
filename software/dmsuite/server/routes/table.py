@@ -3501,6 +3501,22 @@ def build(app) -> APIRouter:
         await emit(cid, evs)
         return out
 
+    def spell_save(s, cid: int, actor: int, ids: list[int], spec: dict) -> list:
+        """A save a spell cast at tokens asks (T6.70), through the group-save machinery: the spell's damage is
+        rolled once here, as the GM's dice would be, and monsters roll their saves at once. The caster has
+        already been checked to see every token."""
+        looks = Looks(cid)
+        toks = [token_of(s, cid, tid) for tid in ids]
+        dmg = None
+        if spec.get("damage"):
+            dmg = {k: v for k, v in spec["damage"].items() if k != "dice"}
+            r = roll_dice(spec["damage"]["dice"])
+            dmg.update(amount=max(0, r.total), roll=r.text[:200])
+        _, evs = new_save(s, cid, actor, toks, spec["ability"], spec["dc"], spec["label"][:80], looks,
+                          half=spec["half"], damage=dmg)
+        return evs
+    app.state.spell_save = spell_save
+
     @r.post("/saves/{sid}/roll")
     async def roll_saving_throw(cid: int, sid: str, body: SaveRoll, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ("dm", "codm", "player"))

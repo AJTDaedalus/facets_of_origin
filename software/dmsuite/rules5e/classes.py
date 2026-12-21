@@ -211,7 +211,9 @@ def _pack_features(raw) -> list[dict]:
             row["choose"] = {"count": ch.get("count", 1), "type": ch.get("type", "feature"),
                              "options": [{"slug": o, "name": o} if isinstance(o, str) else
                                          {"slug": o.get("slug") or slugify(o["name"]), "name": o["name"],
-                                          **({"requires": o["requires"]} if o.get("requires") else {})}
+                                          **({"requires": o["requires"]} if o.get("requires") else {}),
+                                          **({"effect": o["effect"]} if isinstance(o.get("effect"), dict) else {}),
+                                          **({"desc": _desc(o["desc"])} if o.get("desc") else {})}
                                          for o in ch.get("options", [])]}
         out.append(row)
     return out
@@ -663,8 +665,14 @@ def choice_rows(sheet, look) -> list[dict]:
         f = next((x for x in _choice_features(entry, look) if x["slug"] == ch.feature), None) if entry else None
         opt = next((o for o in (f or {}).get("choose", {}).get("options", []) if o["slug"] == ch.choice), None)
         text = choice_text(f, opt) if f and opt else f"{ch.feature}: {ch.choice}"
-        out.append({"cls": ch.cls, "level": ch.level, "feature": ch.feature, "choice": ch.choice, "text": text,
-                    "expertise": bool(f and f["choose"].get("type") == "expertise")})
+        row = {"cls": ch.cls, "level": ch.level, "feature": ch.feature, "choice": ch.choice, "text": text,
+               "expertise": bool(f and f["choose"].get("type") == "expertise")}
+        eff = option_effect(ch.choice, opt)
+        if eff:
+            row["effect"] = eff
+        if opt and opt.get("desc"):
+            row["desc"] = opt["desc"]
+        out.append(row)
     return out
 
 
@@ -696,10 +704,70 @@ def check_choice(sheet, ch, look) -> str | None:
     return None
 
 
-# SRD fighting styles that change a number on the sheet; the rest are rules the table applies
+# --- what a picked option does (T6.73, T6.74) ---------------------------------------------------------------
+# The SRD's fighting styles in the pack schema's `effect` shape (packschema EFFECT_KEYS), keyed by the style's
+# name at the end of its slug, so the fighter's, paladin's and ranger's copies read alike.
+SRD_EFFECTS = {"defense": {"armored_ac": 1}, "archery": {"ranged_to_hit": 2}, "dueling": {"one_hand_damage": 2},
+               "two-weapon-fighting": {"offhand_mod": True}, "great-weapon-fighting": {"reroll_below": 3},
+               "protection": {"reaction": True, "needs_shield": True}}
+
+
+def option_effect(slug: str, option: dict | None) -> dict | None:
+    """An option's effect: its own (a pack's), or the SRD style's by slug. None when it does nothing the sheet
+    reads."""
+    if option and isinstance(option.get("effect"), dict):
+        return option["effect"]
+    if "fighting-style-" in slug:
+        return SRD_EFFECTS.get(slug.rsplit("fighting-style-", 1)[-1])
+    return None
+
+
 def style_bonuses(choices: list[dict]) -> dict:
-    picked = {c["choice"].rsplit("fighting-style-", 1)[-1] for c in choices if "fighting-style-" in c["choice"]}
-    return {"armored_ac": 1 if "defense" in picked else 0, "ranged_to_hit": 2 if "archery" in picked else 0}
+    """The picked options' effects, added up: numbers (Defense, Archery, Dueling) and flags (Two-Weapon
+    Fighting, Great Weapon Fighting)."""
+    out = {"armored_ac": 0, "ranged_to_hit": 0, "one_hand_damage": 0, "offhand_mod": False, "reroll_below": 0}
+    for c in choices:
+        e = c.get("effect") or {}
+        for k in ("armored_ac", "ranged_to_hit", "one_hand_damage"):
+            out[k] += int(e.get(k) or 0)
+        out["offhand_mod"] = out["offhand_mod"] or bool(e.get("offhand_mod"))
+        out["reroll_below"] = max(out["reroll_below"], int(e.get("reroll_below") or 0))
+    return out
+
+
+def _option_name(text: str) -> str:
+    return text.split(": ", 1)[-1]
+
+
+def reaction_rows(choices: list[dict], sheet, look) -> list[dict]:
+    """Picked options that are reactions (Protection): a reminder with its text, ready when what it needs (a
+    shield) is there."""
+    out = []
+    for c in choices:
+        e = c.get("effect") or {}
+        if not e.get("reaction"):
+            continue
+        text = " ".join(c.get("desc") or _srd_features().get(c["choice"], {}).get("desc") or [])
+        ready = not e.get("needs_shield") or bool(sheet.shield)
+        out.append({"name": _option_name(c["text"]), "text": text, "ready": ready,
+                    **({"needs": "a shield"} if e.get("needs_shield") else {})})
+    return out
+
+
+def maneuver_rows(choices: list[dict], resources: list[dict]) -> list[dict]:
+    """Picked options that spend a resource (maneuvers, T6.74): the die, the uses left and where the die goes."""
+    by_id = {r["id"]: r for r in resources}
+    out = []
+    for c in choices:
+        e = c.get("effect") or {}
+        if not e.get("spends"):
+            continue
+        r = by_id.get(e["spends"])
+        out.append({"feature": c["feature"], "slug": c["choice"], "cls": c["cls"], "name": _option_name(c["text"]),
+                    "resource": e["spends"], "resource_name": r["name"] if r else e["spends"],
+                    "die": (r or {}).get("die"), "left": (r or {}).get("left", 0) if r else 0,
+                    "adds": e.get("adds", "roll"), "text": " ".join(c.get("desc") or [])})
+    return out
 
 
 def owed_rows(sheet) -> list[dict]:

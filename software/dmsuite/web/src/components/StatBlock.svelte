@@ -90,6 +90,43 @@
     } catch { if (spellOpen === slug) spell = { name: sp.name, desc: ["This spell isn't in the compendium."] }; }
   }
   const tid = (s: string) => s.replace(/\s+/g, "-");
+  // Cast (T6.71): a spell attack rolls against the targeted token as the monster, so players see the verdict
+  // only; a save spell opens the group save filled in with the stat block's DC, spending a counted use when asked
+  const FULL: Record<string, string> = { str: "strength", dex: "dexterity", con: "constitution", int: "intelligence",
+                                         wis: "wisdom", cha: "charisma" };
+  let castNote = $state("");
+  const atLevel = (table: Record<string, string> | undefined, lvl: number) => {
+    let got: string | undefined;
+    for (const [k, v] of Object.entries(table ?? {}).sort((x, y) => Number(x[0]) - Number(y[0]))) if (Number(k) <= lvl) got = v;
+    return got;
+  };
+  async function castSpell(a: any, sp: any) {
+    if (!live) return;
+    castNote = "";
+    const slug = slugOf(sp);
+    let data: any;
+    try { data = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slug}`) as any).data; }
+    catch { castNote = `${sp.name} isn't in the compendium.`; return; }
+    const sc = a.spellcasting ?? {};
+    const lvl = Number(data.level ?? sp.level ?? 0);
+    const dm: any = Array.isArray(data.damage) ? data.damage[0] : data.damage;
+    const raw = atLevel(dm?.damage_at_slot_level, lvl) ?? atLevel(dm?.damage_at_character_level, Number(sc.level ?? 1));
+    const m = sc.ability?.index && typeof d[FULL[sc.ability.index]] === "number" ? mod(d[FULL[sc.ability.index]]) : 0;
+    const dice = raw ? String(raw).replace(/\s+/g, "").replace(/\+?MOD/i, m ? signed(m) : "") : "";
+    const ok = /^[0-9d+\-]+$/i.test(dice);
+    const type = DAMAGE_TYPES.includes(dm?.damage_type?.index) ? dm.damage_type.index : undefined;
+    const key = `spell:${sp.name}`;
+    const counted = !!live.features.spells?.[key]?.uses;
+    if (data.attack_type && typeof sc.modifier === "number") {
+      if (counted) live.act("use", key);
+      await roll(`d20${signed(sc.modifier)}`, `${live.who}: ${sp.name}`, "attack", live.target(),
+                 { ...(ok && dice ? { damage: [{ expr: dice, ...(type ? { type } : {}), magical: true }] } : {}), by: live.by });
+    } else if (data.dc?.dc_type?.index && typeof sc.dc === "number") {
+      live.askSave({ ability: data.dc.dc_type.index, dc: sc.dc, label: `${live.who}: ${sp.name}`,
+                     ...(ok && dice ? { dice, type } : {}), half: data.dc.dc_success === "half",
+                     ...(counted ? { source: { token: live.by, action: key } } : {}) });
+    } else castNote = `${sp.name} has no attack or save to roll.`;
+  }
 </script>
 
 <article class="block parchment" data-testid="statblock">
@@ -139,6 +176,10 @@
                 <span class="spell">
                   <button class="link" onclick={() => openSpell(sp)} data-testid={`spell-${slugOf(sp)}`}
                           aria-expanded={spellOpen === slugOf(sp)}>{sp.name}</button>
+                  {#if live && campaign}
+                    <button class="mini ghost" disabled={!!n && used(sp.name) >= n} onclick={() => castSpell(a, sp)}
+                            aria-label={`Cast ${sp.name}`} data-testid={`sb-cast-${slugOf(sp)}`}>cast</button>
+                  {/if}
                   {#if live && n}
                     <span class="muted small-text" data-testid={`uses-${tid(key)}`}>{n - used(sp.name)}/{n}</span>
                     <button class="mini ghost" disabled={used(sp.name) >= n} onclick={() => live.act("use", key)}
@@ -147,6 +188,7 @@
                 </span>
               {/each}
             </div>
+            {#if castNote}<p class="muted small-text" data-testid="sb-cast-note">{castNote}</p>{/if}
             {#if spellOpen && list(a.spellcasting.spells).some((sp: any) => slugOf(sp) === spellOpen)}
               {#if spell}<div class="inset"><SpellCard d={spell} {roll} /></div>{:else}<p class="muted small-text">Loading the spell…</p>{/if}
             {/if}

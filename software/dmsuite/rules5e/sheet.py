@@ -484,7 +484,7 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
             prof = "half"
         skills[skill] = R.check_bonus(ab[abil], prof, pb)
     unarmored = [c for c in ("barbarian", "monk") if c in classes]
-    style = C.style_bonuses(choices)                  # Defense and Archery (T6.25)
+    style = C.style_bonuses(choices)                  # Defense and Archery (T6.25), and the rest (T6.73)
     ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus,
                        armor_data=look.get("equipment", sheet.armor) if sheet.armor else None) \
         + (style["armored_ac"] if sheet.armor else 0)
@@ -494,9 +494,10 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         if style["ranged_to_hit"] and (look.get("equipment", w.slug) or {}).get("weapon_range") == "Ranged":
             a = {**a, "to_hit": a["to_hit"] + style["ranged_to_hit"]}
         a = P.martial_attack(a, ab, pb, w.proficient, w.magic, look.get("equipment", w.slug) or {}, classes.get("monk", 0))
+        a = P.styled_attack(a, look.get("equipment", w.slug) or {}, style, ab, w.magic)
         attacks.append({"name": (look.get("equipment", w.slug) or {}).get("name", w.slug), **a, "slug": w.slug,
                         "magical": w.magic > 0})
-    versatile = {w.slug: v for w in sheet.weapons
+    versatile = {w.slug: P.reroll(v, style["reroll_below"]) for w in sheet.weapons
                  if (v := P.versatile(ab, look.get("equipment", w.slug) or {}, w.magic, classes.get("monk", 0)))}
     attacks.append(P.unarmed(ab, pb, classes.get("monk", 0)))                  # everyone can punch (T6.19: no empty Attacks)
     ctypes = _ctypes(sheet, look)
@@ -552,10 +553,11 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         "roll_modes": P.roll_modes(sheet.conditions, sheet.exhaustion),
         "features": P.features(sheet.classes, info, look), "carried": P.carried(sheet, look, ab["str"]),
         "attuned": sum(1 for it in sheet.inventory if it.attuned),
-        "feats": C.feat_rows(sheet, look), "choices": choices, "owed": C.owed_rows(sheet), "size": race.get("size") or "",
+        "feats": C.feat_rows(sheet, look), "choices": choices, "reactions": C.reaction_rows(choices, sheet, look), "owed": C.owed_rows(sheet), "size": race.get("size") or "",
         "traits": race["_traits"], "languages": names(race["_languages"] + background["languages"] + sheet.languages),
         "tools": sorted(set(race["_tools"]) | set(background["tools"]) | set(sheet.tools), key=str.lower),
     }
+    out["maneuvers"] = C.maneuver_rows(choices, out["class_resources"])         # T6.74
     out["spells"] = P.spell_rows(sheet, look, out, limits)
     n = P.counts(P.spell_entries(sheet, look, [c for c in classes if c in limits]), limits)
     for c, lim in limits.items():

@@ -22,14 +22,18 @@ or {"type": "error", "cid", "message"}:
       d20 card's total, so the monster's bonus doesn't show. With "action", the stat block's action the attack
       comes from, the server spends it first (T6.46): a recharge action is marked spent, a counted one uses one,
       and one that can't be used is refused. The action isn't kept on the card.
-  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?}   a spell from a sheet (T6.17):
-      the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves the
-      sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
+  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?, "targets"?}   a spell from a sheet
+      (T6.17): the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves
+      the sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
+      "targets" (T6.70) are token ids the caster can see, up to the spell's count: an attack spell rolls one card
+      per target, a save spell asks a group save of them with its damage rolled once, and darts spread over them.
+      Damage that comes later (T6.72) isn't rolled; the card or log line carries it as "spell.later".
   {"type": "ping"}
   {"type": "point", "scene", "x", "y"}    a map ping: passed to everyone shown that scene and the GMs,
                                            as {"type": "point", "scene", "x", "y", "user"}, and never stored
 GMs' sockets also get {"type": "member", "user_id", "username", "role"} when someone joins through an
-invite. It isn't stored either.
+invite or the DM changes a role, and {"type": "member.gone", "user_id"} when someone is removed (review P10).
+They aren't stored either.
 
 Every connection has its own bounded outgoing queue and sender task, so one slow client can't hold up
 the rest of the table; a client that falls too far behind is disconnected and resyncs on reconnect.

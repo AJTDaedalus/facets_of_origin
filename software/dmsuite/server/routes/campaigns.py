@@ -174,8 +174,11 @@ def build(app) -> APIRouter:
                 raise HTTPException(404, "not a member")
             m.role = body.role
             drop_resets(s, uid)
-        await db.write(change)
+            return s.get(User, uid).username
+        name = await db.write(change)
         app.state.hub.refresh_member(cid, uid)
+        # the other GMs' member lists hear of it (review P10); a GM made a player no longer does
+        app.state.hub.tell_gms(cid, {"type": "member", "user_id": uid, "username": name, "role": body.role})
         return {"ok": True}
 
     @r.post("/campaigns/{cid}/members/{uid}/reset-link")
@@ -254,6 +257,7 @@ def build(app) -> APIRouter:
                 s.delete(kv)
         await db.write(drop)
         app.state.hub.refresh_member(cid, uid)
+        app.state.hub.tell_gms(cid, {"type": "member.gone", "user_id": uid})        # review P10
         return {"ok": True}
 
     return r
