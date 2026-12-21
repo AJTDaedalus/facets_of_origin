@@ -261,7 +261,7 @@ The owner ruled that the suite's sheet is the table's live sheet (P6-D1), so the
 | T6.25 | Level-up choices | Level-up records the choices the level asks for: subclass, ASI or feat, new spells known, and the class's named choices from data (fighting style, expertise, invocations, maneuvers, metamagic), as a list of `{feature, choice}`. The sheet shows them. Browser flow: a fighter levelled 1 to 4 picks a fighting style, an archetype and an increase |
 
 - T6.16–T6.20 merged as #76 after review S1–S15.
-- T6.21–T6.25 done on `feat/dmsuite-p6-packs` (LOG "Phase 6.6"), awaiting review.
+- T6.21–T6.25 merged as #77 after review K1–K12 (LOG "Phase 6.6").
 
 ## 6.3 Monsters in combat
 
@@ -364,7 +364,7 @@ features and feats (P6-D8), never from matching their text. Monster content in t
 | T6.64 | Deleting a campaign | The campaign's DM (or an admin) can delete it with its title typed to confirm. Every row keyed to it goes: the tables with a `campaign_id`, rows keyed through its scenes, and every `KeyValue` row under a campaign prefix (undo history, timers, clock, calendar, weather, rest, macros, journals, session ticks and recaps, audio). Open sockets for it close. Its folder and asset files stay on disk. A test walks every table for leftover rows, and a source scan fails when a new campaign `KeyValue` prefix isn't registered. A migration removes `KeyValue` rows left by campaigns that no longer exist, with a data test |
 | T6.65 | The 6.10 flow | `test_phase6_monster_tail` starts a fight where a pack-feat PC can't be surprised, casts a mage's slotted spell from the stat block until a level runs out, rests the token, and checks the players see none of it, with screenshots looked at |
 
-- T6.61–T6.65 on `feat/dmsuite-p6-monster-tail`.
+- T6.61–T6.65 merged as #84 after review Q1–Q8.
 
 ## 6.11 Spell and sheet tail
 
@@ -383,4 +383,4 @@ keyed by SRD slug); nothing reads a spell's prose at runtime. Tests use SRD data
 | T6.75 | The 6.2b nits | P6: a tab set whose selected key has gone keeps one tab focusable and the page goes back to the table, and only Left, Right, Home and End move along a horizontal tablist. P8: the DM rail folds or opens again when the window crosses 1100 px, and Escape closes the drawer. P5: the DM's seven tabs fit a 375 px bar without scrolling. P10: a co-DM's member list hears of role changes and removals (`member` and `member.gone` notices to the GMs). Tests for each |
 | T6.76 | The 6.11 browser flow | `test_phase6_spell_tail`: a wizard casts at two goblins and the player sees hits without AC; a save spell asks the goblins' saves; Moonbeam's later damage is rolled from its log line; a fighter's Dueling, Great Weapon Fighting and a fixture maneuver show and roll; the nits' keyboard and resize cases. Screenshots in the scratch folder, looked at for layout and palette |
 
-- T6.70–T6.76 on `feat/dmsuite-p6-spell-tail`.
+- T6.70–T6.76 merged as #85 after review R1–R18.
