@@ -3589,23 +3589,66 @@ def test_phase6_monster_tail(server):
         block = dm.get_by_test_id("tp-block")
         third = block.get_by_test_id("slots-3")
         expect(third.locator(".pip.on")).to_have_count(3)
+        # one cast a spell: Fireball fills in the group save at the level picked, and asking it spends the slot
+        form, fireball = dm.get_by_test_id("save-form"), block.get_by_test_id("sb-cast-fireball")
+
+        def ask_fireball(dice, level):
+            expect(form.get_by_test_id("save-label")).to_have_value("Mage: Fireball")
+            expect(form.get_by_test_id("save-damage")).to_have_value(dice)
+            expect(form.get_by_test_id("save-source")).to_have_text(f"Asking it uses Fireball with a {level}-level slot.")
+            form.locator("[data-testid=save-pick][data-name='Goblin']").check()
+            form.get_by_test_id("save-ask").click()
+
+        expect(block.locator("[data-testid=cast-Fireball]")).to_have_count(0)
         for left in (2, 1, 0):
-            block.get_by_test_id("cast-Fireball").click()
+            fireball.click()
+            expect(form).to_be_visible()
+            expect(third.locator(".pip.on")).to_have_count(left + 1)          # nothing is spent until it's asked
+            ask_fireball("8d6", "3rd")
+            expect(form).to_have_count(0)
             expect(dm.get_by_test_id("log-note").filter(
                 has_text=f"Mage: Fireball with a 3rd-level slot ({left} of 3 left)")).to_have_count(1)
         expect(third.locator(".pip.on")).to_have_count(0)
-        expect(block.get_by_test_id("cast-Fireball")).to_be_disabled()
-        expect(block.get_by_test_id("cast-Fireball")).to_have_attribute("title", "No 3rd-level slots left")
+        expect(fireball).to_be_disabled()
+        expect(fireball).to_have_attribute("title", "No 3rd-level slots left")
         mage = next(t["id"] for t in call(dm, "GET", f"{base}/table")[1]["tokens"] if t["name"] == "Mage")
         status, out = call(dm, "POST", f"{base}/tokens/{mage}/monster", {"op": "use", "action": "spell:Fireball"})
         assert status == 409 and "no 3rd-level slots left (3 of 3 used)" in out["detail"], out
         expect(mon.get_by_test_id("tp-slots")).to_contain_text("3rd 0/3")
         # upcast with a 4th-level slot, then give a 3rd-level one back
         block.get_by_test_id("cast-level").select_option("4")
-        expect(block.get_by_test_id("cast-Fireball")).to_have_text("cast (4th)")
-        expect(block.get_by_test_id("cast-Cone-of-Cold")).to_have_text("cast")
-        block.get_by_test_id("cast-Fireball").click()
+        expect(fireball).to_have_text("cast (4th)")
+        expect(block.get_by_test_id("sb-cast-cone-of-cold")).to_have_text("cast")
+        fireball.click()
+        ask_fireball("9d6", "4th")
         expect(dm.get_by_test_id("log-note").filter(has_text="Mage: Fireball with a 4th-level slot (2 of 3 left)")).to_have_count(1)
+        # the slot goes before the save is asked: the save is refused and the form says why
+        block.get_by_test_id("cast-level").select_option("5")
+        fireball.click()
+        expect(form.get_by_test_id("save-damage")).to_have_value("10d6")
+        saves = len(call(dm, "GET", f"{base}/table")[1]["saves"])
+        assert call(dm, "POST", f"{base}/tokens/{mage}/monster", {"op": "use", "action": "slot:5"})[0] == 200
+        ask_fireball("10d6", "5th")
+        expect(dm.get_by_test_id("saves")).to_contain_text("no 5th-level slots left")
+        assert len(call(dm, "GET", f"{base}/table")[1]["saves"]) == saves
+        form.get_by_role("button", name="Cancel").click()
+        # upcast damage spends its slot and rolls more darts; a refused slot rolls nothing
+        block.get_by_test_id("cast-level").select_option("2")
+        block.get_by_test_id("sb-cast-magic-missile").click()
+        missile = dm.get_by_test_id("roll-card").filter(has_text="Mage: Magic Missile damage")
+        expect(missile).to_have_count(1)
+        expect(missile).to_contain_text("4d4")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Magic Missile with a 2nd-level slot (2 of 3 left)")).to_have_count(1)
+        full = lambda route: route.fulfill(status=409, content_type="application/json", body='{"detail": "no slots left"}')
+        dm.route(f"**/tokens/{mage}/monster", lambda route: full(route) if route.request.method == "POST" else route.continue_())
+        block.get_by_test_id("sb-cast-magic-missile").click()
+        expect(block).to_contain_text("no slots left")
+        dm.unroute(f"**/tokens/{mage}/monster")
+        # a spell with nothing to roll still spends its slot
+        block.get_by_test_id("sb-cast-misty-step").click()
+        expect(block.get_by_test_id("sb-cast-note")).to_contain_text("Misty Step has nothing to roll")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Misty Step with a 2nd-level slot (1 of 3 left)")).to_have_count(1)
+        expect(missile).to_have_count(1)
         block.get_by_test_id("cast-level").select_option("0")
         block.get_by_test_id("slot-undo-3").click()
         expect(third.locator(".pip.on")).to_have_count(1)
@@ -3626,6 +3669,26 @@ def test_phase6_monster_tail(server):
             log = pg.get_by_test_id("log")
             for secret in ("Fireball", "slot", "Fixture Alert", "short rest", "passive Perception"):
                 expect(log).not_to_contain_text(secret)
+
+        # a counted innate spell uses the same button: one that rolls nothing spends its use, and it can be given back
+        block.get_by_test_id("tp-block-close").click()
+        dm.get_by_test_id("add-monster-q").fill("drow")
+        dm.get_by_test_id("add-monster").filter(has_text=re.compile(r"^\+ Drow$")).click()
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        token(dm, "Drow").click()
+        dm.get_by_test_id("tp-monster").get_by_test_id("tp-statblock").click()
+        dark, left = block.get_by_test_id("sb-cast-darkness"), block.get_by_test_id("uses-spell:Darkness")
+        expect(left).to_have_text("1/1")
+        dark.click()
+        expect(left).to_have_text("0/1")
+        expect(dark).to_be_disabled()
+        block.get_by_role("button", name="Give back a use of Darkness").click()
+        expect(left).to_have_text("1/1")
+        block.get_by_test_id("sb-cast-faerie-fire").click()
+        form.locator("[data-testid=save-pick][data-name='Goblin']").check()
+        expect(block.get_by_test_id("uses-spell:Faerie-Fire")).to_have_text("1/1")
+        form.get_by_test_id("save-ask").click()
+        expect(block.get_by_test_id("uses-spell:Faerie-Fire")).to_have_text("0/1")
 
         # T6.64: the DM deletes the campaign, typing its title; everyone is back at their list
         block.get_by_test_id("tp-block-close").click()

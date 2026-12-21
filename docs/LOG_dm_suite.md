@@ -1819,3 +1819,14 @@ else. No assertion was wrong by the SRD. `test_phase6_spell_tail` gained the dou
 characters with the same maneuver, a cast the DM makes for a player and a mage's Magic Missile, and its
 screenshots were looked at again. Left alone: a spell with two damage types still uses only the first (R18), and
 the maneuver keys live in memory, so a restart forgets them.
+
+**One Cast on the stat block** (after merging 6.10). 6.10's button spent a monster's slot and 6.11's resolved the
+spell, so the merged block had two. They're one button now. It asks the server what the spell does at the slot
+level picked (`?caster=N&slot=M` on the compendium route), so dice, rays, darts and later damage are upcast. Then it
+spends the slot or the counted use, and rolls only if the server accepts. A save spell fills in the group save, and the
+slot goes when the save is asked, since the save's `source` can now name a `slot`. Cancelling the form costs nothing. A
+spell with nothing to roll still spends its slot. A counted spell's separate "use" button went, and an "undo"
+took its place. Six of the ten server tests in `tests/dmsuite/test_p6_one_cast.py` failed first.
+`test_phase6_monster_tail` pressed 6.10's button and now goes through the save form for the same slots, then covers a
+slot that ran out while the form was open, an upcast Magic Missile, a refused one that rolls nothing, Misty Step, and
+a drow's counted spells.

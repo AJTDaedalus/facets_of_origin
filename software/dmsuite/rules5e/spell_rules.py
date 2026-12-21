@@ -316,10 +316,12 @@ def later(slug: str, data: dict, cast_level: int, char_level: int) -> dict | Non
     return {**out[0], **({"also": out[1:]} if len(out) > 1 else {})}
 
 
-def at_own_level(slug: str, data: dict, caster_level: int) -> dict:
-    """What a spell does cast at its own level by a caster of `caster_level`, for a monster's stat block: what the
-    cast does now, its save, dice and type, how many attacks or darts, and the later damage."""
+def at_level(slug: str, data: dict, caster_level: int, slot: int | None = None) -> dict:
+    """What a spell does cast by a caster of `caster_level` with a `slot` of that level (its own level when none is
+    given, or for a lower one), for a monster's stat block: what the cast does now, its save, dice and type, how
+    many attacks or darts, and the later damage."""
     row, lvl = rules(slug, data), int((data or {}).get("level", 0))
+    lvl = max(lvl, slot or 0) if lvl else 0
     expr, kind = dice(slug, data, lvl, caster_level) if row["now"] not in ("none", "save") else (None, None)
     return {"now": row["now"], "save": row["save"], "half": row["now"] == "half", "dice": expr, "type": kind,
             "count": target_count(slug, data, lvl, caster_level) if repeats(slug) else 1,

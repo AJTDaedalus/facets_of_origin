@@ -256,10 +256,12 @@ class SaveDamage(BaseModel):
 
 
 class SaveSource(BaseModel):
-    """The monster action a save comes from (T6.27): asking it spends the action (T6.28)."""
+    """The monster action a save comes from (T6.27): asking it spends the action (T6.28), or for a slotted spell
+    a slot of its own level or of `slot` (T6.63)."""
     model_config = {"extra": "forbid"}
     token: int = Field(ge=1, le=2**31 - 1)
     action: str = Field(min_length=1, max_length=120)
+    slot: int | None = Field(None, ge=1, le=9)
 
 
 class SaveAsk(BaseModel):
@@ -3585,7 +3587,7 @@ def build(app) -> APIRouter:
             evs = []
             if body.source is not None:            # the action is spent, or the save is refused (T6.28)
                 src, _, f = monster_token(s, cid, body.source.token, looks)
-                evs += spend(s, cid, user.id, src, f, "use", body.source.action, looks)
+                evs += spend(s, cid, user.id, src, f, "use", body.source.action, looks, body.source.slot)
             dmg = None
             if body.damage:
                 dmg = body.damage.model_dump(exclude_none=True)

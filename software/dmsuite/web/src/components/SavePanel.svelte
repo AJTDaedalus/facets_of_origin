@@ -4,7 +4,7 @@
   // (the GM can roll for anyone), and the GM applies the damage: in full on a failure, by half on a success.
   import { untrack } from "svelte";
   import { api } from "../lib/api";
-  import { COVERS, DAMAGE_TYPES, type Cover } from "../lib/fmt";
+  import { COVERS, DAMAGE_TYPES, ordinal, type Cover } from "../lib/fmt";
 
   let { campaign, isGm, saves, tokens, templates, scene, changed, prefill = null }:
     { campaign: number; isGm: boolean; saves: any[]; tokens: any[]; templates: any[]; scene: number | null;
@@ -28,7 +28,7 @@
   let condition = $state("");
   let adv = $state<number[]>([]);
   let cover = $state<Record<number, Cover | "">>({});          // per token, on a Dex save (T6.29)
-  let source = $state<{ token: number; action: string } | null>(null);
+  let source = $state<{ token: number; action: string; slot?: number } | null>(null);
   let formEl: HTMLElement | undefined = $state();
   $effect(() => {
     const p = prefill;
@@ -114,7 +114,7 @@
           <label>on a failure <select bind:value={condition} data-testid="save-condition"><option value="">no condition</option>
             {#each CONDITIONS as c}<option value={c}>{c}</option>{/each}</select></label>
         </div>
-        {#if source}<p class="muted" data-testid="save-source">Asking it uses {source.action}.</p>{/if}
+        {#if source}<p class="muted" data-testid="save-source">Asking it uses {source.action.replace(/^spell:/, "")}{source.slot ? ` with a ${ordinal(source.slot)}-level slot` : ""}.</p>{/if}
         <div class="row">
           <button class="small" onclick={ask} disabled={!from && !picked.length} data-testid="save-ask">Ask</button>
           <button class="small ghost" onclick={close}>Cancel</button>

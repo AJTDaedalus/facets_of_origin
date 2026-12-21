@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from "../lib/api";
+  import { api, ApiError } from "../lib/api";
   import { crLabel, DAMAGE_TYPES, list, mod, ordinal, signed, text, type AttackDamage, type LiveBlock, type Roller } from "../lib/fmt";
   import SpellCard from "./SpellCard.svelte";
 
@@ -98,8 +98,9 @@
   const castLevel = (base: number) => Math.max(base, upcast);
   const slotsLeft = (lv: number) => (slots.find((s) => s.lv === lv)?.n ?? 0) - slotsUsed(lv);
 
-  // Cast (T6.71): a spell attack rolls against the targeted token as the monster, so players see the verdict
-  // only; a save spell opens the group save filled in with the stat block's DC, spending a counted use when asked
+  // Cast (T6.63, T6.71): the block's one way to cast. It resolves the spell at the slot level picked and spends that
+  // slot, or the counted use; a refused one rolls nothing. A spell attack rolls against the targeted token as the
+  // monster, so players see the verdict only. A save spell opens the group save filled in, and spends when it's asked
   const FULL: Record<string, string> = { str: "strength", dex: "dexterity", con: "constitution", int: "intelligence",
                                          wis: "wisdom", cha: "charisma" };
   let castNote = $state("");
@@ -112,43 +113,48 @@
   async function castNow(a: any, sp: any, live: LiveBlock) {
     castNote = "";
     const sc = a.spellcasting ?? {};
+    const key = `spell:${sp.name}`;
+    const f = live.features.spells?.[key];
+    const slot: number | undefined = f?.slot ? castLevel(f.level) : undefined;
+    const costs = !!slot || !!f?.uses;
+    const spend = async () => !costs || await live.act("use", key, slot);          // refused: nothing is rolled
     // what the spell does comes from the server's spell table, the same one a sheet's cast uses (review R13)
     let does: any;
-    try { does = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slugOf(sp)}?caster=${Number(sc.level ?? 1)}`) as any).cast; }
-    catch { castNote = `${sp.name} isn't in the compendium.`; return; }
+    try {
+      does = (await api("GET", `/api/campaigns/${campaign}/compendium/spell/${slugOf(sp)}?caster=${Number(sc.level ?? 1)}${slot ? `&slot=${slot}` : ""}`) as any).cast;
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) castNote = `${sp.name} wasn't cast: ${(e as Error).message}`;
+      else if (await spend()) castNote = `${sp.name} isn't in the compendium, so nothing is rolled.`;
+      return;
+    }
     const m = sc.ability?.index && typeof d[FULL[sc.ability.index]] === "number" ? mod(d[FULL[sc.ability.index]]) : 0;
     const filled = (x: unknown) => String(x ?? "").replace(/\s+/g, "").replace(/\+?MOD/i, m ? signed(m) : "");
     const dice = filled(does.dice);
     const ok = /^[0-9d+\-]+$/i.test(dice);
     const type = DAMAGE_TYPES.includes(does.type) ? does.type : undefined;
-    const key = `spell:${sp.name}`;
-    const counted = !!live.features.spells?.[key]?.uses;
     const label = `${live.who}: ${sp.name}`;
-    const spend = async () => !counted || await live.act("use", key);          // refused: nothing is rolled
+    const asks = !!does.save && typeof sc.dc === "number";
+    const apart = asks && does.now === "apart" && ok;      // damage the save doesn't touch is its own card
+    // a save's slot or use goes with the asking; everything else spends here, even a spell that rolls nothing
+    if ((!asks || apart) && !await spend()) return;
     if (does.now === "attack" && typeof sc.modifier === "number") {
-      if (!await spend()) return;
       for (let i = 1; i <= does.count; i++)
         await roll(`d20${signed(sc.modifier)}`, does.count > 1 ? `${label}, ${i} of ${does.count}` : label, "attack", live.target(),
                    { ...(ok && dice ? { damage: [{ expr: dice, ...(type ? { type } : {}), magical: true }] } : {}), by: live.by });
-    } else if (does.save && typeof sc.dc === "number") {
-      const apart = does.now === "apart";                  // damage the save doesn't touch is its own card
-      if (apart && ok) {
-        if (!await spend()) return;
-        await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
-      }
+    } else if (asks) {
+      if (apart) await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
       live.askSave({ ability: does.save, dc: sc.dc, label, half: does.half, ...(ok && !apart ? { dice, type } : {}),
-                     ...(counted && !(apart && ok) ? { source: { token: live.by, action: key } } : {}) });
+                     ...(costs && !apart ? { source: { token: live.by, action: key, ...(slot ? { slot } : {}) } } : {}) });
     } else if (does.now === "damage" && ok) {
-      if (!await spend()) return;
       await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
     } else if (["heal", "temp", "pool"].includes(does.now) && ok) {
-      if (!await spend()) return;
       await roll(dice, `${label}, hit points`, "spell");
-    } else if (does.later) {
-      const l = does.later;
-      castNote = `${sp.name} deals nothing when it's cast. Later: ${filled(l.expr)}${l.type ? ` ${l.type}` : ""}${l.save
-        ? `, DC ${l.dc ?? sc.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when ${l.when}.`;
-    } else castNote = `${sp.name} has no attack or save to roll.`;
+    } else if (!does.later) castNote = `${sp.name} has nothing to roll.`;
+    if (does.later) {
+      const says = (l: any) => `${filled(l.expr)}${l.type ? ` ${l.type}` : ""}${l.save
+        ? `, DC ${l.dc ?? sc.dc} ${String(l.save).toUpperCase()} save${l.half ? " for half" : ""}` : ""}, when ${l.when}`;
+      castNote = `${sp.name}, later: ${[does.later, ...list(does.later.also)].map(says).join("; ")}.`;
+    }
   }
 </script>
 
@@ -217,19 +223,18 @@
                   <button class="link" onclick={() => openSpell(sp)} data-testid={`spell-${slugOf(sp)}`}
                           aria-expanded={spellOpen === slugOf(sp)}>{sp.name}</button>
                   {#if live && campaign}
-                    <button class="mini ghost" disabled={!!n && used(sp.name) >= n} onclick={() => castSpell(a, sp)}
-                            aria-label={`Cast ${sp.name}`} data-testid={`sb-cast-${slugOf(sp)}`}>cast</button>
-                  {/if}
-                  {#if live && n}
-                    <span class="muted small-text" data-testid={`uses-${tid(key)}`}>{n - used(sp.name)}/{n}</span>
-                    <button class="mini ghost" disabled={used(sp.name) >= n} onclick={() => live.act("use", key)}
-                            aria-label={`Use ${sp.name}`}>use</button>
-                  {:else if live && live.features.spells?.[key]?.slot}
-                    {@const lv = castLevel(live.features.spells[key].level)}
-                    <button class="mini ghost" onclick={() => live.act("use", key, lv)} disabled={slotsLeft(lv) <= 0}
-                            title={slotsLeft(lv) <= 0 ? `No ${ordinal(lv)}-level slots left` : `Cast with a ${ordinal(lv)}-level slot`}
-                            aria-label={`Cast ${sp.name} with a ${ordinal(lv)}-level slot`}
-                            data-testid={`cast-${tid(sp.name)}`}>cast{lv > live.features.spells[key].level ? ` (${ordinal(lv)})` : ""}</button>
+                    {@const sf = live.features.spells?.[key]}
+                    {@const lv = sf?.slot ? castLevel(sf.level) : 0}
+                    {@const none = lv ? (slotsLeft(lv) <= 0 ? `No ${ordinal(lv)}-level slots left` : "") : n && used(sp.name) >= n ? "No uses left today" : ""}
+                    <button class="mini ghost" disabled={!!none} onclick={() => castSpell(a, sp)}
+                            title={none || (lv ? `Cast with a ${ordinal(lv)}-level slot` : "Cast")}
+                            aria-label={`Cast ${sp.name}${lv ? ` with a ${ordinal(lv)}-level slot` : ""}`}
+                            data-testid={`sb-cast-${slugOf(sp)}`}>cast{lv > (sf?.level ?? 0) ? ` (${ordinal(lv)})` : ""}</button>
+                    {#if n}
+                      <span class="muted small-text" data-testid={`uses-${tid(key)}`}>{n - used(sp.name)}/{n}</span>
+                      {#if used(sp.name) > 0}<button class="mini ghost" onclick={() => live.act("undo", key)}
+                              aria-label={`Give back a use of ${sp.name}`}>undo</button>{/if}
+                    {/if}
                   {/if}
                 </span>
               {/each}
