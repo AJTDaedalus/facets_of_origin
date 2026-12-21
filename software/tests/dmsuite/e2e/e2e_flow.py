@@ -290,9 +290,7 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
             # judged from the log line, which has arrived; the tracker reloads a moment later
             if "Aria's turn" in p1.get_by_test_id("log-turn").last.inner_text():
                 break
-            n = p1.get_by_test_id("log-turn").count()
-            dm.get_by_test_id("init-next").click()
-            expect(p1.get_by_test_id("log-turn")).to_have_count(n + 1)
+            next_turn(dm, p1)
         expect(p1.get_by_test_id("log-turn").last).to_contain_text("Aria's turn")
         expect(p1.get_by_test_id("init-next")).to_have_count(1)
         n = p1.get_by_test_id("log-turn").count()
@@ -577,6 +575,21 @@ def call(page, method, path, body=None):
         return [r.status, await r.json()]; }""", [method, path, body])
 
 
+def next_turn(dm, log=None):
+    """The DM presses Next and waits for the turn to pass, in the log and in the DM's tracker. The log line
+    comes first and the tracker reloads after it; Next names the turn the DM sees, and the server ignores one
+    that has already passed (a double click), so pressing again too soon does nothing."""
+    log = log or dm
+    n = log.get_by_test_id("log-turn").count()
+    now = dm.locator("[data-testid=init-entry][aria-current=true]")
+    expect(now).to_have_count(1)
+    was = now.inner_text()
+    dm.get_by_test_id("init-next").click()
+    expect(log.get_by_test_id("log-turn")).to_have_count(n + 1)
+    expect(now).not_to_have_text(was, use_inner_text=True)
+    expect(now).to_have_count(1)
+
+
 def click_square(page, x, y, cols=12, rows=8):
     """Click a point on the map, given in squares (12 by 8 on the vault)."""
     page.get_by_test_id("map-image").scroll_into_view_if_needed()
@@ -784,9 +797,7 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         for pg in (dm, p1):
             expect(pg.get_by_test_id("init-effect")).to_contain_text("prone: until the start of")
         for _ in range(3):
-            n = dm.get_by_test_id("log-turn").count()
-            dm.get_by_test_id("init-next").click()
-            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+            next_turn(dm)
         expect(dm.get_by_test_id("init-effect")).to_have_count(0)
         expect(dm.get_by_test_id("log-note").last).to_contain_text("Goblin 2 is no longer prone")
 
@@ -797,9 +808,7 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         for _ in range(3):
             if "Aria's turn" in dm.get_by_test_id("log-turn").last.inner_text():
                 break
-            n = dm.get_by_test_id("log-turn").count()
-            dm.get_by_test_id("init-next").click()
-            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+            next_turn(dm)
         p1.get_by_test_id("init-death").click()
         expect(dm.get_by_test_id("roll-card").last).to_contain_text("Aria: death save")
         expect(dm.get_by_test_id("roll-card").last.get_by_test_id("card-result")).to_be_visible()
@@ -2867,9 +2876,7 @@ def test_phase6_monsters(server):
         for _ in range(3):
             if recharge.count():
                 break
-            n = dm.get_by_test_id("log-turn").count()
-            dm.get_by_test_id("init-next").click()
-            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+            next_turn(dm)
         expect(recharge).to_have_count(1)
         expect(dm.get_by_test_id("log-note").filter(has_text="Adult Red Dragon: legendary actions back to 3")).to_have_count(1)
         # the player's log has every turn line the GM's has, so the writes that made the recharge notes have
@@ -3504,9 +3511,7 @@ def test_phase6_combat_open(server):
         for _ in range(3):
             if recharge.count():
                 break
-            n = dm.get_by_test_id("log-turn").count()
-            dm.get_by_test_id("init-next").click()
-            expect(dm.get_by_test_id("log-turn")).to_have_count(n + 1)
+            next_turn(dm)
         expect(recharge).to_have_count(1)
         expect(p1.get_by_test_id("log-turn")).to_have_count(dm.get_by_test_id("log-turn").count())
         rolled = int(re.search(r"recharge roll (\d)", recharge.inner_text()).group(1))

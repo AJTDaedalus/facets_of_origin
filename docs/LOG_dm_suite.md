@@ -1697,4 +1697,14 @@ recipe path into the new one's log, and the new one's codex status listed the ol
 are now never reused, a deleted campaign's renders are stopped without a word, and the codex forgets its
 cleared list. The nits are fixed too: long titles can be typed to confirm, a stunned barbarian isn't told to
 rage, a short rest in mid-fight keeps the lair action used that round, and odd digit characters are refused
-rather than crashing. The gate for the merged commit is in the pull request.
+rather than crashing.
+
+Two older races turned up when the browser flows ran side by side, and both were in the app. A scene's
+activation ending re-enabled "Add to table" while an encounter was still being added, so a second click could
+have added it twice. And "Make link" left the last invite showing until the new one arrived, so a DM could
+have copied a used link, or one for another role. Each button now minds its own state, and the box clears
+first. The two flows hold the requests back so that both races would show every time. A third failure was the
+flows' own: they pressed Next again after the log line and before the tracker had reloaded, and the server
+ignores a Next for a turn that has passed (it guards against double clicks). They now wait for the tracker through one helper.
+
+The gate for the merged commit is in the pull request.
