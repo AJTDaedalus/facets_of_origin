@@ -214,6 +214,7 @@
   // targets (T6.70): tokens on the caster's scene that they can see, up to the spell's count for the slot
   let aimTokens = $state<{ id: number; name: string; hidden?: boolean }[]>([]);
   let aim = $state<Record<number, number>>({});                // token id -> times picked (beams and darts repeat)
+  let grows = $state("");                                      // the damage a higher slot raises, by choice (review R18)
   const aimsAt = (sp: any) => !!sp.aims;
   const castLevel = $derived(!castFor ? 0 : castPick === "pact" ? d.pact.level
     : /^\d+$/.test(castPick) ? Number(castPick) : castFor.level);
@@ -228,6 +229,7 @@
   async function startCast(sp: any) {
     castError = "";
     aim = {};
+    grows = sp.grows?.[0] ?? "";
     if (sp.level === 0) {
       if (aimsAt(sp)) await loadAim(); else aimTokens = [];
       if (!aimTokens.length) { doCast(sp, {}); return; }
@@ -244,7 +246,8 @@
     castError = "";
     const d20 = !!sp.attack && !how.ritual;
     const targets = castFor ? aimList() : [];
-    const why = await cast({ char: id, spell: sp.slug, ...how, ...(targets.length ? { targets } : {}) }, d20,
+    const why = await cast({ char: id, spell: sp.slug, ...how, ...(targets.length ? { targets } : {}),
+                             ...(castFor?.grows && castLevel > sp.level ? { grows } : {}) }, d20,
                            d20 ? (am?.mode ?? undefined) : undefined);
     casting = false;
     if (why) { castError = why; if (!castFor) error = why; return; }
@@ -907,6 +910,10 @@
           {/if}
           {#if !slotOptions.length && !castFor.ritual_ok}<p class="muted">No free slot.</p>{/if}
         </fieldset>
+        {/if}
+        {#if castFor.grows && castLevel > castFor.level}
+          <label>The higher slot raises <select bind:value={grows} data-testid="cast-grows">
+            {#each castFor.grows as t}<option value={t}>the {t} damage</option>{/each}</select></label>
         {/if}
         {#if aimTokens.length}
           <fieldset class="stack aim" data-testid="cast-targets">

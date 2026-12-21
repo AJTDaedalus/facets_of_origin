@@ -575,14 +575,15 @@ class Hub:
                 specs = await self.app.state.cast_spell(conn.campaign_id, viewer.user_id, msg)
             except HTTPException as e:
                 raise CommandError(str(e.detail)) from None
-            seq, shared = None, []
+            seq, shared = None, {}                # the dice several targets share, by part of the damage (review R18)
             for spec in specs:                    # one card per beam or ray (review S2)
                 out = {"expr": spec["expr"], "label": spec["label"], "card": spec["card"]}
                 if spec["d20"] and msg.get("mode"):
                     out["mode"] = msg["mode"]
                 if spec["d20"] and msg.get("own"):
                     out["own"] = msg["own"]
-                seq = await self.roll(conn, viewer, out, extra_card=spec["extra"], shared=shared if spec.get("share") else None)
+                seq = await self.roll(conn, viewer, out, extra_card=spec["extra"], 
+                                      shared=shared.setdefault(spec["share"], []) if spec.get("share") else None)
             return seq
         if kind == "point":
             if viewer.role == "spectator":

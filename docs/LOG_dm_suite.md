@@ -1817,8 +1817,8 @@ row and compares it with the SRD's text. One assertion in `test_p6_spell_tail.py
 slugs in the two old tables were SRD spells, and it now checks that the new table covers all of them and nothing
 else. No assertion was wrong by the SRD. `test_phase6_spell_tail` gained the double tap, the switch between two
 characters with the same maneuver, a cast the DM makes for a player and a mage's Magic Missile, and its
-screenshots were looked at again. Left alone: a spell with two damage types still uses only the first (R18), and
-the maneuver keys live in memory, so a restart forgets them.
+screenshots were looked at again. Left alone: the maneuver keys live in memory, so a restart forgets them. R18 has its
+own entry below.
 
 **One Cast on the stat block** (after merging 6.10). 6.10's button spent a monster's slot and 6.11's resolved the
 spell, so the merged block had two. They're one button now. It asks the server what the spell does at the slot
@@ -1830,3 +1830,25 @@ took its place. Six of the ten server tests in `tests/dmsuite/test_p6_one_cast.p
 `test_phase6_monster_tail` pressed 6.10's button and now goes through the save form for the same slots, then covers a
 slot that ran out while the form was open, an upcast Magic Missile, a refused one that rolls nothing, Misty Step, and
 a drow's counted spells.
+
+**Spells with several types of damage** (R18). Casts used the first `damage` entry only, so Flame Strike lost its
+radiant damage, Ice Storm its cold and Meteor Swarm its bludgeoning. A scan of the SRD's data and text found no
+others that deal two types together. The rest that name several are a choice or one type after another (Fire Shield,
+Glyph of Warding, Spirit Guardians, the prismatic spells, Storm of Vengeance), and their rows said so already.
+
+- A group save with several types stores them under `parts` beside the total, and a save with one type keeps the old
+  shape, so saves asked before this still show and apply. A success halves the total once, rounding down, and then each
+  part meets the target's resistances and immunities by itself. What's left is dealt as one hit, so there's one
+  concentration save.
+- `POST /saves` takes a list of up to four damages, the save form shows a row for each, and players see the amounts
+  without the dice. The solar's Searing Burst, the one SRD monster action with two types on a save, fills both rows.
+  The form now also passes on that a spell's damage is magical, which it had dropped.
+- The data has Flame Strike's higher slots as "4d6 OR 5d6", so its row carries the dice and the choice. The `cast`
+  command takes `grows`, and refuses a type the spell doesn't offer before the slot is spent. On a stat block the fire
+  grows, and the GM can change either row in the form.
+- Left alone: with no save to hold them together, two types are still two cards and so two hits when applied, as a
+  monster's bite with poison has always been. An imported pack spell has only the first type its text names.
+
+Tests: 28 of the 29 in `tests/dmsuite/test_p6_multi_damage.py` failed first, and the other checks that an old stored
+save still applies. `test_phase6_monster_tail` casts Ice Storm from a mage and `test_phase6_spell_tail` a 6th-level
+Flame Strike with the radiant damage raised.

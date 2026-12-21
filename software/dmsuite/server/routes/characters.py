@@ -485,7 +485,8 @@ def build(app) -> APIRouter:
 
         def fn(sheet, d, role):
             try:
-                after, rolls, text, stopped, aim = P.plan_cast(sheet, d, look, slug, level, pact, ritual, targets)
+                after, rolls, text, stopped, aim = P.plan_cast(sheet, d, look, slug, level, pact, ritual, targets,
+                                                              msg.get("grows"))
             except P.CastError as e:
                 raise HTTPException(409, str(e))
             if mode and not any(r["d20"] for r in rolls):

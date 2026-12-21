@@ -25,7 +25,8 @@ def _row(now: str, targets=1, later=None, **kw) -> dict:
     """A spell's row. `targets`: a number, (creatures, slot level, more for each level above it), or a table by
     slot level. `later`: the damage that comes after the cast, or a list where there are several. `save`, `dice` (with
     `per_slot` more for each level above the spell's own, and `plus` after them) and `dc` stand in where the SRD data
-    has none, lacks the higher slots or says something else."""
+    has none, lacks the higher slots or says something else. `parts` are (dice, type) for a spell of several types
+    of damage, where `grows` names the types a caster may pick `per_slot` for."""
     return {"now": now, "targets": targets, "later": [later] if isinstance(later, dict) else list(later or []), **kw}
 
 
@@ -56,8 +57,9 @@ SPELLS = {
     **{k: _row("half", ANY) for k in (
         "burning-hands", "circle-of-death", "cone-of-cold", "fire-storm", "fireball", "ice-storm", "lightning-bolt", "meteor-swarm", "shatter", "sunburst", "thunderwave", "wind-wall")},
     "chain-lightning": _row("half", (4, 6)),
-    # the data has no higher slots for these, or two choices in one field (Flame Strike's growing part is the fire)
-    "flame-strike": _row("half", ANY, dice="4d6", per_slot="1d6"),
+    # a higher slot raises the fire or the radiant damage, the caster's choice, which the data has as "4d6 OR 5d6"
+    "flame-strike": _row("half", ANY, parts=(("4d6", "fire"), ("4d6", "radiant")), per_slot="1d6", grows=("fire", "radiant")),
+    # the data has no higher slots for these
     "freezing-sphere": _row("half", ANY, dice="10d6", per_slot="1d6"),
     "call-lightning": _row("half", ANY, _then("the caster uses an action on a later turn to call another bolt", "dex", True),
                            save="dex"),
@@ -276,22 +278,37 @@ def _grow(dice: str, per: str, times: int) -> str:
     return f"{int(m.group(1)) + int(p.group(1)) * times}d{m.group(2)}"
 
 
+MAX_PARTS = 4                       # as many types of damage as an attack card or a group save carries
+
+
+def parts(slug: str, data: dict, cast_level: int, char_level: int, spec: dict | None = None,
+          grows: str | None = None) -> list[tuple[str, str | None]]:
+    """All the dice a spell rolls at this cast's level, each with its damage type (review R18): `spec`'s own (a row,
+    or one of its `later` blocks), or the data's, one for each type it deals, or its healing. `grows` is the type a
+    higher slot raises, where the caster picks. An expression may still hold a `MOD`."""
+    spec, data = spec if spec is not None else rules(slug, data), data or {}
+    over = cast_level - int(data.get("level", 0))
+    if spec.get("parts"):
+        pick = grows if grows in spec["grows"] else spec["grows"][0]
+        return [(_grow(d, spec["per_slot"], over) if kind == pick else d, kind) for d, kind in spec["parts"]]
+    dmg = data.get("damage")
+    dmg = [d for d in (dmg if isinstance(dmg, list) else [dmg]) if isinstance(d, dict) and d]
+    if spec.get("dice"):
+        kind = spec.get("type") or ((dmg[0].get("damage_type") or {}).get("index") if dmg else None)
+        return [(_grow(spec["dice"], spec.get("per_slot", ""), over) + spec.get("plus", ""), kind)]
+    if dmg:
+        got = [(_at(d["damage_at_slot_level"], cast_level) if d.get("damage_at_slot_level")
+                else _at(d.get("damage_at_character_level") or {}, char_level),
+                spec.get("type") or (d.get("damage_type") or {}).get("index")) for d in dmg]
+    else:
+        got = [(_at(data.get("heal_at_slot_level") or {}, cast_level), None)]
+    return [(str(e), kind) for e, kind in got if e][:MAX_PARTS]
+
+
 def dice(slug: str, data: dict, cast_level: int, char_level: int,
          spec: dict | None = None) -> tuple[str | None, str | None]:
-    """The spell's dice at this cast's level and their damage type: `spec`'s own (a row, or one of its `later`
-    blocks), or the data's first damage or healing. The expression may still hold a `MOD`."""
-    spec, data = spec if spec is not None else rules(slug, data), data or {}
-    dmg = data.get("damage")
-    dmg = (dmg[0] if dmg else None) if isinstance(dmg, list) else dmg
-    dmg = dmg if isinstance(dmg, dict) else {}
-    kind = spec.get("type") or (dmg.get("damage_type") or {}).get("index")
-    if spec.get("dice"):
-        grown = _grow(spec["dice"], spec.get("per_slot", ""), cast_level - int(data.get("level", 0)))
-        return grown + spec.get("plus", ""), kind
-    if dmg:
-        table = dmg.get("damage_at_slot_level")
-        return _at(table, cast_level) if table else _at(dmg.get("damage_at_character_level") or {}, char_level), kind
-    return _at(data.get("heal_at_slot_level") or {}, cast_level), None
+    """The first of `parts`, or (None, None)."""
+    return next(iter(parts(slug, data, cast_level, char_level, spec)), (None, None))
 
 
 def later(slug: str, data: dict, cast_level: int, char_level: int) -> dict | None:
@@ -300,17 +317,15 @@ def later(slug: str, data: dict, cast_level: int, char_level: int) -> dict | Non
     spell whose damage comes at once."""
     row, out = rules(slug, data), []
     for spec in row["later"]:
-        expr, kind = dice(slug, data, cast_level, char_level, spec)
-        if not expr:
-            continue
-        got = {"expr": str(expr), "type": kind, "when": spec["when"]}
-        if spec["save"]:
-            got.update(save=spec["save"], half=spec["half"])
-            if row.get("dc"):
-                got["dc"] = row["dc"]
-        if spec.get("attack"):
-            got["attack"] = True
-        out.append(got)
+        for expr, kind in parts(slug, data, cast_level, char_level, spec):
+            got = {"expr": expr, "type": kind, "when": spec["when"]}
+            if spec["save"]:
+                got.update(save=spec["save"], half=spec["half"])
+                if row.get("dc"):
+                    got["dc"] = row["dc"]
+            if spec.get("attack"):
+                got["attack"] = True
+            out.append(got)
     if not out:
         return None
     return {**out[0], **({"also": out[1:]} if len(out) > 1 else {})}
@@ -318,11 +333,13 @@ def later(slug: str, data: dict, cast_level: int, char_level: int) -> dict | Non
 
 def at_level(slug: str, data: dict, caster_level: int, slot: int | None = None) -> dict:
     """What a spell does cast by a caster of `caster_level` with a `slot` of that level (its own level when none is
-    given, or for a lower one), for a monster's stat block: what the cast does now, its save, dice and type, how
-    many attacks or darts, and the later damage."""
+    given, or for a lower one), for a monster's stat block: what the cast does now, its save, its dice by type
+    (`parts`, with the first as `dice` and `type`), how many attacks or darts, and the later damage."""
     row, lvl = rules(slug, data), int((data or {}).get("level", 0))
     lvl = max(lvl, slot or 0) if lvl else 0
-    expr, kind = dice(slug, data, lvl, caster_level) if row["now"] not in ("none", "save") else (None, None)
+    all_ = parts(slug, data, lvl, caster_level) if row["now"] not in ("none", "save") else []
+    expr, kind = all_[0] if all_ else (None, None)
     return {"now": row["now"], "save": row["save"], "half": row["now"] == "half", "dice": expr, "type": kind,
+            "parts": [{"expr": e, "type": k} for e, k in all_],
             "count": target_count(slug, data, lvl, caster_level) if repeats(slug) else 1,
             "later": later(slug, data, lvl, caster_level)}

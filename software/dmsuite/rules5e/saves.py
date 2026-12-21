@@ -33,3 +33,14 @@ def damage_taken(amount: int, success: bool, half: bool) -> int:
     if not success:
         return amount
     return amount // 2 if half else 0
+
+
+def parts_taken(amounts: list[int], success: bool, half: bool) -> list[int]:
+    """`damage_taken` for damage of several types (review R18), split back into its parts: the whole is halved and
+    rounded down once, so the parts add up to `damage_taken` of their sum."""
+    out, so_far, given = [], 0, 0
+    for n in amounts:
+        so_far += n
+        out.append(damage_taken(so_far, success, half) - given)
+        given += out[-1]
+    return out

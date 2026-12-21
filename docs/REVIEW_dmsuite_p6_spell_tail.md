@@ -148,6 +148,8 @@ browser flow's new steps for the double tap and for a cast the DM makes also fai
 - **R15, fixed.** Healing and no-save damage are rolled once, and each target's card has the same amount.
 - **R16, fixed.** The example is `tactic-dice`.
 - **R17, fixed** by the tests above and the flow's double tap and character switch.
-- **R18, left** as pre-existing: a spell with two damage types still uses the first. Upcasting is better than it
-  was, since the data had no higher slots for Disintegrate, Freezing Sphere, Phantasmal Killer, Sleep and Wall
-  of Fire and an unreadable one for Flame Strike, and the rows now have them.
+- **R18, fixed** in a follow-up, `tests/dmsuite/test_p6_multi_damage.py`. Three SRD spells deal two types at once,
+  by the data and by the text: Flame Strike, Ice Storm and Meteor Swarm. `spell_rules.parts` gives every type with its
+  own dice. A cast at tokens puts them all on one group save, a cast at no one makes a card for each, and attack
+  cards, later damage and the stat block's Cast carry them all. Ice Storm's higher slots raise only the bludgeoning
+  damage. Flame Strike's raise the fire or the radiant damage, and the sheet's cast dialog asks which.

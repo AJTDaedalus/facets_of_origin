@@ -129,9 +129,14 @@
     }
     const m = sc.ability?.index && typeof d[FULL[sc.ability.index]] === "number" ? mod(d[FULL[sc.ability.index]]) : 0;
     const filled = (x: unknown) => String(x ?? "").replace(/\s+/g, "").replace(/\+?MOD/i, m ? signed(m) : "");
-    const dice = filled(does.dice);
-    const ok = /^[0-9d+\-]+$/i.test(dice);
-    const type = DAMAGE_TYPES.includes(does.type) ? does.type : undefined;
+    // every type of damage it deals, each with its own dice (review R18)
+    const parts = list(does.parts).map((p: any) => ({ expr: filled(p.expr), type: DAMAGE_TYPES.includes(p.type) ? p.type as string : undefined }))
+      .filter((p) => /^[0-9d+\-]+$/i.test(p.expr));
+    const ok = parts.length > 0;
+    const burn = async () => {
+      for (const p of parts)
+        await roll(p.expr, `${label} damage`, "damage", live.target(), { ...(p.type ? { type: p.type } : {}), magical: true, by: live.by });
+    };
     const label = `${live.who}: ${sp.name}`;
     const asks = !!does.save && typeof sc.dc === "number";
     const apart = asks && does.now === "apart" && ok;      // damage the save doesn't touch is its own card
@@ -140,15 +145,16 @@
     if (does.now === "attack" && typeof sc.modifier === "number") {
       for (let i = 1; i <= does.count; i++)
         await roll(`d20${signed(sc.modifier)}`, does.count > 1 ? `${label}, ${i} of ${does.count}` : label, "attack", live.target(),
-                   { ...(ok && dice ? { damage: [{ expr: dice, ...(type ? { type } : {}), magical: true }] } : {}), by: live.by });
+                   { ...(ok ? { damage: parts.map((p) => ({ ...p, magical: true })) } : {}), by: live.by });
     } else if (asks) {
-      if (apart) await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
-      live.askSave({ ability: does.save, dc: sc.dc, label, half: does.half, ...(ok && !apart ? { dice, type } : {}),
+      if (apart) await burn();
+      live.askSave({ ability: does.save, dc: sc.dc, label, half: does.half, magical: true,
+                     ...(ok && !apart ? { dice: parts[0].expr, type: parts[0].type, more: parts.slice(1).map((p) => ({ dice: p.expr, type: p.type })) } : {}),
                      ...(costs && !apart ? { source: { token: live.by, action: key, ...(slot ? { slot } : {}) } } : {}) });
     } else if (does.now === "damage" && ok) {
-      await roll(dice, `${label} damage`, "damage", live.target(), { ...(type ? { type } : {}), magical: true, by: live.by });
+      await burn();
     } else if (["heal", "temp", "pool"].includes(does.now) && ok) {
-      await roll(dice, `${label}, hit points`, "spell");
+      await roll(parts[0].expr, `${label}, hit points`, "spell");
     } else if (!does.later) castNote = `${sp.name} has nothing to roll.`;
     if (does.later) {
       const says = (l: any) => `${filled(l.expr)}${l.type ? ` ${l.type}` : ""}${l.save

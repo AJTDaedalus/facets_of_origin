@@ -3622,6 +3622,22 @@ def test_phase6_monster_tail(server):
         fireball.click()
         ask_fireball("9d6", "4th")
         expect(dm.get_by_test_id("log-note").filter(has_text="Mage: Fireball with a 4th-level slot (2 of 3 left)")).to_have_count(1)
+        # review R18: Ice Storm brings both its types, and only the hail grows
+        block.get_by_test_id("cast-level").select_option("5")
+        block.get_by_test_id("sb-cast-ice-storm").click()
+        expect(form.get_by_test_id("save-damage")).to_have_value("3d8")
+        expect(form.get_by_test_id("save-dtype")).to_have_value("bludgeoning")
+        expect(form.get_by_test_id("save-damage-2")).to_have_value("4d6")
+        expect(form.get_by_test_id("save-dtype-2")).to_have_value("cold")
+        form.get_by_role("button", name="Cancel").click()
+        block.get_by_test_id("cast-level").select_option("0")
+        block.get_by_test_id("sb-cast-ice-storm").click()
+        form.locator("[data-testid=save-pick][data-name='Goblin']").check()
+        shot_of(form, "monster_tail_ice_storm_form")
+        form.get_by_test_id("save-ask").click()
+        ice = dm.get_by_test_id("save-card").filter(has_text="Mage: Ice Storm").get_by_test_id("save-dmg")
+        expect(ice).to_have_text(re.compile(r"^\d+ bludgeoning \(2d8\) \+ \d+ cold \(4d6\), half on a success$"))
+        expect(dm.get_by_test_id("log-note").filter(has_text="Mage: Ice Storm with a 4th-level slot (1 of 3 left)")).to_have_count(1)
         # the slot goes before the save is asked: the save is refused and the form says why
         block.get_by_test_id("cast-level").select_option("5")
         fireball.click()
@@ -3742,6 +3758,10 @@ def test_phase6_spell_tail(server):
                 "spells": [{"slug": "scorching-ray", "prepared": True}, {"slug": "fireball", "prepared": True},
                            {"slug": "moonbeam", "source": "other"}]}
         status, got = call(p2, "POST", f"{base}/characters", bram)
+        assert status == 200, got
+        # a cleric for the two-type Flame Strike (review R18)
+        status, got = call(p2, "POST", f"{base}/characters", {**bram, "name": "Sera", "classes": [{"cls": "cleric", "level": 11}],
+                                                               "saves": ["wis", "cha"], "spells": [{"slug": "flame-strike", "prepared": True}]})
         assert status == 200, got
         aria = {"name": "Aria", "race": "human", "background": "acolyte",
                 "classes": [{"cls": "fighter", "level": 3, "subclass": "test-tactician"}, {"cls": "paladin", "level": 2}],
@@ -3875,6 +3895,26 @@ def test_phase6_spell_tail(server):
         expect(lines(p1)).to_have_count(2)
         expect(lines(p1).get_by_test_id("card-later")).to_have_count(0)
         dm.get_by_test_id("tab-table").click()
+
+        # review R18: Flame Strike from a 6th-level slot deals fire and radiant, and the caster picks which one grows
+        p2.get_by_test_id("tab-characters").click()
+        p2.get_by_test_id("char-row").filter(has_text="Sera").click()
+        p2.get_by_test_id("spell-cast-flame-strike").click()
+        p2.get_by_test_id("cast-slot-5").check()
+        expect(p2.get_by_test_id("cast-grows")).to_have_count(0)
+        p2.get_by_test_id("cast-slot-6").check()
+        p2.get_by_test_id("cast-grows").select_option("radiant")
+        for g in gobs:
+            p2.get_by_test_id(f"cast-target-{g}").check()
+        shot(p2, "spell_tail_flame_strike_dialog")
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("cast-dialog")).to_be_hidden()
+        strike = dm.get_by_test_id("save-card").filter(has_text="Sera: Flame Strike")
+        expect(strike.get_by_test_id("save-dmg")).to_have_text(
+            re.compile(r"^\d+ fire \(4d6\) \+ \d+ radiant \(5d6\), half on a success$"))
+        shot_of(strike, "spell_tail_flame_strike_save")
+        strike.get_by_test_id("save-apply").click()
+        expect(strike.get_by_test_id("save-applied")).to_have_count(2)
 
         # T6.73, T6.74: Aria's sheet; Dueling, Great Weapon Fighting and the off hand show in the numbers
         p1.get_by_test_id("tab-characters").click()
