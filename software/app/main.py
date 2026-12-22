@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket
@@ -21,6 +22,8 @@ from app.api.routes.session import router as session_router
 from app.api.websocket import handle_websocket
 from app.config import settings
 from app.limiter import limiter
+
+mimetypes.add_type("text/javascript", ".js")      # some Windows programs register it as plain text, and the page stays blank
 
 logging.basicConfig(level=logging.DEBUG if settings.debug else logging.INFO)
 logger = logging.getLogger(__name__)

@@ -283,5 +283,5 @@ class Renders:
             return
         for suf, p in made.items():
             if p.is_file():
-                os.replace(p, out_dir / p.name)
+                osdep.replace(p, out_dir / p.name)
         job.update(state="done", ended=time.time(), outputs=outs)

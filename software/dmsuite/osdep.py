@@ -5,9 +5,13 @@ Everything else in the suite is written to run on both. The Windows halves use o
 from __future__ import annotations
 
 import errno
+import hashlib
+import mimetypes
 import os
 import signal
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
@@ -71,9 +75,33 @@ def lock(f, exclusive: bool = False) -> None:
 
 def lock_path(db: Path) -> Path:
     """The lock file for a database. On Windows it sits beside the data folder, since a folder with an open file
-    in it can't be renamed there and a restore swaps the folder while it holds the lock."""
+    in it can't be renamed there and a restore swaps the folder while it holds the lock. A folder at the top of a
+    drive has its lock in the user's temp folder, since Windows lets only an administrator put a file up there."""
     db = Path(db)
-    return db.parent.with_name(f".{db.parent.name}.{db.name}.lock") if WINDOWS else Path(f"{db}.lock")
+    if not WINDOWS:
+        return Path(f"{db}.lock")
+    folder = db.parent.resolve()
+    if folder.parent == Path(folder.anchor):
+        tag = hashlib.sha256(str(folder).lower().encode("utf-8")).hexdigest()[:12]
+        return Path(tempfile.gettempdir()) / f".{folder.name}-{tag}.{db.name}.lock"
+    return folder.with_name(f".{folder.name}.{db.name}.lock")
+
+
+def replace(src, dst) -> None:
+    """os.replace, which Windows refuses for a moment while someone is still reading the old file."""
+    for wait in (0.05, 0.1, 0.2, 0.5, 1.0) if WINDOWS else ():
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(src, dst)
+
+
+def web_types() -> None:
+    """Python takes file types from the Windows registry, where some programs register .js as plain text. A browser
+    then refuses the scripts and the page stays blank."""
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
 
 
 def kill_group(p) -> None:

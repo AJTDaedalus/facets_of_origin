@@ -1884,4 +1884,11 @@ first would show every time. Its All button ticked no one if pressed before the 
 Two more flows failed on Windows, both from the tests. One hung a timer on whoever went first, and a downed goblin that
 won initiative took the timer with it when it left. The other looked for a tick that a quick refusal had already undone.
 
+An independent review found that a backup taken in WSL couldn't be restored on Windows: each campaign's folder didn't
+count as an absolute path there, so it was skipped, `--packs-to` or not. Restore reads the folder by either system's
+rules now, and asks for `--packs-to` when it belongs to the other one. Also from the review: backups leave out Windows
+junctions, a data folder at the top of a drive keeps its lock in the temp folder, the check notices a second edit to a
+changed file, and scripts are served as scripts whatever the registry says. The Facets app stopped at startup when the
+`.env` it shares with the suite held the suite's settings; it ignores them now.
+
 The gate for the merged commit, and what ran on Windows, are in the pull request.

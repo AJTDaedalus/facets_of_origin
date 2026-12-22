@@ -7,8 +7,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from dmsuite.osdep import web_types
 from dmsuite.server.config import Settings
 from dmsuite.storage.db import Database
+
+web_types()
 
 
 def tune_gc() -> None:

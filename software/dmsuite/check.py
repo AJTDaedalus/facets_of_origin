@@ -44,7 +44,11 @@ def _out(cmd: list[str]) -> tuple[int, str]:
 
 
 def _tree() -> str:
-    return _out(["git", "rev-parse", "HEAD"])[1] + _out(["git", "status", "--porcelain"])[1]
+    """The commit, the changed files and what changed in them, to notice an edit made while the tests ran."""
+    out = [_out(["git", *a]) for a in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"])]
+    if any(code for code, _ in out):
+        raise SystemExit("git can't read the work tree, so a change during the tests would go unseen")
+    return "".join(text for _, text in out)
 
 
 def _collect(*what: str) -> list[str]:
@@ -129,5 +133,5 @@ def run_checks(e2e: bool = True, jobs: int = 1, timing: bool = True) -> int:
             return 1
     if jobs > 1 and run_parallel(jobs, e2e, timing):
         return 1
-    print("\nAll checks passed.")
+    print("\nAll checks passed." + ("" if timing else " The tests with time limits were left out."))
     return 0

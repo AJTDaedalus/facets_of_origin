@@ -30,6 +30,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tarfile
@@ -99,7 +100,7 @@ def _walk(root: Path, skipped: list[str], prefix: str):
         for d in sorted(dirs):
             if d in SKIP_DIRS or d.startswith(".render-") or d.startswith(".backup-"):
                 continue
-            if (here / d).is_symlink():
+            if (here / d).is_symlink() or (here / d).is_junction():      # a junction is Windows' folder link
                 skipped.append(f"{prefix}{(here / d).relative_to(root).as_posix()}/ (a link)")
                 continue
             keep.append(d)
@@ -225,6 +226,8 @@ def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
         p, w = PurePosixPath(m.name), PureWindowsPath(m.name)      # an archive may come from either system
         if p.is_absolute() or w.drive or w.root or ".." in p.parts or ".." in w.parts or not (m.isfile() or m.isdir()):
             raise BackupError(f"the archive holds an unsafe entry: {m.name}")
+        if osdep.WINDOWS and re.search(r'[<>:"|?*]', m.name):
+            raise BackupError(f"Windows can't hold a file with this name; rename it and take the backup again: {m.name}")
         out.append(m)
     return out
 
@@ -299,14 +302,21 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
             src = packs_dir / str(cid)
             if not src.is_dir():
                 continue
-            orig = Path(folder)
+            orig, name = Path(folder), Path(folder).name
             if not orig.is_absolute():
+                # a backup from the other system (WSL to Windows, or back) names folders this one hasn't got
+                other = next((p for p in (PurePosixPath(folder), PureWindowsPath(folder)) if p.is_absolute()), None)
+                if other is not None and not packs_to:
+                    raise BackupError(f"campaign {cid} was kept in {folder}, which is a folder on another system; "
+                                      "use --packs-to to say where campaigns go here")
+                name = other.name if other is not None else None
+            if not name:
                 report.append(f"campaign {cid}: its folder {folder} isn't an absolute path, so it wasn't restored")
                 continue
             if packs_to:
-                target = (Path(packs_to) / orig.name).resolve()
+                target = (Path(packs_to) / name).resolve()
                 if target in used:                                                  # review B3
-                    target = (Path(packs_to) / f"{orig.name}-{cid}").resolve()
+                    target = (Path(packs_to) / f"{name}-{cid}").resolve()
             else:
                 target = orig
             if is_inside(target, REPO_ROOT) or is_inside(target, data_dir) or is_inside(target, tmp):

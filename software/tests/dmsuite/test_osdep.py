@@ -117,3 +117,38 @@ def test_the_parallel_gate_reads_pytests_summary():
 
 def test_the_parallel_gates_timed_files_exist():
     assert [f for f in check.TIMED if not (SOFTWARE / f).is_file()] == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows folder links")
+def test_a_backup_leaves_out_a_junction(tmp_path):
+    from dmsuite.backup import _walk
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "a.md").write_text("a", encoding="utf-8", newline="\n")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(tmp_path / "real" / "loop"), str(tmp_path / "real")], check=True)
+    skipped: list = []
+    assert [p.name for p in _walk(tmp_path, skipped, "")] == ["a.md"]
+    assert skipped == ["real/loop/ (a link)"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the lock is beside the database elsewhere")
+def test_a_data_folder_at_the_top_of_a_drive_has_its_lock_elsewhere():
+    p = osdep.lock_path(Path("C:/dmsuite-nowhere/dmsuite.db"))
+    assert p.parent != Path("C:/") and p.parent.is_dir()
+    assert p == osdep.lock_path(Path("c:/DMSUITE-nowhere/dmsuite.db"))        # one folder, one lock, however it's typed
+
+
+def test_check_sees_a_second_edit_to_a_changed_file(monkeypatch):
+    from dmsuite import check
+    texts = iter(["one", "two"])
+    monkeypatch.setattr(check, "_out", lambda cmd: (0, next(texts) if "diff" in cmd else " M a.py"))
+    assert check._tree() != check._tree()
+    monkeypatch.setattr(check, "_out", lambda cmd: (128, "fatal"))
+    with pytest.raises(SystemExit):
+        check._tree()
+
+
+def test_scripts_are_served_as_scripts():
+    import mimetypes
+    mimetypes.add_type("text/plain", ".js")
+    osdep.web_types()
+    assert mimetypes.guess_type("a.js")[0] == "text/javascript"

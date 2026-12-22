@@ -252,7 +252,9 @@ def test_route_renders_into_the_map_library(client, recipes):
     assert {"path": "maps/mapgen/tiny.dd2vtt", "imported": False} in lib
     tiny = [x for x in client.get(f"{base}/map-recipes", headers=h).json() if x["path"] == "maps/tiny.map.yaml"][0]
     assert tiny["outputs"]["dd2vtt"] == "maps/mapgen/tiny.dd2vtt" and tiny["stale"] is False
-    ev = [e for e in client.get(f"{base}/events", headers=h).json() if e["type"] == "map.render"]
+    ev, t0 = [], time.monotonic()
+    while not ev and time.monotonic() - t0 < 30:                           # the log line follows the job's own state
+        ev = [e for e in client.get(f"{base}/events", headers=h).json() if e["type"] == "map.render"]
     assert [e["payload"]["state"] for e in ev] == ["done"]                 # review M13: only the result is kept
     assert all(e["audience"] == "gm" for e in ev)
 
@@ -503,7 +505,7 @@ def test_m4_the_default_command_sets_limits_in_the_child(tmp_path):
     cmd = R.default_command(tmp_path / "x.map.yaml", tmp_path, True, 512)
     assert cmd[1:4] == ["-m", "dmsuite.table.render_child", "512"] and cmd[-1] == "--draft"
     if os.name == "nt":
-        return                                    # test_osdep runs into the limit on both
+        pytest.skip("the limit is read with a Unix module; test_osdep runs into it on both")
     import subprocess
     r = subprocess.run([sys.executable, "-c", "import resource\nfrom dmsuite.table.render_child import limits\n"
                         "limits(512)\nprint(resource.getrlimit(resource.RLIMIT_AS)[0])"],

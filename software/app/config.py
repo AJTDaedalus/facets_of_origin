@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     3. Field defaults (lowest priority)
     """
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8",
+                                      extra="ignore")      # the DM suite keeps its settings in the same file
 
     # Server
     host: str = "127.0.0.1"

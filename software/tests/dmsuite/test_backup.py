@@ -1,5 +1,6 @@
 """T5.7: backup and restore (DECISIONS P5-D4)."""
 import asyncio
+import hashlib
 import io
 import json
 import sqlite3
@@ -187,23 +188,30 @@ def test_rotation_keeps_the_newest(tmp_path):
         "dmsuite-backup-20261205-000000.tar.gz", "other.txt"]
 
 
-def test_daily_loop_takes_and_rotates(settings, tmp_path):
+def test_daily_loop_takes_and_rotates(settings, tmp_path, monkeypatch):
     db = Database(settings.db_path)
     db.migrate()
     db.close()
     out = tmp_path / "daily"
+    left, rotate = [], B.rotate
+
+    def counted(folder, keep):
+        rotate(folder, keep)
+        left.append(len(list(Path(folder).glob("dmsuite-backup-*.tar.gz"))))
+    monkeypatch.setattr(B, "rotate", counted)
 
     async def go():
-        task = asyncio.get_running_loop().create_task(B.daily(settings, out, keep=2, every=0.3, first=0.05))
-        await asyncio.sleep(1.5)
+        task = asyncio.get_running_loop().create_task(B.daily(settings, out, keep=2, every=0.05, first=0.05))
+        t0 = time.monotonic()
+        while len(left) < 4 and time.monotonic() - t0 < 60:             # four rounds, however long they take
+            await asyncio.sleep(0.02)
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
     asyncio.run(go())
-    got = list(out.glob("dmsuite-backup-*.tar.gz"))
-    assert len(got) == 2
+    assert left[:4] == [1, 2, 2, 2]
 
 
 def test_names_dont_collide_within_a_second(settings, tmp_path):
@@ -394,3 +402,35 @@ def test_b15_a_backup_during_writes_is_one_point_in_time(settings, tmp_path):
         B.restore(arc, tmp_path / f"r{i}")
         keys = sorted(int(k[1:]) for (k,) in rows(tmp_path / f"r{i}" / "dmsuite.db", "select key from kv where key like 'k%'"))
         assert keys == list(range(1, len(keys) + 1))                         # a prefix: no gaps
+
+
+@pytest.mark.parametrize("folder", ["E:/campaigns/oraga", r"E:\campaigns\oraga", "/home/dm/campaigns/oraga"])
+def test_a_backup_from_the_other_system_restores_with_packs_to(filled, settings, tmp_path, folder):
+    """Moving from WSL to Windows: the backup names a folder this system hasn't got."""
+    if Path(folder).is_absolute():
+        pytest.skip("a folder of this system")
+    db = sqlite3.connect(settings.db_path)
+    cid, = db.execute("select id from campaign order by id").fetchone()
+    arc = B.backup(settings, tmp_path / "b")
+    # the archive as the other system would have written it: the same packs, its own folder in the database
+    un = tmp_path / "un"
+    with tarfile.open(arc) as tar:
+        tar.extractall(un, filter="data")
+    con = sqlite3.connect(un / "dmsuite.db")
+    con.execute("update campaign set folder = ? where id = ?", (folder, cid))
+    con.commit()
+    con.close()
+    man = json.loads((un / "manifest.json").read_text(encoding="utf-8"))
+    man["files"]["dmsuite.db"] = hashlib.sha256((un / "dmsuite.db").read_bytes()).hexdigest()
+    (un / "manifest.json").write_text(json.dumps(man), encoding="utf-8", newline="\n")
+    arc2 = tmp_path / "other.tar.gz"
+    with tarfile.open(arc2, "w:gz") as tar:
+        for p in sorted(un.rglob("*")):
+            if p.is_file():
+                tar.add(p, p.relative_to(un).as_posix())
+    with pytest.raises(B.BackupError, match="--packs-to"):
+        B.restore(arc2, tmp_path / "t1")
+    assert not (tmp_path / "t1").exists()
+    B.restore(arc2, tmp_path / "t2", packs_to=tmp_path / "packs")
+    (now,), = rows(tmp_path / "t2" / "dmsuite.db", f"select folder from campaign where id = {cid}")
+    assert Path(now) == (tmp_path / "packs" / "oraga").resolve() and (Path(now) / "campaign.yaml").is_file()
