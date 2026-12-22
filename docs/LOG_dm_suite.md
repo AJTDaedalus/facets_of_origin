@@ -1852,3 +1852,43 @@ Glyph of Warding, Spirit Guardians, the prismatic spells, Storm of Vengeance), a
 Tests: 28 of the 29 in `tests/dmsuite/test_p6_multi_damage.py` failed first, and the other checks that an old stored
 save still applies. `test_phase6_monster_tail` casts Ice Storm from a mage and `test_phase6_spell_tail` a 6th-level
 Flame Strike with the radiant damage raised.
+
+## The suite on Windows, 2026-12-22
+
+On `feat/windows-port`. The owner is moving the project from WSL to Windows, so the software has to run on both.
+
+- `dmsuite/osdep.py` holds what differs: the server's lock (`flock`, or `LockFileEx`), ending a render, and a
+  render's memory limit and its end when the server ends (`setrlimit` and `prctl`, or a job object and a thread
+  that waits on the server). On Windows the lock file sits beside the data folder, because a folder with an open
+  file in it can't be renamed there and a restore swaps the folder while it holds the lock.
+- Every text file the software opens names UTF-8, and every one it writes names its line ending, since Windows
+  defaults to cp1252 and CRLF. A test reads the code for any that don't. `.gitattributes` keeps LF in the work tree.
+- File lists that decide an order (the generated books, a campaign's packs) sort by name, because Windows paths sort
+  without regard to case and the Index came out in another order.
+- An archive path is checked by both systems' rules, so a backup made on one can't step outside the folder on the
+  other.
+- `requirements.txt` didn't list SQLAlchemy or alembic, and its pins for FastAPI, pydantic, python-multipart, pytest,
+  pytest-asyncio and playwright were older than the versions every gate had run on. It now names the versions tested.
+- `python -m dmsuite check --jobs N` runs the same gate N files at a time, with the timed tests alone at the end. It
+  replaces a shell script that lived outside the repo. `--no-timing` leaves out the tests marked `timing`, for a
+  busy machine, at the owner's request.
+
+Tests: `tests/dmsuite/test_osdep.py`. Tests that make links skip on Windows without Developer Mode and say so. Three
+that check Unix permissions or process groups skip there too, and one checks everything but the permissions.
+
+A browser flow failed twice on a loaded machine, with two causes. The Party page dropped a click made while it was
+still refreshing, with its buttons looking live, so a DM's Short rest could be lost; they're off until it's done. And the
+flow started combat before the players' rolls were in, which the server refuses. It holds the refresh back now, so the
+first would show every time. Its All button ticked no one if pressed before the party had loaded, and it's off until then.
+
+Two more flows failed on Windows, both from the tests. One hung a timer on whoever went first, and a downed goblin that
+won initiative took the timer with it when it left. The other looked for a tick that a quick refusal had already undone.
+
+An independent review found that a backup taken in WSL couldn't be restored on Windows: each campaign's folder didn't
+count as an absolute path there, so it was skipped, `--packs-to` or not. Restore reads the folder by either system's
+rules now, and asks for `--packs-to` when it belongs to the other one. Also from the review: backups leave out Windows
+junctions, a data folder at the top of a drive keeps its lock in the temp folder, the check notices a second edit to a
+changed file, and scripts are served as scripts whatever the registry says. The Facets app stopped at startup when the
+`.env` it shares with the suite held the suite's settings; it ignores them now.
+
+The gate for the merged commit, and what ran on Windows, are in the pull request.

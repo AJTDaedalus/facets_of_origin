@@ -26,19 +26,20 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import fcntl
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tarfile
 import tempfile
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from dmsuite import osdep
 from dmsuite.server.config import REPO_ROOT, Settings, is_inside
 from dmsuite.storage.db import lock_path
 
@@ -99,7 +100,7 @@ def _walk(root: Path, skipped: list[str], prefix: str):
         for d in sorted(dirs):
             if d in SKIP_DIRS or d.startswith(".render-") or d.startswith(".backup-"):
                 continue
-            if (here / d).is_symlink():
+            if (here / d).is_symlink() or (here / d).is_junction():      # a junction is Windows' folder link
                 skipped.append(f"{prefix}{(here / d).relative_to(root).as_posix()}/ (a link)")
                 continue
             keep.append(d)
@@ -222,9 +223,11 @@ async def daily(settings: Settings, out: Path, keep: int, every: float = 86400, 
 def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     out = []
     for m in tar.getmembers():
-        p = Path(m.name)
-        if p.is_absolute() or ".." in p.parts or not (m.isfile() or m.isdir()):
+        p, w = PurePosixPath(m.name), PureWindowsPath(m.name)      # an archive may come from either system
+        if p.is_absolute() or w.drive or w.root or ".." in p.parts or ".." in w.parts or not (m.isfile() or m.isdir()):
             raise BackupError(f"the archive holds an unsafe entry: {m.name}")
+        if osdep.WINDOWS and re.search(r'[<>:"|?*]', m.name):
+            raise BackupError(f"Windows can't hold a file with this name; rename it and take the backup again: {m.name}")
         out.append(m)
     return out
 
@@ -232,9 +235,9 @@ def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
 def _lock(path: Path):
     """An exclusive hold on a data folder's server lock. A filesystem without locks (some network mounts)
     gives a note instead of a refusal (review B7)."""
-    f = open(path, "a+")
+    f = open(path, "a+", encoding="utf-8", newline="\n")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        osdep.lock(f, exclusive=True)
     except BlockingIOError:
         f.close()
         raise BackupError("a server is running on this data folder; stop it first") from None
@@ -269,7 +272,7 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
         except (tarfile.TarError, OSError, EOFError) as e:
             raise BackupError(f"can't read the archive: {e}") from None
         try:
-            manifest = json.loads((stage / "manifest.json").read_text())
+            manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             files = manifest["files"]
             assert isinstance(files, dict)
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
@@ -299,14 +302,21 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
             src = packs_dir / str(cid)
             if not src.is_dir():
                 continue
-            orig = Path(folder)
+            orig, name = Path(folder), Path(folder).name
             if not orig.is_absolute():
+                # a backup from the other system (WSL to Windows, or back) names folders this one hasn't got
+                other = next((p for p in (PurePosixPath(folder), PureWindowsPath(folder)) if p.is_absolute()), None)
+                if other is not None and not packs_to:
+                    raise BackupError(f"campaign {cid} was kept in {folder}, which is a folder on another system; "
+                                      "use --packs-to to say where campaigns go here")
+                name = other.name if other is not None else None
+            if not name:
                 report.append(f"campaign {cid}: its folder {folder} isn't an absolute path, so it wasn't restored")
                 continue
             if packs_to:
-                target = (Path(packs_to) / orig.name).resolve()
+                target = (Path(packs_to) / name).resolve()
                 if target in used:                                                  # review B3
-                    target = (Path(packs_to) / f"{orig.name}-{cid}").resolve()
+                    target = (Path(packs_to) / f"{name}-{cid}").resolve()
             else:
                 target = orig
             if is_inside(target, REPO_ROOT) or is_inside(target, data_dir) or is_inside(target, tmp):
@@ -330,8 +340,9 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
         try:
             if note:
                 report.append(note)
-            if data_dir.exists():
+            if data_dir.exists() or osdep.WINDOWS:       # there the lock is beside the folder, so it always holds
                 old_lock, _ = _lock(lock_path(data_dir / "dmsuite.db"))       # held to the end (review B7)
+            if data_dir.exists():
                 if any(p.name != lock_path(data_dir / "dmsuite.db").name for p in data_dir.iterdir()):
                     if not force:
                         raise BackupError(f"{data_dir} is not empty; use --force to move it aside first")

@@ -7,7 +7,7 @@ from tests.dmsuite.conftest import auth
 def pack(campaigns_root, entries):
     d = campaigns_root / "vale" / "packs"
     d.mkdir(exist_ok=True)
-    (d / "prep.yaml").write_text(yaml.safe_dump({"pack": "prep", "entries": entries}))
+    (d / "prep.yaml").write_text(yaml.safe_dump({"pack": "prep", "entries": entries}), encoding="utf-8", newline="\n")
 
 
 def test_n1_n3_odd_xp_values(world, client, campaigns_root):
@@ -34,7 +34,7 @@ def test_n2_bad_data_doesnt_break_the_list(world, client, campaigns_root, app):
     client.put(f"/api/campaigns/{cid}/encounters/a", json={"name": "A", "monsters": [{"slug": "goblin", "count": 1}]},
                headers=auth(t["dm"]))
     d = campaigns_root / "vale" / "encounters"
-    (d / "b.yaml").write_text("name: B\nmonsters: []\nparty_levels: [25]\n")
+    (d / "b.yaml").write_text("name: B\nmonsters: []\nparty_levels: [25]\n", encoding="utf-8", newline="\n")
     members = {m["username"]: m["user_id"] for m in client.get(f"/api/campaigns/{cid}", headers=auth(t["dm"])).json()["members"]}
     app.state.db.write_sync(lambda s: s.add(Character(campaign_id=cid, owner_id=members["player_user"], name="Broken",
                                                       sheet={"nonsense": True})))

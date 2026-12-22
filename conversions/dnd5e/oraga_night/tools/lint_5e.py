@@ -1146,7 +1146,7 @@ def main(argv=None) -> int:
             print("--baseline covers the whole module; drop --file", file=sys.stderr)
             return 2
         Path(a.baseline_path).write_text(json.dumps(make_baseline(rep), indent=1, sort_keys=True,
-                                                    ensure_ascii=False) + "\n", encoding="utf-8")
+                                                    ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         print(report_tables(rep))
         print(f"\nBaseline written to {a.baseline_path}")
         return 0

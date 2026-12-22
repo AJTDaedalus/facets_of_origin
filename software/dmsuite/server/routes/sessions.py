@@ -125,7 +125,7 @@ def build(app) -> APIRouter:
     def calendar_of(s, cid: int) -> Calendar:
         c = s.get(Campaign, cid)
         try:
-            meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text()) or {}
+            meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError, AttributeError):
             meta = {}
         return Calendar.from_config(meta.get("calendar") if isinstance(meta, dict) else None)

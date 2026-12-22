@@ -262,7 +262,7 @@ class TestAtmosphere:
     def test_quality_measures_under_atmosphere(self, tmp_path, capsys):
         from mapgen.quality import cli_quality, render_under_atmosphere
         rp = tmp_path / "a.map.yaml"
-        rp.write_text(yaml.safe_dump({"map": header(**H), "steps": ATM}))
+        rp.write_text(yaml.safe_dump({"map": header(**H), "steps": ATM}), encoding="utf-8", newline="\n")
         img = render_under_atmosphere(rp)
         assert img is not None and np.asarray(img)[..., :3].mean() > 220
         full = tmp_path / "a.png"
@@ -276,5 +276,5 @@ class TestAtmosphere:
     def test_no_atmosphere_steps_returns_none(self, tmp_path):
         from mapgen.quality import render_under_atmosphere
         rp = tmp_path / "b.map.yaml"
-        rp.write_text(yaml.safe_dump({"map": header(**H), "steps": [WHITE]}))
+        rp.write_text(yaml.safe_dump({"map": header(**H), "steps": [WHITE]}), encoding="utf-8", newline="\n")
         assert render_under_atmosphere(rp) is None

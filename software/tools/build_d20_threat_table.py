@@ -125,7 +125,7 @@ def build(check: bool = False, path: Path = APPENDIX) -> list:
     if new == (path.read_text(encoding="utf-8") if path.exists() else None):
         return []
     if not check:
-        path.write_text(new, encoding="utf-8")
+        path.write_text(new, encoding="utf-8", newline="\n")
     return [str(path)]
 
 

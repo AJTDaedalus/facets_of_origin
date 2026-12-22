@@ -46,7 +46,7 @@ def ops_markdown(registry) -> str:
                 lines.append(f"| `{name}` | {t} | {_default(f)} |")
             lines.append("")
     style = PACKAGE_DIR / "styles" / "inked_parchment.yaml"
-    data = yaml.safe_load(style.read_text()) or {}
+    data = yaml.safe_load(style.read_text(encoding="utf-8")) or {}
     macros = data.get("macros") or {}
     if macros:
         lines += ["", "## Macros (styles/inked_parchment.yaml)", "",

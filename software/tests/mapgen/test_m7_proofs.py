@@ -18,12 +18,12 @@ PROOFS = [COURT, REPO / "maps/recipes/proof_cave.map.yaml", REPO / "maps/recipes
 def court(tmp_path_factory):
     out = tmp_path_factory.mktemp("court")
     r = render_recipe(COURT, out_dir=out, draft=True)
-    return json.loads(Path(r["meta"]).read_text()), json.loads(Path(r["dd2vtt"]).read_text()), r
+    return json.loads(Path(r["meta"]).read_text(encoding="utf-8")), json.loads(Path(r["dd2vtt"]).read_text(encoding="utf-8")), r
 
 
 @pytest.fixture(scope="module")
 def facts():
-    return yaml.safe_load(FACTS.read_text())["maps"]
+    return yaml.safe_load(FACTS.read_text(encoding="utf-8"))["maps"]
 
 
 class TestCrystalCourtCanon:
@@ -88,7 +88,7 @@ class TestCrystalCourtCanon:
 @pytest.mark.parametrize("recipe", PROOFS[1:], ids=lambda p: p.stem)
 def test_generic_proofs_render(recipe, tmp_path):
     r = render_recipe(recipe, out_dir=tmp_path, draft=True)
-    d = json.loads(Path(r["dd2vtt"]).read_text())
+    d = json.loads(Path(r["dd2vtt"]).read_text(encoding="utf-8"))
     assert d["image"]
     if "region" not in recipe.stem:
         assert d["line_of_sight"]          # battle maps have walls; region maps don't
@@ -99,5 +99,5 @@ def test_skill_op_catalogue_is_current():
     from mapgen.docs import ops_markdown
     from mapgen.ops import REGISTRY
     path = REPO / ".claude/skills/build-map/references/ops.md"
-    assert path.read_text() == ops_markdown(REGISTRY), \
+    assert path.read_text(encoding="utf-8") == ops_markdown(REGISTRY), \
         "regenerate: cd software && python -m mapgen ops --markdown > ../.claude/skills/build-map/references/ops.md"

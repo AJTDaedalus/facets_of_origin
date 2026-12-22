@@ -39,7 +39,7 @@ def write_pack(folder: Path, entries=(ALERT, SENTRY)):
     packs = folder / "packs"
     packs.mkdir(exist_ok=True)
     (packs / "fixture-tail.yaml").write_text(yaml.safe_dump({"pack": "fixture-tail", "audience": "all",
-                                                             "entries": list(entries)}))
+                                                             "entries": list(entries)}), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture
@@ -367,7 +367,7 @@ def test_t664_every_campaign_key_value_prefix_in_the_code_is_registered():
     found = set()
     for p in (SOFTWARE / "dmsuite").rglob("*.py"):
         if "node_modules" not in p.parts:
-            found |= set(KV_PREFIXES_IN_CODE.findall(p.read_text()))
+            found |= set(KV_PREFIXES_IN_CODE.findall(p.read_text(encoding="utf-8")))
     assert {"timers", "hp-undo", "calendar"} <= found               # the scan sees the code
     assert found <= set(M.CAMPAIGN_KEYS), found - set(M.CAMPAIGN_KEYS)
 
@@ -527,7 +527,7 @@ def test_q1_a_deleted_campaigns_renders_stop_and_say_nothing(tmp_path):
     maps = tmp_path / "maps"
     maps.mkdir()
     for n in ("a", "b", "c"):
-        (maps / f"{n}.map.yaml").write_text("x: 1\n")
+        (maps / f"{n}.map.yaml").write_text("x: 1\n", encoding="utf-8", newline="\n")
     said = []
 
     def cmd(recipe, out, draft):

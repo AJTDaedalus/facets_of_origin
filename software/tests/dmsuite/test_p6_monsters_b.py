@@ -540,7 +540,7 @@ def test_t631_spawning_is_refused_when_it_should_be(table, client, campaigns_roo
     assert r.status_code == 422 and "60" in r.json()["detail"]
     # a monster the encounter names that no longer exists (a pack taken away): the file is edited by hand
     p = campaigns_root / "vale" / "encounters" / "lost.yaml"
-    p.write_text(yaml.safe_dump({"name": "Lost", "monsters": [{"slug": "fixture-gone", "count": 1}]}))
+    p.write_text(yaml.safe_dump({"name": "Lost", "monsters": [{"slug": "fixture-gone", "count": 1}]}), encoding="utf-8", newline="\n")
     r = spawn(client, table, encounter="lost")
     assert r.status_code == 422 and "fixture-gone" in r.json()["detail"]
 

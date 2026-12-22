@@ -90,7 +90,7 @@ def test_cross_references_resolve() -> None:
     dangling: list[str] = []
 
     for path in _book_files():
-        for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             for number in CHAPTER_REFERENCE.findall(line):
                 if number not in known:
                     rel = path.relative_to(REPO_ROOT)
@@ -109,7 +109,7 @@ _TABLE_DELIMITER = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 def _prose_lines(path: Path) -> list[tuple[int, str]]:
     """Lines of a markdown file that carry prose, not table/rule syntax."""
     lines = []
-    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if _THEMATIC_BREAK.match(line) or _TABLE_DELIMITER.match(line):
             continue
         lines.append((lineno, line))
@@ -150,7 +150,7 @@ _GLOSSARY_ENTRY = re.compile(
 
 def _glossary_entries() -> list[tuple[str, str]]:
     """[(term, chapter token), ...] parsed out of Glossary.md."""
-    return _GLOSSARY_ENTRY.findall(GLOSSARY.read_text())
+    return _GLOSSARY_ENTRY.findall(GLOSSARY.read_text(encoding="utf-8"))
 
 
 def test_glossary_pointers_resolve() -> None:
@@ -173,7 +173,7 @@ def test_glossary_pointers_resolve() -> None:
         # ("Reaction (Dodge/Parry/Absorb/Intercept)") — only the base word
         # before it needs to appear in the source chapter.
         base_term = term.split("(")[0].strip()
-        if base_term.lower() not in path.read_text().lower():
+        if base_term.lower() not in path.read_text(encoding="utf-8").lower():
             errors.append(
                 f"{term!r}: {chapter!r} ({path.name}) does not contain {base_term!r}"
             )
@@ -192,7 +192,7 @@ def test_index_is_up_to_date() -> None:
     still moving is checking it was actually regenerated after the last
     change to the Glossary or either book.
     """
-    assert INDEX_FILE.read_text() == generate_index_text(), (
+    assert INDEX_FILE.read_text(encoding="utf-8") == generate_index_text(), (
         "Index.md is stale — regenerate with "
         "`python -m tools.build_index` (from software/)."
     )
@@ -659,7 +659,7 @@ def test_module_chapter_references_resolve() -> None:
     dangling: list[str] = []
     for module_dir in ADVENTURE_DIRS:
         for path in sorted(module_dir.rglob("*.md")):
-            for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
                 for number in CHAPTER_REFERENCE.findall(line):
                     if number not in known:
                         dangling.append(
@@ -709,7 +709,7 @@ def test_read_aloud_blocks_stay_readable() -> None:
     offenders: list[str] = []
     for module_dir in ADVENTURE_DIRS:
         for path in sorted(module_dir.rglob("*.md")):
-            for lineno, words in _read_aloud_blocks(path.read_text()):
+            for lineno, words in _read_aloud_blocks(path.read_text(encoding="utf-8")):
                 if words > 120:
                     offenders.append(
                         f"{path.relative_to(REPO_ROOT)}:{lineno} — {words} words")

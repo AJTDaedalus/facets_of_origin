@@ -21,7 +21,7 @@ SOFTWARE = Path(__file__).resolve().parents[2]
 class TestCli:
     def test_help_lists_subcommands(self):
         r = subprocess.run([sys.executable, "-m", "mapgen", "--help"], cwd=SOFTWARE,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0
         for sub in ("render", "ops", "quality", "sheet"):
             assert sub in r.stdout
@@ -256,7 +256,7 @@ macros:
 
 class TestIncludes:
     def test_palette_and_defaults(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text(STYLE)
+        (tmp_path / "style.yaml").write_text(STYLE, encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]),
                           "steps": [{"op": "make", "out": "a"}]})
         r = load_recipe(p)
@@ -264,13 +264,13 @@ class TestIncludes:
         assert r.steps[0].params()["value"] == 0.3
 
     def test_recipe_params_beat_defaults(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text(STYLE)
+        (tmp_path / "style.yaml").write_text(STYLE, encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]),
                           "steps": [{"op": "make", "out": "a", "value": 0.9}]})
         assert load_recipe(p).steps[0].params()["value"] == 0.9
 
     def test_macro_expansion_keeps_types(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text(STYLE)
+        (tmp_path / "style.yaml").write_text(STYLE, encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]),
                           "steps": [{"op": "pair", "name": "room", "v": 0.8, "id": "r"}]})
         r = load_recipe(p)
@@ -280,19 +280,19 @@ class TestIncludes:
         assert r.steps[0].id == "r/0"
 
     def test_macro_default_params(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text(STYLE)
+        (tmp_path / "style.yaml").write_text(STYLE, encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]), "steps": [{"op": "pair"}]})
         r = load_recipe(p)
         assert r.steps[0].out == "m" and r.steps[0].params()["value"] == 0.5
 
     def test_unknown_macro_param(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text(STYLE.replace('"${v}"', '"${nope}"'))
+        (tmp_path / "style.yaml").write_text(STYLE.replace('"${v}"', '"${nope}"'), encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]), "steps": [{"op": "pair"}]})
         with pytest.raises(RecipeError, match="nope"):
             load_recipe(p)
 
     def test_recursion_guard(self, write_recipe, tmp_path):
-        (tmp_path / "style.yaml").write_text("macros:\n  loop:\n    steps:\n      - {op: loop}\n")
+        (tmp_path / "style.yaml").write_text("macros:\n  loop:\n    steps:\n      - {op: loop}\n", encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["style.yaml"]), "steps": [{"op": "loop"}]})
         with pytest.raises(RecipeError, match="recurs"):
             load_recipe(p)
@@ -300,7 +300,7 @@ class TestIncludes:
     def test_include_relative_to_recipe(self, write_recipe, tmp_path):
         sub = tmp_path / "deep"
         sub.mkdir()
-        (sub / "s.yaml").write_text(STYLE)
+        (sub / "s.yaml").write_text(STYLE, encoding="utf-8", newline="\n")
         p = write_recipe({"map": header(include=["s.yaml"]), "steps": []}, folder=sub)
         assert load_recipe(p).style.palette["floor"] == "#eeeeee"
 

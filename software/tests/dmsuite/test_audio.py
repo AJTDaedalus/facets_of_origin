@@ -17,7 +17,7 @@ def test_library_lists_audio_under_audio(tmp_path):
     (a / "town").mkdir(parents=True)
     (a / "rain.ogg").write_bytes(OGG)
     (a / "town" / "market.MP3").write_bytes(MP3)
-    (a / "notes.txt").write_text("x")
+    (a / "notes.txt").write_text("x", encoding="utf-8", newline="\n")
     (a / ".hidden.ogg").write_bytes(OGG)
     (tmp_path / "outside.ogg").write_bytes(OGG)
     assert A.library(tmp_path) == ["audio/rain.ogg", "audio/town/market.MP3"]
@@ -43,7 +43,7 @@ def test_library_without_a_folder(tmp_path):
                                  "audio/missing.ogg", "maps/x.ogg", "", None, 3])
 def test_resolve_track_refuses(tmp_path, rel):
     (tmp_path / "audio").mkdir()
-    (tmp_path / "audio" / "x.txt").write_text("x")
+    (tmp_path / "audio" / "x.txt").write_text("x", encoding="utf-8", newline="\n")
     (tmp_path / "x.ogg").write_bytes(OGG)
     (tmp_path / "maps").mkdir()
     (tmp_path / "maps" / "x.ogg").write_bytes(OGG)

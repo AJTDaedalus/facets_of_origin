@@ -23,7 +23,7 @@ def test_t61_a_put_without_loot_keeps_the_saved_loot(world, client, campaigns_ro
     body.pop("loot")
     body["notes"] = "edited in the browser"
     assert client.put(url, json=body, headers=auth(t["dm"])).status_code == 200
-    saved = yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford.yaml").read_text())
+    saved = yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford.yaml").read_text(encoding="utf-8"))
     assert saved["loot"] == ["12 gp", "a silver locket"] and saved["notes"] == "edited in the browser"
 
 
@@ -32,7 +32,7 @@ def test_t61_an_explicit_empty_loot_clears_it(world, client, campaigns_root):
     url = f"/api/campaigns/{cid}/encounters/ford"
     client.put(url, json={"name": "Ford", "monsters": [], "loot": ["12 gp"]}, headers=auth(t["dm"]))
     client.put(url, json={"name": "Ford", "monsters": [], "loot": []}, headers=auth(t["dm"]))
-    assert yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford.yaml").read_text()).get("loot", []) == []
+    assert yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford.yaml").read_text(encoding="utf-8")).get("loot", []) == []
 
 
 def test_t61_a_new_encounter_without_loot_has_none(world, client, campaigns_root):
@@ -40,7 +40,7 @@ def test_t61_a_new_encounter_without_loot_has_none(world, client, campaigns_root
     r = client.put(f"/api/campaigns/{cid}/encounters/new-one?create=true", json={"name": "New", "monsters": []},
                    headers=auth(t["dm"]))
     assert r.status_code == 200
-    assert yaml.safe_load((campaigns_root / "vale" / "encounters" / "new-one.yaml").read_text()).get("loot", []) == []
+    assert yaml.safe_load((campaigns_root / "vale" / "encounters" / "new-one.yaml").read_text(encoding="utf-8")).get("loot", []) == []
 
 
 # --- T6.2: readable errors ---------------------------------------------------------------------------
@@ -257,9 +257,9 @@ def test_f10_bad_saved_loot_isnt_carried_over(world, client, campaigns_root):
     url = f"/api/campaigns/{cid}/encounters/ford"
     client.put(url, json={"name": "Ford", "monsters": []}, headers=auth(t["dm"]))
     p = campaigns_root / "vale" / "encounters" / "ford.yaml"
-    p.write_text(p.read_text() + "loot:\n- " + "x" * 300 + "\n")
+    p.write_text(p.read_text(encoding="utf-8") + "loot:\n- " + "x" * 300 + "\n", encoding="utf-8", newline="\n")
     client.put(url, json={"name": "Ford", "monsters": [], "notes": "n"}, headers=auth(t["dm"]))
-    assert yaml.safe_load(p.read_text()).get("loot", []) == []
+    assert yaml.safe_load(p.read_text(encoding="utf-8")).get("loot", []) == []
 
 
 def test_f11_a_nan_in_the_body_is_a_422(world, client):

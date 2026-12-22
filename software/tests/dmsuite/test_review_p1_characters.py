@@ -9,7 +9,7 @@ from tests.dmsuite.test_characters import FIGHTER, create
 def pack(campaigns_root, audience, entries, name="homebrew"):
     d = campaigns_root / "vale" / "packs"
     d.mkdir(exist_ok=True)
-    (d / f"{name}.yaml").write_text(yaml.safe_dump({"pack": name, "audience": audience, "entries": entries}))
+    (d / f"{name}.yaml").write_text(yaml.safe_dump({"pack": name, "audience": audience, "entries": entries}), encoding="utf-8", newline="\n")
 
 
 SECRET_CLASS = {"kind": "class", "slug": "mistcaller", "name": "Mistcaller",

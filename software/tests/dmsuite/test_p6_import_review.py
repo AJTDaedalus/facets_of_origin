@@ -22,12 +22,12 @@ from tests.dmsuite import srd_text
 from tests.dmsuite.test_p6_import import (ADEPT, BACKGROUNDS, DRAKE, FEATS, FIXTURE_SPELLS, ITEMS, RACES,
                                           SUBCLASSES)
 
-SRD_MONSTERS = json.loads((DATA_DIR / "5e-SRD-Monsters.json").read_text())
+SRD_MONSTERS = json.loads((DATA_DIR / "5e-SRD-Monsters.json").read_text(encoding="utf-8"))
 
 
 def _book(tmp_path: Path, text: str, name: str = "book.txt") -> Path:
     p = tmp_path / name
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8", newline="\n")
     return p
 
 
@@ -97,8 +97,8 @@ entries:
 def _camp_with_homebrew(tmp_path: Path) -> Path:
     camp = tmp_path / "camp"
     (camp / "packs").mkdir(parents=True)
-    (camp / "campaign.yaml").write_text("title: C\nslug: c\nsystem: dnd5e-2014\nprivate: true\n")
-    (camp / "packs" / "homebrew.yaml").write_text(HAND_MADE)
+    (camp / "campaign.yaml").write_text("title: C\nslug: c\nsystem: dnd5e-2014\nprivate: true\n", encoding="utf-8", newline="\n")
+    (camp / "packs" / "homebrew.yaml").write_text(HAND_MADE, encoding="utf-8", newline="\n")
     return camp
 
 
@@ -106,14 +106,14 @@ def test_an_import_refuses_to_replace_a_hand_made_pack(tmp_path):
     camp = _camp_with_homebrew(tmp_path)
     with pytest.raises(RUN.ImportRefused, match="--replace"):
         RUN.run(_book(tmp_path, FEATS), "feat", "homebrew", camp)
-    assert (camp / "packs" / "homebrew.yaml").read_text() == HAND_MADE
+    assert (camp / "packs" / "homebrew.yaml").read_text(encoding="utf-8") == HAND_MADE
     assert not (camp / "packs" / "homebrew.report.txt").exists()
 
 
 def test_replace_overwrites_a_hand_made_pack_and_keeps_its_audience_out_loud(tmp_path):
     camp = _camp_with_homebrew(tmp_path)
     rep = RUN.run(_book(tmp_path, FEATS), "feat", "homebrew", camp, replace=True)
-    doc = yaml.safe_load((camp / "packs" / "homebrew.yaml").read_text())
+    doc = yaml.safe_load((camp / "packs" / "homebrew.yaml").read_text(encoding="utf-8"))
     assert doc["audience"] == "all"
     assert "hand-made-feat" not in {e["slug"] for e in doc["entries"]}
     assert "audience all" in rep.text() and "replaced a pack the importer didn't write" in rep.text()
@@ -122,7 +122,7 @@ def test_replace_overwrites_a_hand_made_pack_and_keeps_its_audience_out_loud(tmp
 def test_an_imported_pack_carries_a_marker_the_loader_accepts(tmp_path):
     camp = tmp_path / "camp"
     rep = RUN.run(_book(tmp_path, DRAKE, "fixture-book.txt"), "monster", "fx", camp)
-    doc = yaml.safe_load(rep.pack_path.read_text())
+    doc = yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))
     assert doc["imported"] == {"book": "fixture-book.txt", "kind": "monster"}
     _, audience, entries, errors = read_pack(rep.pack_path)
     assert errors == [] and audience == "gm" and len(entries) == 1
@@ -131,14 +131,14 @@ def test_an_imported_pack_carries_a_marker_the_loader_accepts(tmp_path):
 def test_re_running_keeps_an_audience_the_gm_changed_and_says_so(tmp_path):
     camp = tmp_path / "camp"
     rep = RUN.run(_book(tmp_path, DRAKE), "monster", "fx", camp)
-    doc = yaml.safe_load(rep.pack_path.read_text())
+    doc = yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))
     doc["audience"] = "all"
-    rep.pack_path.write_text(yaml.safe_dump(doc))
+    rep.pack_path.write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
     rep2 = RUN.run(_book(tmp_path, DRAKE + "\n" + ADEPT), "monster", "fx", camp)
-    assert yaml.safe_load(rep2.pack_path.read_text())["audience"] == "all"
+    assert yaml.safe_load(rep2.pack_path.read_text(encoding="utf-8"))["audience"] == "all"
     assert "audience all" in rep2.text()
     rep3 = RUN.run(_book(tmp_path, DRAKE), "monster", "fx", camp, audience="gm")
-    assert yaml.safe_load(rep3.pack_path.read_text())["audience"] == "gm"
+    assert yaml.safe_load(rep3.pack_path.read_text(encoding="utf-8"))["audience"] == "gm"
     assert "audience changed from all to gm" in rep3.text()
 
 
@@ -147,7 +147,7 @@ def test_an_imported_pack_edited_in_the_homebrew_editor_is_no_longer_replaced(tm
     RUN.run(_book(tmp_path, DRAKE), "monster", "fx", camp)
     feat = {"kind": "feat", "slug": "gm-feat", "name": "GM Feat", "data": {"desc": ["mine"]}}
     P.write_entry(P.PackStore(), camp, "fx", feat, "feat", "gm-feat")
-    assert "imported" not in yaml.safe_load((camp / "packs" / "fx.yaml").read_text())
+    assert "imported" not in yaml.safe_load((camp / "packs" / "fx.yaml").read_text(encoding="utf-8"))
     with pytest.raises(RUN.ImportRefused, match="--replace"):
         RUN.run(_book(tmp_path, ADEPT), "monster", "fx", camp)
 
@@ -159,7 +159,7 @@ def test_the_cli_takes_replace_and_defaults_the_audience_from_the_file(tmp_path,
     args = ["import", str(book), "--kind", "feat", "--pack", "homebrew", "--campaign", str(camp)]
     assert main(args) == 1 and "--replace" in capsys.readouterr().err
     assert main(args + ["--replace"]) == 0
-    assert yaml.safe_load((camp / "packs" / "homebrew.yaml").read_text())["audience"] == "all"
+    assert yaml.safe_load((camp / "packs" / "homebrew.yaml").read_text(encoding="utf-8"))["audience"] == "all"
 
 
 # --- I3: one bad block can't end the run -----------------------------------------------------------------------
@@ -227,7 +227,7 @@ def test_any_exception_in_an_entry_is_a_skip_naming_the_page(monkeypatch, parser
 def test_the_command_reports_a_skipped_block_and_writes_the_rest(tmp_path):
     bad = DRAKE.replace("Challenge 15 (13,000 XP)", "Challenge 1/0 (200 XP)")
     rep = RUN.run(_book(tmp_path, bad + "\n" + ADEPT), "monster", "fx", tmp_path / "camp")
-    assert rep.parsed == 1 and "challenge" in rep.report_path.read_text()
+    assert rep.parsed == 1 and "challenge" in rep.report_path.read_text(encoding="utf-8")
 
 
 # --- I4: numbers the block itself contradicts are kept, with a warning -----------------------------------------
@@ -273,7 +273,7 @@ def test_srd_monsters_set_as_text_raise_no_number_warnings_beyond_the_datas_own_
 
 def test_number_warnings_reach_the_report(tmp_path):
     rep = RUN.run(_book(tmp_path, DRAKE.replace("(13,000 XP)", "(450 XP)")), "monster", "fx", tmp_path / "c")
-    assert "XP" in rep.report_path.read_text()
+    assert "XP" in rep.report_path.read_text(encoding="utf-8")
 
 
 # --- I5: entries that replace an SRD entry, or another pack's -------------------------------------------------
@@ -285,7 +285,7 @@ def _srd_monster_book(tmp_path: Path, slug: str) -> Path:
 
 def test_the_report_lists_entries_that_replace_an_srd_entry(tmp_path):
     rep = RUN.run(_srd_monster_book(tmp_path, "goblin"), "monster", "fx", tmp_path / "camp")
-    text = rep.report_path.read_text()
+    text = rep.report_path.read_text(encoding="utf-8")
     assert "goblin" in text and "replaces the SRD entry" in text
 
 
@@ -312,7 +312,7 @@ def test_class_is_slugged_refused_when_empty_and_refused_for_other_kinds(tmp_pat
 def test_the_report_is_written_before_the_pack_and_oserror_is_a_message(tmp_path, capsys):
     from dmsuite.__main__ import main
     blocker = tmp_path / "afile"
-    blocker.write_text("not a folder")
+    blocker.write_text("not a folder", encoding="utf-8", newline="\n")
     assert main(["import", str(_book(tmp_path, DRAKE)), "--kind", "monster", "--pack", "fx",
                  "--campaign", str(blocker / "camp")]) == 1
     assert "dmsuite:" in capsys.readouterr().err
@@ -336,7 +336,7 @@ def test_pdftotext_gets_an_absolute_path_and_a_timeout(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Path("-upw.pdf").write_bytes(b"%PDF")
     assert T.read_source(Path("-upw.pdf")) == "text"
-    assert seen["cmd"][2].startswith("/") and seen["kw"].get("timeout")
+    assert Path(seen["cmd"][2]).is_absolute() and seen["kw"].get("timeout")
 
 
 def test_a_very_long_line_is_not_cut_into_narrow_columns():

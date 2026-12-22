@@ -393,7 +393,7 @@ def srd_keys(kind: str) -> frozenset:
     for name, k in SRD_KINDS.items():
         f = DATA_DIR / f"5e-SRD-{name}.json"
         if k == kind and f.is_file():
-            for e in json.loads(f.read_text()):
+            for e in json.loads(f.read_text(encoding="utf-8")):
                 out |= set(e)
     return frozenset(out)
 

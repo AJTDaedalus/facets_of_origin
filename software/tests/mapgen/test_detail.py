@@ -10,7 +10,7 @@ from shapely.geometry import box
 from tests.mapgen.helpers import run
 
 H = dict(width_ft=40, height_ft=30, px_per_square=40, supersample=1)     # 8 px/ft
-STYLE = yaml.safe_load((Path(__file__).resolve().parents[2] / "mapgen" / "styles" / "inked_parchment.yaml").read_text())
+STYLE = yaml.safe_load((Path(__file__).resolve().parents[2] / "mapgen" / "styles" / "inked_parchment.yaml").read_text(encoding="utf-8"))
 
 
 def canvas(steps, styled=False, **h):

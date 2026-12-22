@@ -182,6 +182,7 @@ def test_a_save_on_hidden_tokens_only_isnt_shown_to_players(table, client, party
     assert len(view(client, table, "dm")["saves"]) == 1
 
 
+@pytest.mark.timing
 def test_many_saves_load_quickly(table, client, party):
     """Review C3: 20 saves of 50 tokens mustn't make the table slow to load."""
     import time

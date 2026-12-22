@@ -64,7 +64,7 @@ def load_ruleset():
 def load_enemies(enemy_dir: Path = ENEMY_DIR) -> dict[str, Enemy]:
     """Every enemy card in a directory, keyed by id."""
     out = {}
-    for path in sorted(enemy_dir.glob("*.fof")):
+    for path in sorted(enemy_dir.glob("*.fof"), key=lambda p: p.name):
         enemy = Enemy.from_fof(yaml.safe_load(path.read_text(encoding="utf-8")))
         out[enemy.id] = enemy
     return out
@@ -245,13 +245,13 @@ def build(write: bool, bestiary_dir: Path = BESTIARY_DIR, enemy_dir: Path = ENEM
         if filled != current:
             changed.append(name)
             if write:
-                path.write_text(filled, encoding="utf-8")
+                path.write_text(filled, encoding="utf-8", newline="\n")
     aids_path = bestiary_dir / FINDING_AIDS.name
     aids = generate_finding_aids_text(enemies, referenced_ids(bestiary_dir), ruleset)
     if (aids_path.read_text(encoding="utf-8") if aids_path.exists() else "") != aids:
         changed.append(aids_path.name)
         if write:
-            aids_path.write_text(aids, encoding="utf-8")
+            aids_path.write_text(aids, encoding="utf-8", newline="\n")
     return changed
 
 

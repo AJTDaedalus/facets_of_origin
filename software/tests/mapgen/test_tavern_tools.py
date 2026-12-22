@@ -11,7 +11,7 @@ from mapgen.recipe import RecipeError
 from tests.mapgen.helpers import run
 
 H = dict(width_ft=40, height_ft=30, px_per_square=40, supersample=1)     # 8 px/ft
-STYLE = yaml.safe_load((Path(__file__).resolve().parents[2] / "mapgen" / "styles" / "inked_parchment.yaml").read_text())
+STYLE = yaml.safe_load((Path(__file__).resolve().parents[2] / "mapgen" / "styles" / "inked_parchment.yaml").read_text(encoding="utf-8"))
 NEW = ["card_table", "dice_table", "wheel", "counter", "stool", "shelf", "hearth", "clutter", "sack", "boards", "palm"]
 
 
@@ -290,6 +290,7 @@ class TestRasterizeSpeed:
         assert np.allclose(fast, ref, atol=1e-6)
         assert fast[int(11 * 8), int(11 * 8)] > 0.99                     # the island survives the lake's hole
 
+    @pytest.mark.timing
     def test_many_parts_are_fast(self):
         import time
         from shapely.geometry import MultiPolygon, Point, box

@@ -15,16 +15,16 @@ def book(world, campaigns_root):
     b = folder / "book"
     (b / "handouts").mkdir(parents=True)
     (b / "handouts" / "map.png").write_bytes(PNG)
-    (b / "wagon.md").write_text("---\nkind: quest\nstatus: open\ndate: 1203-3-14\n---\n# The Missing Wagon\nFind it.\n")
-    (b / "tracks.md").write_text("---\nkind: clue\nquest: wagon\n---\n# Wheel Tracks\nThey leave the road.\n")
-    (b / "ledger.md").write_text("---\nkind: clue\nquest: The Missing Wagon\n---\n# The Ledger\nDebts.\n")
-    (b / "old-map.md").write_text("---\nkind: handout\nimage: handouts/map.png\n---\n# An Old Map\n")
-    (b / "sneaky.md").write_text("---\nkind: handout\nimage: ../campaign.yaml\n---\n# Sneaky\n")
-    (b / "founding.md").write_text("---\ndate: 1180-1-1\n---\n# The Founding\n")
+    (b / "wagon.md").write_text("---\nkind: quest\nstatus: open\ndate: 1203-3-14\n---\n# The Missing Wagon\nFind it.\n", encoding="utf-8", newline="\n")
+    (b / "tracks.md").write_text("---\nkind: clue\nquest: wagon\n---\n# Wheel Tracks\nThey leave the road.\n", encoding="utf-8", newline="\n")
+    (b / "ledger.md").write_text("---\nkind: clue\nquest: The Missing Wagon\n---\n# The Ledger\nDebts.\n", encoding="utf-8", newline="\n")
+    (b / "old-map.md").write_text("---\nkind: handout\nimage: handouts/map.png\n---\n# An Old Map\n", encoding="utf-8", newline="\n")
+    (b / "sneaky.md").write_text("---\nkind: handout\nimage: ../campaign.yaml\n---\n# Sneaky\n", encoding="utf-8", newline="\n")
+    (b / "founding.md").write_text("---\ndate: 1180-1-1\n---\n# The Founding\n", encoding="utf-8", newline="\n")
     (folder / "campaign.yaml").write_text(
         "title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n"
         "calendar:\n  months: [{name: Thaw, days: 30}, {name: Bloom, days: 31}, {name: Ember, days: 30}]\n"
-        "  weekdays: [Moonday, Fireday, Restday]\n  start: 1203-3-12\n")
+        "  weekdays: [Moonday, Fireday, Restday]\n  start: 1203-3-12\n", encoding="utf-8", newline="\n")
     return world
 
 
@@ -102,7 +102,7 @@ def test_q2_self_referencing_symlink_image(book, client, campaigns_root):
     t, cid = book["tokens"], book["cid"]
     b = campaigns_root / "vale" / "book"
     (b / "loop.png").symlink_to(b / "loop.png")
-    (b / "loopy.md").write_text("---\nkind: handout\nimage: loop.png\n---\n# Loopy\n")
+    (b / "loopy.md").write_text("---\nkind: handout\nimage: loop.png\n---\n# Loopy\n", encoding="utf-8", newline="\n")
     client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
     assert client.get(f"/api/campaigns/{cid}/codex/loopy", headers=auth(t["dm"])).status_code == 200
     assert client.get(f"/api/campaigns/{cid}/codex-image/loopy", headers=auth(t["dm"])).status_code == 404
@@ -113,7 +113,7 @@ def test_q5_no_images_from_hidden_folders(book, client, campaigns_root):
     b = campaigns_root / "vale" / "book"
     (b / ".trash").mkdir()
     (b / ".trash" / "old.png").write_bytes(PNG)
-    (b / "trashy.md").write_text("---\nkind: handout\nimage: .trash/old.png\n---\n# Trashy\n")
+    (b / "trashy.md").write_text("---\nkind: handout\nimage: .trash/old.png\n---\n# Trashy\n", encoding="utf-8", newline="\n")
     client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
     assert client.get(f"/api/campaigns/{cid}/codex-image/trashy", headers=auth(t["dm"])).status_code == 404
 
@@ -125,7 +125,7 @@ def test_q6_bad_calendar_config_is_reported():
 
 def test_q7_odd_quest_status(book, client, campaigns_root):
     t, cid = book["tokens"], book["cid"]
-    (campaigns_root / "vale" / "book" / "odd.md").write_text("---\nkind: quest\nstatus: [a, b]\n---\n# Odd\n")
+    (campaigns_root / "vale" / "book" / "odd.md").write_text("---\nkind: quest\nstatus: [a, b]\n---\n# Odd\n", encoding="utf-8", newline="\n")
     client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
     q = {x["path"]: x for x in client.get(f"/api/campaigns/{cid}/quests", headers=auth(t["dm"])).json()}
     assert q["odd"]["status"] == "open"

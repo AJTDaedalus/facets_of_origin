@@ -4,8 +4,8 @@ A recipe is a `*.map.yaml` file anywhere under the campaign's `maps/` folder. ma
 `.dd2vtt` and `meta.json` into the `mapgen/` folder beside the recipe, as the command line does, so the
 map library finds the result with no extra step.
 
-One render runs at a time, in a child process (`python -m mapgen render`) with a time limit and, on
-Linux, an address-space limit, so a slow or runaway recipe can't stall the server. The rest wait in
+One render runs at a time, in a child process (`python -m mapgen render`) with a time limit and
+a memory limit, so a slow or runaway recipe can't stall the server. The rest wait in
 order. The queue is in memory: a restart drops it, and the DM presses Render again.
 """
 from __future__ import annotations
@@ -15,11 +15,12 @@ import inspect
 import itertools
 import os
 import shutil
-import signal
 import sys
 import time
 from collections import deque
 from pathlib import Path
+
+from dmsuite import osdep
 
 SOFTWARE = Path(__file__).resolve().parents[2]
 RECIPE_SUFFIXES = (".map.yaml", ".map.yml")
@@ -193,7 +194,7 @@ class Renders:
         p = self._proc
         if p is not None and p.returncode is None:
             try:
-                os.killpg(p.pid, signal.SIGKILL)
+                osdep.kill_group(p)
             except (ProcessLookupError, PermissionError, OSError):
                 try:
                     p.kill()
@@ -248,7 +249,7 @@ class Renders:
 
     async def _spawn(self, job: dict, tmp: Path, outs: dict, out_dir: Path) -> None:
         tmp.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(SOFTWARE), os.environ.get("PYTHONPATH")]))}
+        env = {**os.environ, osdep.PARENT_ENV: str(os.getpid()), "PYTHONPATH": os.pathsep.join(filter(None, [str(SOFTWARE), os.environ.get("PYTHONPATH")]))}
         self._proc = await asyncio.create_subprocess_exec(
             *self.command(job["_recipe"], tmp, job["draft"]), cwd=str(SOFTWARE), env=env,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, start_new_session=True)
@@ -282,5 +283,5 @@ class Renders:
             return
         for suf, p in made.items():
             if p.is_file():
-                os.replace(p, out_dir / p.name)
+                osdep.replace(p, out_dir / p.name)
         job.update(state="done", ended=time.time(), outputs=outs)

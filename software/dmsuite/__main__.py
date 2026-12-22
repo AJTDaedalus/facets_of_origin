@@ -1,5 +1,5 @@
 """python -m dmsuite serve [--host H] [--port P]   run the server with settings from DMSUITE_* / .env
-python -m dmsuite check                          run every local gate (see dmsuite/check.py)
+python -m dmsuite check [--jobs N] [--no-timing]  run every local gate (see dmsuite/check.py)
 python -m dmsuite perf [--rounds N] [--json F]   the Phase 3 performance check (see dmsuite/perf.py)
 python -m dmsuite backup [--no-packs] [--out DIR] one archive of the database, images and campaign folders
 python -m dmsuite restore ARCHIVE [--force] [--packs-to DIR]   restore one (the server must be stopped)
@@ -12,6 +12,9 @@ import sys
 
 
 def main(argv=None) -> int:
+    for out in (sys.stdout, sys.stderr):         # a Windows console or pipe may not be UTF-8
+        if hasattr(out, "reconfigure"):
+            out.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="dmsuite")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
@@ -19,6 +22,8 @@ def main(argv=None) -> int:
     s.add_argument("--port", type=int)
     c = sub.add_parser("check")
     c.add_argument("--no-e2e", action="store_true")
+    c.add_argument("--no-timing", action="store_true", help="leave out the tests with time limits")
+    c.add_argument("--jobs", type=int, default=1, help="test files to run at once")
     f = sub.add_parser("perf")
     f.add_argument("--rounds", type=int, default=5)
     f.add_argument("--seed", type=int, default=1)
@@ -99,7 +104,7 @@ def main(argv=None) -> int:
                     ws_max_size=256 * 1024)
         return 0
     from dmsuite.check import run_checks
-    return run_checks(e2e=not args.no_e2e)
+    return run_checks(e2e=not args.no_e2e, jobs=args.jobs, timing=not args.no_timing)
 
 
 if __name__ == "__main__":

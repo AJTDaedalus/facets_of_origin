@@ -16,7 +16,7 @@ from dmsuite.rules5e import monsters as MO
 @cache
 def _srd() -> dict:
     path = Path(dmsuite.__file__).parent / "compendium" / "srd51" / "5e-SRD-Monsters.json"
-    return {m["index"]: m for m in json.loads(path.read_text())}
+    return {m["index"]: m for m in json.loads(path.read_text(encoding="utf-8"))}
 
 
 def srd_monster(slug):
@@ -498,7 +498,7 @@ def test_t628_lair_actions_from_a_pack_monster(table, client, campaigns_root):
         {"kind": "monster", "slug": "fixture-lair-beast", "name": "Fixture Lair Beast", "data": {
             "name": "Fixture Lair Beast", "size": "Large", "armor_class": 14, "hit_points": 30,
             "lair_actions": [{"name": "Rumble", "desc": "The ground shakes."}],
-            "legendary_actions": [{"name": "Swipe", "desc": "It swipes."}], "legendary_actions_per_round": 2}}]}))
+            "legendary_actions": [{"name": "Swipe", "desc": "It swipes."}], "legendary_actions_per_round": 2}}]}), encoding="utf-8", newline="\n")
     beast = add(client, table, kind="monster", monster="fixture-lair-beast", x=4, y=4)
     assert beast.status_code == 200, beast.text
     f = monster(client, table, beast.json()["id"]).json()["features"]

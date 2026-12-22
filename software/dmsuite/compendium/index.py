@@ -103,7 +103,7 @@ class Compendium:
     def from_srd(cls, data_dir: Path = DATA_DIR) -> "Compendium":
         c = cls()
         for name, kind in SRD_KINDS.items():
-            for d in json.loads((data_dir / f"5e-SRD-{name}.json").read_text()):
+            for d in json.loads((data_dir / f"5e-SRD-{name}.json").read_text(encoding="utf-8")):
                 c.add(None, "srd5.1", kind, d["index"], d["name"], d)
         return c
 

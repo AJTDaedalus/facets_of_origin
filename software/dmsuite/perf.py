@@ -34,7 +34,7 @@ FIGHTER = {"name": "PC", "race": "human", "background": "acolyte", "classes": [{
 def dungeon() -> dict:
     """The scene as a Universal VTT file: the proof cave's walls in four overlapping tiles, eight doors."""
     from shapely.geometry import LineString, box
-    src = json.loads(WALLS.read_text())
+    src = json.loads(WALLS.read_text(encoding="utf-8"))
     frame = box(0, 0, COLS, ROWS)
     lines = []
     for ox, oy in ((0, 0), (14, 0), (0, 8.4), (14, 8.4)):
@@ -69,8 +69,8 @@ class Table:
         from dmsuite.server.main import create_app
         camps = root / "campaigns"
         (camps / "perf" / "maps").mkdir(parents=True)
-        (camps / "perf" / "campaign.yaml").write_text("title: Perf\nslug: perf\nsystem: dnd5e-2014\nprivate: true\n")
-        (camps / "perf" / "maps" / "dungeon.dd2vtt").write_text(json.dumps(dungeon()))
+        (camps / "perf" / "campaign.yaml").write_text("title: Perf\nslug: perf\nsystem: dnd5e-2014\nprivate: true\n", encoding="utf-8", newline="\n")
+        (camps / "perf" / "maps" / "dungeon.dd2vtt").write_text(json.dumps(dungeon()), encoding="utf-8", newline="\n")
         app = create_app(Settings(data_dir=root / "data", campaign_roots=[camps], login_rate_limit="10000/minute",
                                   bcrypt_rounds=4, _env_file=None))
         from dmsuite.server.main import tune_gc
@@ -218,6 +218,6 @@ def main(rounds: int = 5, seed: int = 1, out: str | None = None) -> int:
     res = run(rounds, seed)
     print(report(res))
     if out:
-        Path(out).write_text(json.dumps(res, indent=1))
+        Path(out).write_text(json.dumps(res, indent=1), encoding="utf-8", newline="\n")
     worst = max((p([m["serial_ms"] for m in ms], 0.95) for ms in res["results"].values() if ms), default=0)
     return 0 if worst <= TARGET_MS else 1

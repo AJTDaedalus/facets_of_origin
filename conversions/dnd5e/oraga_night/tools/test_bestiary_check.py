@@ -100,7 +100,7 @@ def test_main_exits_zero_on_the_module():
 def test_main_exits_one_on_a_reverted_text(tmp_path):
     bad = tmp_path / "10.md"
     bad.write_text(BC.BESTIARY.read_text(encoding="utf-8").replace(
-        "**Challenge** 1/2 (100 XP)", "**Challenge** 1 (200 XP)"), encoding="utf-8")
+        "**Challenge** 1/2 (100 XP)", "**Challenge** 1 (200 XP)"), encoding="utf-8", newline="\n")
     with pytest.raises(SystemExit) as e:
         BC.main(["--quiet", "--file", str(bad)])
     assert e.value.code == 1
@@ -276,7 +276,7 @@ def test_base_nastier_must_not_reprint_the_variant_numbers():
 def test_variant_text_numbers_checked_like_any_block(tmp_path):
     bad = tmp_path / "10.md"
     bad.write_text(BC.BESTIARY.read_text(encoding="utf-8").replace(
-        "**Hit Points** 78 (12d8 + 24)", "**Hit Points** 80 (12d8 + 24)"), encoding="utf-8")
+        "**Hit Points** 78 (12d8 + 24)", "**Hit Points** 80 (12d8 + 24)"), encoding="utf-8", newline="\n")
     probs = BC.text_problems(bad.read_text(encoding="utf-8"))
     assert any(p.startswith("Veteran Bought Sergeant: text HP") for p in probs)
 

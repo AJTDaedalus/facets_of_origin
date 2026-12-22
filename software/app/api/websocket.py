@@ -1211,7 +1211,7 @@ def _load_bestiary(session) -> list[str]:
     loaded = []
     if not BESTIARY_DIR.is_dir():
         return loaded
-    for path in sorted(BESTIARY_DIR.glob("*.fof")):
+    for path in sorted(BESTIARY_DIR.glob("*.fof"), key=lambda p: p.name):
         try:
             enemy = Enemy.from_fof(yaml.safe_load(path.read_text(encoding="utf-8")))
         except (EnemyFormatError, yaml.YAMLError, KeyError, TypeError, ValueError) as e:
@@ -1494,7 +1494,7 @@ async def _scan_maps(refresh: bool = False) -> dict[str, Path]:
 def _map_meta(path: Path) -> dict:
     meta = path.with_name(path.name[: -len(".dd2vtt")] + ".meta.json")
     try:
-        data = json.loads(meta.read_text())
+        data = json.loads(meta.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1547,7 +1547,7 @@ def _fog_areas(meta: dict) -> dict:
 def _load_board(path: Path, mid: str) -> dict:
     """Read and validate a .dd2vtt into a board dict; WSError on anything malformed or hostile."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         res = data["resolution"]
         size = res["map_size"]
         x, y = _num(size["x"], 0.5, 2000), _num(size["y"], 0.5, 2000)

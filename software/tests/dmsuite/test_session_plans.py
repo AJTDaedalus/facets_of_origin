@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from dmsuite.storage.models import Scene
-from tests.dmsuite.conftest import DEMO_ROOT, auth, bootstrap
+from tests.dmsuite.conftest import DEMO_ROOT, auth, bootstrap, unix_modes
 
 PLAN = """---
 title: The Road North
@@ -30,12 +30,12 @@ def plan_world(world, client, app, campaigns_root):
     (folder / "book").mkdir()
     (folder / "book" / "mira.md").write_text(
         "---\nkind: npc\nrole: innkeeper\n---\n# Mira Holloway\nKeeps the inn and a sharp ledger.\n\n"
-        "Second paragraph.\n\n:::secret\nShe owes the smugglers.\n:::\n")
+        "Second paragraph.\n\n:::secret\nShe owes the smugglers.\n:::\n", encoding="utf-8", newline="\n")
     (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
-                                          "book: book\n")
+                                          "book: book\n", encoding="utf-8", newline="\n")
     (folder / "encounters").mkdir()
     (folder / "encounters" / "ford-ambush.yaml").write_text(
-        yaml.safe_dump({"name": "Ambush at the Ford", "monsters": [{"slug": "goblin", "count": 3}]}))
+        yaml.safe_dump({"name": "Ambush at the Ford", "monsters": [{"slug": "goblin", "count": 3}]}), encoding="utf-8", newline="\n")
 
     def add_scene(s):
         s.add(Scene(campaign_id=cid, name="Ford", asset="a" * 64, width=100, height=100, grid=10, cols=10, rows=10))
@@ -75,7 +75,7 @@ def test_plan_for_a_session_that_doesnt_exist(plan_world, client):
 def test_write_then_read_writes_the_file(plan_world, client):
     t, cid = plan_world["tokens"], plan_world["cid"]
     assert put(client, t, cid).status_code == 200
-    assert (plan_world["folder"] / "sessions" / "1.md").read_text() == PLAN
+    assert (plan_world["folder"] / "sessions" / "1.md").read_text(encoding="utf-8") == PLAN
     assert not [p for p in (plan_world["folder"] / "sessions").iterdir() if p.name.startswith(".")]
     p = get(client, t, cid).json()
     assert p["text"] == PLAN and p["title"] == "The Road North"
@@ -127,7 +127,7 @@ def test_book_text_isnt_copied_into_the_plan_file(plan_world, client):
     t, cid = plan_world["tokens"], plan_world["cid"]
     put(client, t, cid)
     get(client, t, cid)
-    assert "sharp ledger" not in (plan_world["folder"] / "sessions" / "1.md").read_text()
+    assert "sharp ledger" not in (plan_world["folder"] / "sessions" / "1.md").read_text(encoding="utf-8")
 
 
 def test_ticks_are_live_state_and_survive_edits(plan_world, client):
@@ -139,7 +139,7 @@ def test_ticks_are_live_state_and_survive_edits(plan_world, client):
     items = {c["text"]: c["done"] for c in get(client, t, cid).json()["checklist"]}
     assert items == {"Recap last session": True, "Print the handout": False, "Ask about the ledger": False,
                      "A new item": False}
-    assert "- [ ] Recap last session" in (plan_world["folder"] / "sessions" / "1.md").read_text()
+    assert "- [ ] Recap last session" in (plan_world["folder"] / "sessions" / "1.md").read_text(encoding="utf-8")
 
 
 def test_tick_needs_an_item_in_the_list(plan_world, client):
@@ -164,7 +164,8 @@ def test_codm_may_write_a_plan(plan_world, client):
 
 @pytest.mark.parametrize("text", ["---\nscenes: [unclosed\n---\nx\n", "---\n- a list\n---\nx\n",
                                   "---\nscenes: Ford\n---\n", "---\nencounters: [{a: 1}]\n---\n",
-                                  "---\ntitle: [1, 2]\n---\n", "x" * 200_001])
+                                  "---\ntitle: [1, 2]\n---\n", "x" * 200_001],
+                         ids=["unclosed", "list", "scenes", "encounters", "title", "too long"])
 def test_bad_plans_are_refused(plan_world, client, text):
     t, cid = plan_world["tokens"], plan_world["cid"]
     assert put(client, t, cid, text).status_code == 422
@@ -181,7 +182,7 @@ def test_a_plan_without_front_matter_is_fine(plan_world, client):
 def test_a_hand_edited_broken_file_is_reported(plan_world, client):
     t, cid = plan_world["tokens"], plan_world["cid"]
     (plan_world["folder"] / "sessions").mkdir()
-    (plan_world["folder"] / "sessions" / "1.md").write_text("---\nscenes: [oops\n---\n- [ ] still here\n")
+    (plan_world["folder"] / "sessions" / "1.md").write_text("---\nscenes: [oops\n---\n- [ ] still here\n", encoding="utf-8", newline="\n")
     p = get(client, t, cid).json()
     assert p["problems"] and p["checklist"] == [{"text": "still here", "done": False}]
 
@@ -193,7 +194,7 @@ def test_sessions_folder_pointing_out_of_the_campaign_is_refused(plan_world, cli
     os.symlink(outside, plan_world["folder"] / "sessions")
     assert put(client, t, cid).status_code == 409
     assert not list(outside.iterdir())
-    (outside / "1.md").write_text("- [ ] sneaky\n")
+    (outside / "1.md").write_text("- [ ] sneaky\n", encoding="utf-8", newline="\n")
     assert get(client, t, cid).status_code == 409
 
 
@@ -233,6 +234,7 @@ def test_s3_writing_into_a_missing_campaign_folder_is_409(plan_world, client):
     assert put(client, t, cid).status_code == 409
 
 
+@unix_modes
 def test_s4_saving_keeps_the_files_mode(plan_world, client):
     t, cid = plan_world["tokens"], plan_world["cid"]
     put(client, t, cid)
@@ -257,13 +259,13 @@ def test_s6_players_never_get_plan_ticks(plan_world, client):
 def test_s6_a_symlinked_plan_file_leading_out_is_refused(plan_world, client, tmp_path):
     t, cid = plan_world["tokens"], plan_world["cid"]
     outside = tmp_path / "secret.md"
-    outside.write_text("- [ ] outside\n")
+    outside.write_text("- [ ] outside\n", encoding="utf-8", newline="\n")
     (plan_world["folder"] / "sessions").mkdir()
     os.symlink(outside, plan_world["folder"] / "sessions" / "1.md")
     assert get(client, t, cid).status_code == 409
     assert put(client, t, cid).status_code == 409
     assert tick(client, t, cid, "outside").status_code == 409
-    assert outside.read_text() == "- [ ] outside\n"
+    assert outside.read_text(encoding="utf-8") == "- [ ] outside\n"
 
 
 def test_s6_ticks_survive_a_restart(plan_world, client, settings):

@@ -126,7 +126,7 @@ def parse_foes(ruleset, text: str) -> list[Enemy]:
         kind, _, arg = head.partition(":")
         if kind == "card":
             import yaml
-            base = Enemy.from_fof(yaml.safe_load((ENEMY_DIR / f"{arg}.fof").read_text()))
+            base = Enemy.from_fof(yaml.safe_load((ENEMY_DIR / f"{arg}.fof").read_text(encoding="utf-8")))
         else:
             base = generic_foe(kind, int(arg), i)
         if base.is_mook:

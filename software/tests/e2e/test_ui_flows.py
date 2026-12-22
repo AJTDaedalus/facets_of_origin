@@ -57,7 +57,7 @@ def live_server(tmp_path_factory):
                             stdout=log_file, stderr=subprocess.STDOUT)
     for _ in range(150):
         if proc.poll() is not None:
-            pytest.fail(f"server exited early:\n{log_path.read_text(errors='replace')}")
+            pytest.fail(f"server exited early:\n{log_path.read_text(errors='replace', encoding="utf-8")}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                 break

@@ -23,14 +23,14 @@ def maps_dir(tmp_path, monkeypatch):
     (out / "cellar.dd2vtt").write_text(json.dumps({
         "format": 0.3, "resolution": {"map_origin": {"x": 0, "y": 0}, "map_size": {"x": 16, "y": 12},
                                       "pixels_per_grid": 70},
-        "line_of_sight": [], "portals": [], "lights": [], "image": img}))
+        "line_of_sight": [], "portals": [], "lights": [], "image": img}), encoding="utf-8", newline="\n")
     (out / "cellar.meta.json").write_text(json.dumps({"title": "The Bandit Cellar", "width_ft": 80, "height_ft": 60,
                                                       "feet_per_square": 5, "geometry": {
         "guard_room": {"type": "Polygon", "bounds": [10, 10, 30, 25], "area": 300.0},
         "storeroom": {"type": "Polygon", "bounds": [50, 10, 70, 25], "area": 300.0},
-        "a_line": {"type": "LineString", "bounds": [0, 0, 5, 0], "area": 0.0}}}))
+        "a_line": {"type": "LineString", "bounds": [0, 0, 5, 0], "area": 0.0}}}), encoding="utf-8", newline="\n")
     (tmp_path / ".git" / "mapgen").mkdir(parents=True)
-    (tmp_path / ".git" / "mapgen" / "hidden.dd2vtt").write_text("{}")
+    (tmp_path / ".git" / "mapgen" / "hidden.dd2vtt").write_text("{}", encoding="utf-8", newline="\n")
     monkeypatch.setattr(settings, "maps_dir", tmp_path)
     return tmp_path
 
@@ -38,9 +38,9 @@ def maps_dir(tmp_path, monkeypatch):
 def write_map(root, name, payload, meta=None):
     out = root / "extra" / "mapgen"
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{name}.dd2vtt").write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    (out / f"{name}.dd2vtt").write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8", newline="\n")
     (out / f"{name}.meta.json").write_text(json.dumps(meta or {"title": name, "width_ft": 10, "height_ft": 10,
-                                                                  "feet_per_square": 5}))
+                                                                  "feet_per_square": 5}), encoding="utf-8", newline="\n")
     return f"extra/mapgen/{name}.dd2vtt"
 
 
@@ -281,14 +281,14 @@ class TestScan:
     def test_prunes_data_and_hidden_dirs(self, t, maps_dir):
         for d in ("data", ".cache", "node_modules"):
             (maps_dir / d / "mapgen").mkdir(parents=True, exist_ok=True)
-            (maps_dir / d / "mapgen" / "x.dd2vtt").write_text("{}")
+            (maps_dir / d / "mapgen" / "x.dd2vtt").write_text("{}", encoding="utf-8", newline="\n")
         ids = [m["id"] for m in first(call(t.mm, {"type": "map_list"}), "map_list")["maps"]]
         assert ids == [MAP_ID]
 
     def test_files_without_meta_are_not_listed(self, t, maps_dir):
         out = maps_dir / "loose" / "mapgen"
         out.mkdir(parents=True)
-        (out / "foreign.dd2vtt").write_text(json.dumps({"resolution": GOOD_RES, "image": PNG}))
+        (out / "foreign.dd2vtt").write_text(json.dumps({"resolution": GOOD_RES, "image": PNG}), encoding="utf-8", newline="\n")
         ids = [m["id"] for m in first(call(t.mm, {"type": "map_list"}), "map_list")["maps"]]
         assert "loose/mapgen/foreign.dd2vtt" not in ids
 
@@ -350,7 +350,7 @@ class TestVerifyRound:
     def test_test_data_is_pruned_and_truncation_reported(self, t, maps_dir, monkeypatch):
         from app.api import websocket as ws
         (maps_dir / "software" / "tests" / "_test_data" / "mapgen").mkdir(parents=True)
-        (maps_dir / "software" / "tests" / "_test_data" / "mapgen" / "x.dd2vtt").write_text("{}")
+        (maps_dir / "software" / "tests" / "_test_data" / "mapgen" / "x.dd2vtt").write_text("{}", encoding="utf-8", newline="\n")
         m = first(call(t.mm, {"type": "map_list"}), "map_list")
         assert [x["id"] for x in m["maps"]] == [MAP_ID] and m["truncated"] is False
         monkeypatch.setattr(ws, "_MAX_DIRS", 1)
@@ -362,9 +362,9 @@ class TestFollowUps:
     def test_folders_named_art_or_print_are_scanned(self, t, maps_dir):
         mid = write_map(maps_dir, "x", {"resolution": GOOD_RES, "image": PNG})
         (maps_dir / "art" / "mapgen").mkdir(parents=True)
-        (maps_dir / "art" / "mapgen" / "y.dd2vtt").write_text(json.dumps({"resolution": GOOD_RES, "image": PNG}))
+        (maps_dir / "art" / "mapgen" / "y.dd2vtt").write_text(json.dumps({"resolution": GOOD_RES, "image": PNG}), encoding="utf-8", newline="\n")
         (maps_dir / "art" / "mapgen" / "y.meta.json").write_text(json.dumps({"title": "y", "width_ft": 10,
-                                                                             "height_ft": 10, "feet_per_square": 5}))
+                                                                             "height_ft": 10, "feet_per_square": 5}), encoding="utf-8", newline="\n")
         ids = [m["id"] for m in first(call(t.mm, {"type": "map_list"}), "map_list")["maps"]]
         assert "art/mapgen/y.dd2vtt" in ids
 

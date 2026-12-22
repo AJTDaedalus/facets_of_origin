@@ -13,13 +13,13 @@ def test_demo_campaign_registers(client):
 
 
 def test_demo_is_marked_public_and_generic():
-    data = yaml.safe_load((DEMO / "campaign.yaml").read_text())
+    data = yaml.safe_load((DEMO / "campaign.yaml").read_text(encoding="utf-8"))
     assert data["private"] is False and data["system"] == "dnd5e-2014"
 
 
 def test_demo_book_entries_have_front_matter_and_resolve_links():
     import re
-    entries = {p.stem: p.read_text() for p in (DEMO / "book").glob("*.md")}
+    entries = {p.stem: p.read_text(encoding="utf-8") for p in (DEMO / "book").glob("*.md")}
     assert len(entries) == 3
     for name, text in entries.items():
         assert text.startswith("---\n") and "kind:" in text.split("---")[1], name
@@ -39,7 +39,7 @@ def test_demo_dungeon_renders_two_rooms_and_one_closed_door(tmp_path):
     from mapgen.export import render_recipe
     from dmsuite.table import walls as W
     render_recipe(DEMO / "maps" / "old_cellar.map.yaml", tmp_path, draft=True)
-    raw = json.loads((tmp_path / "old_cellar.dd2vtt").read_text())
+    raw = json.loads((tmp_path / "old_cellar.dd2vtt").read_text(encoding="utf-8"))
     assert raw["resolution"]["map_size"] == {"x": 10.0, "y": 7.0}
     segs = W.normalize(raw)["segments"]
     doors = [s for s in segs if s["kind"] == "door"]
@@ -50,14 +50,14 @@ def test_demo_dungeon_renders_two_rooms_and_one_closed_door(tmp_path):
 
 
 def test_demo_dungeon_is_marked_invented():
-    head = (DEMO / "maps" / "old_cellar.map.yaml").read_text().split("map:")[0]
+    head = (DEMO / "maps" / "old_cellar.map.yaml").read_text(encoding="utf-8").split("map:")[0]
     assert "invented" in head and "not canon" in head
 
 
 def test_demo_session_plan_and_encounter_are_marked_invented_and_resolve(client):
     from tests.dmsuite.conftest import auth, bootstrap
     for f in ("sessions/1.md", "encounters/cottage-goblins.yaml"):
-        assert "invented, generic" in (DEMO / f).read_text()
+        assert "invented, generic" in (DEMO / f).read_text(encoding="utf-8")
     dm = bootstrap(client)
     cid = client.post("/api/campaigns", json={"folder": str(DEMO)}, headers=auth(dm)).json()["id"]
     client.post(f"/api/campaigns/{cid}/sessions", json={"title": "x"}, headers=auth(dm))
@@ -70,7 +70,7 @@ def test_demo_session_plan_and_encounter_are_marked_invented_and_resolve(client)
 
 def test_demo_tables_are_marked_invented_and_roll(client):
     for f in ("tables/names/villagers.yaml", "tables/road_weather.yaml"):
-        assert "invented, generic" in (DEMO / f).read_text()
+        assert "invented, generic" in (DEMO / f).read_text(encoding="utf-8")
     dm = bootstrap(client)
     cid = client.post("/api/campaigns", json={"folder": str(DEMO)}, headers=auth(dm)).json()["id"]
     rows = {r["id"]: r for r in client.get(f"/api/campaigns/{cid}/rolltables", headers=auth(dm)).json()}

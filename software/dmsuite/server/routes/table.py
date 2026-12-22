@@ -425,7 +425,7 @@ def build(app) -> APIRouter:
 
     def meta(cid: int) -> dict:
         try:
-            m = yaml.safe_load((folder(cid) / "campaign.yaml").read_text()) or {}
+            m = yaml.safe_load((folder(cid) / "campaign.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             m = {}
         return m if isinstance(m, dict) else {}

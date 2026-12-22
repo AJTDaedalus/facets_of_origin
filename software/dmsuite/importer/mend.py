@@ -38,8 +38,8 @@ def _strings(v):
 def _counts() -> tuple[Counter, Counter]:
     words: Counter = Counter()
     capital: Counter = Counter()
-    for f in sorted(DATA_DIR.glob("5e-SRD-*.json")):
-        for s in _strings(json.loads(f.read_text())):
+    for f in sorted(DATA_DIR.glob("5e-SRD-*.json"), key=lambda p: p.name):
+        for s in _strings(json.loads(f.read_text(encoding="utf-8"))):
             for w in WORD.findall(s):
                 lw = w.lower().replace("’", "'")
                 words[lw] += 1

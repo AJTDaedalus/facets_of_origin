@@ -722,7 +722,7 @@ def build_all(module: Path = MODULE, out: Path = OUT, pdf: bool = False) -> dict
     paths = {}
     for name, html in built.items():
         path = out / f"{name}.html"
-        path.write_text(html, encoding="utf-8")
+        path.write_text(html, encoding="utf-8", newline="\n")
         paths[name] = path
         if pdf:
             render_pdf(path, path.with_suffix(".pdf"))

@@ -398,10 +398,10 @@ def book(two, client, campaigns_root):
     (folder / "book").mkdir()
     (folder / "book" / "letter.md").write_text(
         "---\nkind: handout\nimage: letter.png\ndate: 1-1-1\n---\n# A Sealed Letter\nFor the rogue's eyes.\n\n"
-        ":::secret id=seal\nThe seal is forged.\n:::\n")
+        ":::secret id=seal\nThe seal is forged.\n:::\n", encoding="utf-8", newline="\n")
     from PIL import Image
     Image.new("RGB", (40, 30), (200, 180, 140)).save(folder / "book" / "letter.png")
-    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n", encoding="utf-8", newline="\n")
     return two
 
 
@@ -852,7 +852,7 @@ def test_g15_an_attack_roll_needs_a_d20():
 def test_g12_condition_badges_take_their_colours_from_the_palette():
     from pathlib import Path
     import re
-    src = (Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src" / "components" / "MapView.svelte").read_text()
+    src = (Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src" / "components" / "MapView.svelte").read_text(encoding="utf-8")
     block = src[src.index('data-testid="cond-marks"'):src.index("{/if}", src.index('data-testid="cond-more"'))]
     assert not re.findall(r"#[0-9a-fA-F]{3,6}\b", block)
     assert ".cbadge-box { fill: var(--surface)" in src

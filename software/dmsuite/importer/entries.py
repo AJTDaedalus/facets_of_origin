@@ -26,7 +26,7 @@ LEVEL = re.compile(r"\b(\d{1,2})\s*(?:st|nd|rd|th)[\s-]+level\b", re.I)
 
 @lru_cache(maxsize=None)
 def _srd(name: str) -> list:
-    return json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text())
+    return json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text(encoding="utf-8"))
 
 
 def _sections(lines: list[Line]) -> list[tuple[str, int, list[str]]]:

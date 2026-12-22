@@ -18,7 +18,7 @@ from tests.mapgen.conftest import header
 
 HERE = Path(__file__).parent
 SOFTWARE = HERE.parents[1]
-FIX = json.loads((HERE / "fixtures" / "uvtt_min.json").read_text())
+FIX = json.loads((HERE / "fixtures" / "uvtt_min.json").read_text(encoding="utf-8"))
 
 ROOM = {"map": header(width_ft=30, height_ft=20, px_per_square=20, title="Room"),
         "measure": {"room": {"w": 20, "h": 10}},
@@ -47,7 +47,7 @@ class TestExport:
         assert PImage.open(rendered["png"]).size == (120, 80)
 
     def test_uvtt_shape(self, rendered):
-        d = json.loads(Path(rendered["dd2vtt"]).read_text())
+        d = json.loads(Path(rendered["dd2vtt"]).read_text(encoding="utf-8"))
         for k in FIX["required"]:
             assert k in d
         for k in FIX["resolution"]["required"]:
@@ -60,7 +60,7 @@ class TestExport:
             assert k in d["lights"][0]
 
     def test_uvtt_units_are_squares(self, rendered):
-        d = json.loads(Path(rendered["dd2vtt"]).read_text())
+        d = json.loads(Path(rendered["dd2vtt"]).read_text(encoding="utf-8"))
         pts = [pt for line in d["line_of_sight"] for pt in line]
         xs = [pt["x"] for pt in pts]
         assert min(xs) == pytest.approx(1) and max(xs) == pytest.approx(5)
@@ -68,12 +68,12 @@ class TestExport:
         assert d["lights"][0]["range"] == pytest.approx(3)
 
     def test_uvtt_image_round_trips(self, rendered):
-        d = json.loads(Path(rendered["dd2vtt"]).read_text())
+        d = json.loads(Path(rendered["dd2vtt"]).read_text(encoding="utf-8"))
         img = PImage.open(io.BytesIO(base64.b64decode(d["image"])))
         assert np.array_equal(np.asarray(img), np.asarray(PImage.open(rendered["png"])))
 
     def test_meta_measures(self, rendered):
-        m = json.loads(Path(rendered["meta"]).read_text())
+        m = json.loads(Path(rendered["meta"]).read_text(encoding="utf-8"))
         assert m["measures"]["room"]["declared"] == {"w": 20, "h": 10}
         assert m["measures"]["room"]["actual"]["w"] == pytest.approx(20)
         assert m["geometry"]["room"]["area"] == pytest.approx(200)
@@ -83,7 +83,7 @@ class TestExport:
             {"op": "path", "out": "split", "points": [[15, 5], [15, 15]], "line": True},
             {"op": "partition", "src": "split", "name": "mid"}])
         r = render_recipe(write_recipe(rec, name="p.map.yaml"), out_dir=tmp_out)
-        m = json.loads(Path(r["meta"]).read_text())
+        m = json.loads(Path(r["meta"]).read_text(encoding="utf-8"))
         assert m["walls"]["mid"]["floor"] is None and m["walls"]["mid"]["line"]["length"] == pytest.approx(10)
 
     def test_measure_of_missing_geometry_errors(self, write_recipe, tmp_out):
@@ -140,10 +140,10 @@ HASHES = HERE / "goldens" / "hashes.json"
 def test_golden(recipe, tmp_out):
     r = render_recipe(recipe, out_dir=tmp_out, only_png=True)
     h = image_hash(r["png"])
-    known = json.loads(HASHES.read_text()) if HASHES.exists() else {}
+    known = json.loads(HASHES.read_text(encoding="utf-8")) if HASHES.exists() else {}
     if os.environ.get("MAPGEN_UPDATE_GOLDENS"):
         known[stem_of(recipe)] = h
-        HASHES.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n")
+        HASHES.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         pytest.skip("golden updated")
     assert stem_of(recipe) in known, "no golden yet: run with MAPGEN_UPDATE_GOLDENS=1"
     assert h == known[stem_of(recipe)]
@@ -154,17 +154,17 @@ def test_golden_stable_across_processes(tmp_out):
             "from mapgen.export import render_recipe, image_hash, stem_of;"
             f"print(image_hash(render_recipe(r'{GOLDENS[0]}', out_dir=r'{tmp_out}', only_png=True)['png']))")
     outs = {subprocess.run([sys.executable, "-c", code], cwd=SOFTWARE, capture_output=True, text=True,
-                           env={**os.environ, "PYTHONHASHSEED": s}).stdout.strip() for s in ("1", "2")}
+                           env={**os.environ, "PYTHONHASHSEED": s}, encoding="utf-8").stdout.strip() for s in ("1", "2")}
     assert len(outs) == 1 and len(next(iter(outs))) == 64
 
 
 def test_param_change_breaks_golden(tmp_path, tmp_out):
     room = HERE / "goldens" / "stone_room.map.yaml"
-    src = room.read_text()
+    src = room.read_text(encoding="utf-8")
     assert "strength: 0.4" in src
     p = tmp_path / room.name
-    p.write_text(src.replace("strength: 0.4", "strength: 0.6"))
-    known = json.loads(HASHES.read_text())
+    p.write_text(src.replace("strength: 0.4", "strength: 0.6"), encoding="utf-8", newline="\n")
+    known = json.loads(HASHES.read_text(encoding="utf-8"))
     assert image_hash(render_recipe(p, out_dir=tmp_out, only_png=True)["png"]) != known["stone_room"]
 
 
@@ -173,7 +173,7 @@ class TestFoundryImporterConformance:
     actually reads, checked 2026-11-13: missing arrays or empty polylines throw there."""
 
     def _d(self, rendered):
-        return json.loads(Path(rendered["dd2vtt"]).read_text())
+        return json.loads(Path(rendered["dd2vtt"]).read_text(encoding="utf-8"))
 
     def test_required_arrays_always_present(self, rendered):
         d = self._d(rendered)

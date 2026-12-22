@@ -2,29 +2,13 @@
 
     python -m dmsuite.table.render_child MEMORY_MB RECIPE --out DIR [--draft]
 
-It sets its own limits before importing mapgen: an address-space limit (MEMORY_MB, 0 for none) and, on
-Linux, a signal to die with the server if the server dies first. Setting them here rather than in a
-`preexec_fn` keeps the fork in a threaded server free of Python code.
+It sets its own limits before importing mapgen: a memory limit (MEMORY_MB, 0 for none), and an end when the
+server ends first. Setting them here rather than in a `preexec_fn` keeps the fork in a threaded server free of
+Python code. `dmsuite/osdep.py` has the Linux and Windows ways to do both.
 """
-import os
-import signal
 import sys
 
-
-def limits(mb: int) -> None:
-    if os.name != "posix":
-        return
-    import resource
-    if mb > 0:
-        resource.setrlimit(resource.RLIMIT_AS, (mb * 1024 * 1024, mb * 1024 * 1024))
-    try:
-        import ctypes
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.prctl(1, signal.SIGKILL)                    # PR_SET_PDEATHSIG
-        if os.getppid() == 1:                            # the server is already gone
-            sys.exit(1)
-    except (OSError, AttributeError):
-        pass
+from dmsuite.osdep import limit_self as limits
 
 
 def main(argv=None) -> int:

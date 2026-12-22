@@ -99,7 +99,7 @@ def test_print_pdf_refuses_bad_choices(settings, tmp_path):
 
 
 def test_p1_a_path_with_a_comma(client, codex, campaigns_root):
-    (campaigns_root / "vale" / "book" / "smith, john.md").write_text("---\nkind: npc\n---\n# John Smith\nA smith.\n")
+    (campaigns_root / "vale" / "book" / "smith, john.md").write_text("---\nkind: npc\n---\n# John Smith\nA smith.\n", encoding="utf-8", newline="\n")
     r = client.get(f"/api/campaigns/{codex['cid']}/codex-print", params={"path": ["smith, john"], "version": "gm"},
                    headers=auth(codex["tokens"]["dm"]))
     assert [e["title"] for e in r.json()["entries"]] == ["John Smith"]
@@ -107,7 +107,7 @@ def test_p1_a_path_with_a_comma(client, codex, campaigns_root):
 
 def test_p2_the_cap_counts_what_is_shown(client, codex, campaigns_root):
     for i in range(205):
-        (campaigns_root / "vale" / "book" / f"a{i:03d}.md").write_text(f"---\nkind: npc\n---\n# A{i:03d}\n")
+        (campaigns_root / "vale" / "book" / f"a{i:03d}.md").write_text(f"---\nkind: npc\n---\n# A{i:03d}\n", encoding="utf-8", newline="\n")
     client.get(f"/api/campaigns/{codex['cid']}/codex-status?refresh=true", headers=auth(codex["tokens"]["dm"]))
     reveal(client, codex, "keeper")
     d = printed(client, codex, "player", kind="npc")

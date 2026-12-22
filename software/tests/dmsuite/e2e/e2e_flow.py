@@ -79,7 +79,7 @@ def server(tmp_path):
     from PIL import Image
     book = campaigns / "lantern_road" / "book"
     Image.new("RGB", (120, 80), (200, 180, 140)).save(book / "notice.png")
-    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n\n:::secret\nThe nails are silver.\n:::\n")
+    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n\n:::secret\nThe nails are silver.\n:::\n", encoding="utf-8", newline="\n")
     # a bare 12x8 map at 70 px a square, for drawing walls on in the editor (T3.9)
     Image.new("RGB", (840, 560), (70, 70, 80)).save(campaigns / "lantern_road" / "maps" / "vault.png")
     # a 40-second quiet tone for the audio flow (T5.6), made here so the demo folder stays text only
@@ -793,13 +793,16 @@ def test_phase3_vision_walls_doors_and_a_torch(server):
         dm.get_by_test_id("timer-token").select_option(label="Goblin 2")
         dm.get_by_test_id("timer-condition").select_option("prone")
         dm.get_by_test_id("timer-kind").select_option("start")
+        # Aria's turn, by name: the fireball may have downed Goblin 2, and a monster at 0 HP that went first
+        # leaves when its turn ends, which drops a timer that waits for its next one
+        dm.get_by_test_id("timer-anchor").select_option(label="Aria")
         dm.get_by_test_id("timer-add").click()
         for pg in (dm, p1):
             expect(pg.get_by_test_id("init-effect")).to_contain_text("prone: until the start of")
         for _ in range(3):
             next_turn(dm)
         expect(dm.get_by_test_id("init-effect")).to_have_count(0)
-        expect(dm.get_by_test_id("log-note").last).to_contain_text("Goblin 2 is no longer prone")
+        expect(dm.get_by_test_id("log-note").filter(has_text="Goblin 2 is no longer prone")).to_have_count(1)
 
         # T3.15: 8 more drops Aria to 0 HP (not massive damage); on her turn she rolls a death save
         dm.get_by_test_id("tp-amount").fill("8")
@@ -1219,6 +1222,7 @@ def test_phase4_exit_a_whole_session(server):
         dm.get_by_test_id("init-roll-monsters").click()
         for name, pg in (("Aria", p1), ("Bram", p2)):
             pg.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-roll").click()
+        expect(dm.get_by_test_id("init-roll")).to_have_count(0)          # every roll is in: starting sooner is refused
         dm.get_by_test_id("init-start").click()
         expect(dm.get_by_test_id("init-round")).to_have_text("round 1")
         token(dm, "Aria").click()
@@ -1248,16 +1252,31 @@ def test_phase4_exit_a_whole_session(server):
 
         # a reveal, loot, a milestone level and a short rest where Aria's player spends a hit die
         assert call(dm, "POST", f"/api/campaigns/{cid}/codex/crossroads_inn/reveal", {})[0] == 200
+        # All is off until the party has loaded, when it would tick no one
+        held: list = []
+        hold_party = lambda route: held.append(route)
+        party_url = f"**/api/campaigns/{cid}/party"
+        dm.route(party_url, hold_party)
         dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-all")).to_be_disabled()
+        while held:
+            held.pop().continue_()
+        dm.unroute(party_url, hold_party)
         dm.get_by_test_id("party-all").click()
         dm.get_by_test_id("loot-lines").fill("20 gp")
         dm.get_by_test_id("loot-add").click()
         expect(dm.get_by_test_id("loot-gp")).to_have_value("20")
         dm.get_by_test_id("loot-award").click()
         expect(dm.get_by_test_id("party-notice")).to_have_text("Loot awarded.")
+        # with the page's refresh after the grant held back, Short rest is off, so a click can't be dropped
+        dm.route(party_url, hold_party)
         dm.get_by_test_id("milestone-grant").click()
         dm.get_by_test_id("confirm-ok").click()
         expect(dm.get_by_test_id("party-notice")).to_contain_text("Level granted")
+        expect(dm.get_by_test_id("rest-short")).to_be_disabled()
+        while held:
+            held.pop().continue_()
+        dm.unroute(party_url, hold_party)
         dm.get_by_test_id("rest-short").click()
         expect(p1.get_by_test_id("rest-hp")).to_have_text("7/12 HP")
         p1.get_by_test_id("rest-spend").first.click()
@@ -1347,7 +1366,7 @@ def test_phase5_render_import_and_export_a_map(server):
         expect(dm.get_by_test_id("scene-row")).to_have_count(1)
         with dm.expect_download() as dl:
             dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
-        d = json.loads(Path(dl.value.path()).read_text())
+        d = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
         assert dl.value.suggested_filename.endswith(".dd2vtt")
         assert uvtt_problems(d) == []
         assert len(d["portals"]) == 1 and d["line_of_sight"]
@@ -1382,6 +1401,7 @@ def test_recap_typed_before_a_slow_load_is_kept(server):
         browser.close()
 
 
+@pytest.mark.timing
 def test_phase5_ambient_audio(server):
     """T5.6: the DM builds the scene's playlist and plays it; each player's browser plays the same track at
     the same moment, a late joiner included, and pause and stop reach everyone. No player learns its name."""
@@ -1699,7 +1719,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
         dm.get_by_test_id("tab-table").click()
         with dm.expect_download() as dl:
             dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
-        d = json.loads(Path(dl.value.path()).read_text())
+        d = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
         assert uvtt_problems(d) == [] and len(d["portals"]) == 1
         browser.close()
 
@@ -1707,7 +1727,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
     settings = Settings(data_dir=server.data_dir, campaign_roots=[server.campaigns], _env_file=None)
     notes: list[str] = []
     arc = B.backup(settings, tmp_path / "backups", notes=notes)
-    assert arc.stat().st_mode & 0o777 == 0o600
+    assert os.name == "nt" or arc.stat().st_mode & 0o777 == 0o600
     with pytest.raises(B.BackupError, match="server is running"):
         B.restore(arc, server.data_dir, force=True)
     report = B.restore(arc, tmp_path / "restored" / "data", packs_to=tmp_path / "restored" / "campaigns")
@@ -2498,7 +2518,7 @@ def test_phase6_sheet(server):
         for i in range(3):
             p1.get_by_test_id(f"inv-attune-{i}").check()
             expect(p1.get_by_test_id("attuned-count")).to_contain_text(f"attuned {i + 1} of 3")
-        p1.get_by_test_id("inv-attune-3").check()
+        p1.get_by_test_id("inv-attune-3").click()          # not check(): a quick refusal unticks it before that looks
         expect(p1.get_by_test_id("sheet-error")).to_contain_text("at most three")
         expect(p1.get_by_test_id("inv-attune-3")).not_to_be_checked()
         expect(p1.get_by_test_id("attuned-count")).to_contain_text("attuned 3 of 3")
@@ -2578,7 +2598,7 @@ def test_phase6_sheet_review(server):
         for i in range(3):
             ph.get_by_test_id(f"inv-attune-{i}").check()
             expect(ph.get_by_test_id("attuned-count")).to_contain_text(f"attuned {i + 1} of 3")
-        ph.get_by_test_id("inv-attune-3").check()
+        ph.get_by_test_id("inv-attune-3").click()
         alert = ph.get_by_role("alert")
         expect(alert).to_contain_text("at most three")
         on_screen(ph, alert, "the refusal on a phone")
@@ -2618,7 +2638,7 @@ def test_phase6_packs(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture.yaml").write_text(yaml.safe_dump(FIXTURE_PACK, sort_keys=False))
+    (packs / "fixture.yaml").write_text(yaml.safe_dump(FIXTURE_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3386,7 +3406,7 @@ def test_phase6_combat_open(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-lair.yaml").write_text(yaml.safe_dump(LAIR_PACK, sort_keys=False))
+    (packs / "fixture-lair.yaml").write_text(yaml.safe_dump(LAIR_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3546,7 +3566,7 @@ def test_phase6_monster_tail(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-alert.yaml").write_text(yaml.safe_dump(ALERT_PACK, sort_keys=False))
+    (packs / "fixture-alert.yaml").write_text(yaml.safe_dump(ALERT_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3746,7 +3766,7 @@ def test_phase6_spell_tail(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-tactics.yaml").write_text(yaml.safe_dump(TACTICS_PACK, sort_keys=False))
+    (packs / "fixture-tactics.yaml").write_text(yaml.safe_dump(TACTICS_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)

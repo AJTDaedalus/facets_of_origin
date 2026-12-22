@@ -15,7 +15,7 @@ def table(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     m = campaigns_root / "vale" / "maps"
     m.mkdir()
-    (m / "camp.dd2vtt").write_text(json.dumps(uvtt(cols=10, rows=8, ppg=20)))
+    (m / "camp.dd2vtt").write_text(json.dumps(uvtt(cols=10, rows=8, ppg=20)), encoding="utf-8", newline="\n")
     base = f"/api/campaigns/{cid}"
     sid = client.post(f"{base}/scenes", json={"source": "maps/camp.dd2vtt"}, headers=auth(t["dm"])).json()["id"]
     client.post(f"{base}/table/activate", json={"scene": sid}, headers=auth(t["dm"]))
@@ -237,7 +237,7 @@ def test_drawings(table, client):
 def test_ruler_rule_is_sent(table, client, campaigns_root):
     assert view(client, table, "player")["diagonals"] == "five"
     y = campaigns_root / "vale" / "campaign.yaml"
-    y.write_text(y.read_text() + "diagonals: alternating\n")
+    y.write_text(y.read_text(encoding="utf-8") + "diagonals: alternating\n", encoding="utf-8", newline="\n")
     assert view(client, table, "player")["diagonals"] == "alternating"
 
 

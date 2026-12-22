@@ -23,7 +23,7 @@ def dungeon(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     m = campaigns_root / "vale" / "maps"
     m.mkdir(exist_ok=True)
-    (m / "crypt.dd2vtt").write_text(json.dumps(uvtt(cols=12, rows=8, ppg=20, **WALLS)))
+    (m / "crypt.dd2vtt").write_text(json.dumps(uvtt(cols=12, rows=8, ppg=20, **WALLS)), encoding="utf-8", newline="\n")
     base = f"/api/campaigns/{cid}"
     sid = client.post(f"{base}/scenes", json={"source": "maps/crypt.dd2vtt"}, headers=auth(t["dm"])).json()["id"]
     client.post(f"{base}/table/activate", json={"scene": sid}, headers=auth(t["dm"]))
@@ -292,7 +292,7 @@ def test_property_players_get_only_tokens_their_tokens_can_see(world, client, ca
     m = campaigns_root / "vale" / "maps"
     m.mkdir(exist_ok=True)
     name = f"r{seed}{int(dark)}.dd2vtt"
-    (m / name).write_text(json.dumps(uvtt(cols=12, rows=8, ppg=20, line_of_sight=walls)))
+    (m / name).write_text(json.dumps(uvtt(cols=12, rows=8, ppg=20, line_of_sight=walls)), encoding="utf-8", newline="\n")
     sid = client.post(f"{base}/scenes", json={"source": f"maps/{name}"}, headers=auth(t["dm"])).json()["id"]
     client.post(f"{base}/table/activate", json={"scene": sid}, headers=auth(t["dm"]))
     client.patch(f"{base}/scenes/{sid}", json={"vision": "dynamic", "light": "dark" if dark else "bright"},

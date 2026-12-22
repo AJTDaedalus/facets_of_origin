@@ -55,7 +55,7 @@ def load_enemies(module_dir: Path) -> dict[str, Enemy]:
     for source in (BESTIARY_ENEMIES, module_dir / "enemies"):
         if not source.is_dir():
             continue
-        for path in sorted(source.glob("*.fof")):
+        for path in sorted(source.glob("*.fof"), key=lambda p: p.name):
             enemy = Enemy.from_fof(yaml.safe_load(path.read_text(encoding="utf-8")))
             out[enemy.id] = enemy
     return out
@@ -190,7 +190,7 @@ def _pregens(module_dir: Path) -> dict[str, dict]:
     out = {}
     directory = module_dir / "characters"
     if directory.is_dir():
-        for path in sorted(directory.glob("*.fof")):
+        for path in sorted(directory.glob("*.fof"), key=lambda p: p.name):
             out[path.stem] = yaml.safe_load(path.read_text(encoding="utf-8"))
     return out
 
@@ -229,10 +229,10 @@ def build(write: bool, adventures: Path = ADVENTURES) -> list[str]:
     if not adventures.is_dir():
         return changed
     ruleset = load_ruleset()
-    for module_dir in sorted(p for p in adventures.iterdir() if p.is_dir()):
+    for module_dir in sorted((p for p in adventures.iterdir() if p.is_dir()), key=lambda p: p.name):
         enemies = load_enemies(module_dir)
         pregens = _pregens(module_dir)
-        for path in sorted(module_dir.glob("*.md")):
+        for path in sorted(module_dir.glob("*.md"), key=lambda p: p.name):
             text = path.read_text(encoding="utf-8")
             if "<!-- statline:" not in text and "<!-- pregen:" not in text:
                 continue
@@ -246,7 +246,7 @@ def build(write: bool, adventures: Path = ADVENTURES) -> list[str]:
                 except ValueError:
                     changed.append(str(path))
                 if write:
-                    path.write_text(new_text, encoding="utf-8")
+                    path.write_text(new_text, encoding="utf-8", newline="\n")
     return changed
 
 

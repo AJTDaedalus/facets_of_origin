@@ -377,7 +377,7 @@ def main(argv=None) -> int:
 
     if a.baseline:
         Path(a.baseline_path).write_text(json.dumps(make_baseline(hits), indent=1, sort_keys=True,
-                                                    ensure_ascii=False) + "\n", encoding="utf-8")
+                                                    ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         print(report(hits, facts))
         print(f"\nBaseline written to {a.baseline_path}")
         return 0

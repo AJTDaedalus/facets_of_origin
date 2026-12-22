@@ -20,7 +20,7 @@ from dmsuite.importer.text import book_lines, num, page_lines
 from dmsuite.rules5e import monsters as engine
 from tests.dmsuite import srd_text
 
-SRD_MONSTERS = json.loads((DATA_DIR / "5e-SRD-Monsters.json").read_text())
+SRD_MONSTERS = json.loads((DATA_DIR / "5e-SRD-Monsters.json").read_text(encoding="utf-8"))
 
 
 def lines(text: str):
@@ -443,13 +443,13 @@ def test_every_srd_monster_set_as_text_parses_back_to_the_bundled_numbers(parsed
 def _campaign(tmp_path: Path) -> Path:
     c = tmp_path / "books"
     c.mkdir()
-    (c / "campaign.yaml").write_text("title: Books\nslug: books\nsystem: dnd5e-2014\nprivate: true\n")
+    (c / "campaign.yaml").write_text("title: Books\nslug: books\nsystem: dnd5e-2014\nprivate: true\n", encoding="utf-8", newline="\n")
     return c
 
 
 def _book(tmp_path: Path, text: str) -> Path:
     p = tmp_path / "book.txt"
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8", newline="\n")
     return p
 
 
@@ -461,7 +461,7 @@ def test_import_writes_a_pack_that_loads_with_no_errors(tmp_path):
     assert errors == [] and audience == "gm" and len(entries) == 2
     assert {e["slug"] for e in entries} == {"fixture-drake", "test-adept"}
     assert rep.parsed == 2 and (camp / "packs" / "fixture-monsters.report.txt").is_file()
-    assert "parsed 2" in (camp / "packs" / "fixture-monsters.report.txt").read_text()
+    assert "parsed 2" in (camp / "packs" / "fixture-monsters.report.txt").read_text(encoding="utf-8")
 
 
 def test_dry_run_writes_nothing(tmp_path, capsys):
@@ -502,7 +502,7 @@ def test_import_refuses_this_repository(tmp_path):
 def test_import_refuses_a_worktree_style_git_file(tmp_path):
     repo = tmp_path / "wt"
     repo.mkdir()
-    (repo / ".git").write_text("gitdir: /elsewhere\n")
+    (repo / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8", newline="\n")
     with pytest.raises(RUN.ImportRefused):
         RUN.run(_book(tmp_path, DRAKE), "monster", "x", repo / "camp")
 
@@ -524,7 +524,7 @@ def test_the_cli_imports_and_dry_runs(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "parsed 1" in out and not (camp / "packs").exists()
     assert main(["import", str(book), "--kind", "monster", "--pack", "fx", "--campaign", str(camp)]) == 0
-    assert yaml.safe_load((camp / "packs" / "fx.yaml").read_text())["audience"] == "gm"
+    assert yaml.safe_load((camp / "packs" / "fx.yaml").read_text(encoding="utf-8"))["audience"] == "gm"
     assert main(["import", str(book), "--kind", "monster", "--pack", "fx",
                  "--campaign", str(Path(__file__).resolve().parent)]) == 1
     assert "git repository" in capsys.readouterr().err
@@ -533,7 +533,7 @@ def test_the_cli_imports_and_dry_runs(tmp_path, capsys):
 def test_an_empty_campaign_folder_gets_a_campaign_file(tmp_path):
     camp = tmp_path / "fresh"
     RUN.run(_book(tmp_path, DRAKE), "monster", "fx", camp)
-    data = yaml.safe_load((camp / "campaign.yaml").read_text())
+    data = yaml.safe_load((camp / "campaign.yaml").read_text(encoding="utf-8"))
     assert data["title"] and data["slug"] == "fresh" and data["private"] is True
 
 
@@ -591,7 +591,7 @@ def test_an_untitled_block_is_kept_under_a_name_to_rename():
 
 from dmsuite.importer import spells as S  # noqa: E402
 
-SRD_SPELLS = json.loads((DATA_DIR / "5e-SRD-Spells.json").read_text())
+SRD_SPELLS = json.loads((DATA_DIR / "5e-SRD-Spells.json").read_text(encoding="utf-8"))
 
 FIXTURE_SPELLS = """\
 FIXTURE FLARE
@@ -944,7 +944,7 @@ def test_every_kind_imports_to_a_pack_that_loads_clean(tmp_path):
     for kind, text in (("item", ITEMS), ("feat", FEATS), ("subclass", SUBCLASSES), ("race", RACES),
                        ("background", BACKGROUNDS), ("spell", FIXTURE_SPELLS)):
         book = tmp_path / f"{kind}.txt"
-        book.write_text(text)
+        book.write_text(text, encoding="utf-8", newline="\n")
         rep = RUN.run(book, kind, f"t-{kind}", tmp_path / "camp")
         _, aud, entries, errors = read_pack(rep.pack_path)
         assert not errors and entries and aud == "gm", (kind, errors)
@@ -952,7 +952,7 @@ def test_every_kind_imports_to_a_pack_that_loads_clean(tmp_path):
 
 def test_a_book_with_nothing_of_the_kind_writes_no_pack(tmp_path):
     book = tmp_path / "book.txt"
-    book.write_text("Just prose, with no stat blocks in it at all.\n")
+    book.write_text("Just prose, with no stat blocks in it at all.\n", encoding="utf-8", newline="\n")
     with pytest.raises(RUN.ImportRefused, match="nothing"):
         RUN.run(book, "monster", "empty", tmp_path / "camp")
     assert not (tmp_path / "camp" / "packs" / "empty.yaml").exists()

@@ -149,7 +149,7 @@ def test_cli_each_script():
                           ("chain.py", ["--party", "C1"])):
         out = subprocess.run([sys.executable, os.path.join(HERE, script),
                               "--n", "20", "--seed", "1", *extra],
-                             capture_output=True, text=True, timeout=120)
+                             capture_output=True, text=True, timeout=120, encoding="utf-8")
         assert out.returncode == 0, out.stderr
         assert "seed=1" in out.stdout
 

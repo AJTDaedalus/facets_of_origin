@@ -58,7 +58,8 @@
   $effect(() => { campaign; loadLists(); });
   $effect(() => { changes; campaign; load(); });
 
-  // one request at a time, so a double click can't call two rests (review P13)
+  // one request at a time, so a double click can't call two rests (review P13);
+  // the buttons are off meanwhile, so a click isn't taken and dropped
   let busy = $state(false);
   async function act(fn: () => Promise<void>) {
     if (busy) return;
@@ -127,7 +128,7 @@
   <div class="panel stack">
     <div class="row"><h3>Party</h3>
       <span class="muted">levels by {mode === "xp" ? "XP" : "milestones"}</span>
-      <button class="ghost small" onclick={() => { const all = !pcs.every((p) => picked[p.id]);
+      <button class="ghost small" disabled={!pcs.length} onclick={() => { const all = !pcs.every((p) => picked[p.id]);
         picked = Object.fromEntries(pcs.map((p) => [p.id, all])); }} data-testid="party-all">All</button></div>
     <table>
       <thead><tr><th></th><th>Name</th><th>Level</th><th>HP</th><th>Hit dice</th><th>Coins</th>
@@ -154,10 +155,10 @@
   <div class="panel stack">
     <h3>Rest</h3>
     <div class="row">
-      <button disabled={!chosen.length} onclick={() => callRest("short")} data-testid="rest-short">Short rest (1 hour)</button>
-      <button disabled={!chosen.length} onclick={longRest} data-testid="rest-long">Long rest (8 hours)</button>
+      <button disabled={busy || !chosen.length} onclick={() => callRest("short")} data-testid="rest-short">Short rest (1 hour)</button>
+      <button disabled={busy || !chosen.length} onclick={longRest} data-testid="rest-long">Long rest (8 hours)</button>
       {#if rest}<span class="muted" data-testid="rest-open">short rest open: players spend hit dice</span>
-        <button class="ghost small" onclick={finishRest} data-testid="rest-finish">End short rest</button>{/if}
+        <button class="ghost small" disabled={busy} onclick={finishRest} data-testid="rest-finish">End short rest</button>{/if}
     </div>
   </div>
 
@@ -184,18 +185,18 @@
     <textarea rows="2" aria-label="Loot lines" placeholder={"One per line: 30 gp, 2 x Potion of healing, a silver ring"} bind:value={lines}
       data-testid="loot-lines"></textarea>
     <div class="row">
-      <button class="small" disabled={!lines.trim()} onclick={parseLines} data-testid="loot-add">Add lines</button>
+      <button class="small" disabled={busy || !lines.trim()} onclick={parseLines} data-testid="loot-add">Add lines</button>
       <select bind:value={fromEnc} aria-label="Loot from an encounter" data-testid="loot-enc"><option value="">from an encounter…</option>
         {#each encounters.filter((e) => !e.error) as e}<option value={e.slug}>{e.name}</option>{/each}</select>
-      <button class="small" disabled={!fromEnc} onclick={parseEncounter}>Add its loot</button>
+      <button class="small" disabled={busy || !fromEnc} onclick={parseEncounter}>Add its loot</button>
       <select bind:value={tableId} aria-label="Treasure table"><option value="">roll a table…</option>
         {#each tables as t}<option value={t.id}>{t.name}</option>{/each}</select>
-      <button class="small" disabled={!tableId} onclick={rollTable}>Roll</button>
+      <button class="small" disabled={busy || !tableId} onclick={rollTable}>Roll</button>
       <select bind:value={rarity} aria-label="Rarity">{#each RARITIES as r}<option value={r}>{r}</option>{/each}</select>
-      <button class="small" onclick={magicItem} data-testid="loot-magic">Random magic item</button>
+      <button class="small" disabled={busy} onclick={magicItem} data-testid="loot-magic">Random magic item</button>
     </div>
     <div class="row">
-      <button disabled={!canAward} onclick={award} data-testid="loot-award">Award</button>
+      <button disabled={busy || !canAward} onclick={award} data-testid="loot-award">Award</button>
       {#if remainder}<span data-testid="loot-remainder">left over to place: {coinText(remainder)}</span>{/if}
     </div>
   </div>
@@ -207,11 +208,11 @@
         <input type="number" min="1" style="width:7rem" bind:value={xpAmount} disabled={!!xpEnc} aria-label="XP each" data-testid="xp-amount" />
         <select bind:value={xpEnc} aria-label="XP from an encounter"><option value="">or an encounter's XP…</option>
           {#each encounters.filter((e) => !e.error) as e}<option value={e.slug}>{e.name} ({e.total_xp} XP)</option>{/each}</select>
-        <button disabled={!chosen.length || (!xpEnc && !(xpAmount > 0))} onclick={awardXp} data-testid="xp-award">Award XP</button>
+        <button disabled={busy || !chosen.length || (!xpEnc && !(xpAmount > 0))} onclick={awardXp} data-testid="xp-award">Award XP</button>
       </div>
       <p class="muted small-text">Split evenly among the ticked characters.</p>
     {:else}
-      <button disabled={!chosen.length} onclick={grantLevel} data-testid="milestone-grant">Grant a level</button>
+      <button disabled={busy || !chosen.length} onclick={grantLevel} data-testid="milestone-grant">Grant a level</button>
     {/if}
   </div>
   {#if notice}<p data-testid="party-notice">{notice}</p>{/if}

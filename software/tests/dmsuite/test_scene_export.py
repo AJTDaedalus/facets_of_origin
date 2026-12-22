@@ -29,7 +29,7 @@ def scene(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     m = campaigns_root / "vale" / "maps"
     m.mkdir()
-    (m / "crypt.dd2vtt").write_text(json.dumps(uvtt(cols=5, rows=4, ppg=50, **WALLS)))
+    (m / "crypt.dd2vtt").write_text(json.dumps(uvtt(cols=5, rows=4, ppg=50, **WALLS)), encoding="utf-8", newline="\n")
     (m / "plain.jpg").write_bytes(_jpg(200, 100))
     base = f"/api/campaigns/{cid}"
     sid = client.post(f"{base}/scenes", json={"source": "maps/crypt.dd2vtt"}, headers=auth(t["dm"])).json()["id"]

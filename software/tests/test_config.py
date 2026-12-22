@@ -142,3 +142,13 @@ class TestSettingsSecretKey:
         from app.config import Settings
         s = Settings(secret_key="my-explicit-key")
         assert s.secret_key == "my-explicit-key"
+
+
+def test_the_dm_suites_settings_in_the_same_env_file_are_ignored(tmp_path, monkeypatch):
+    """Both apps read software/.env, and the suite's README puts its DMSUITE_ settings there."""
+    from app.config import Settings
+    (tmp_path / ".env").write_text("PORT=8123\nDMSUITE_DATA_DIR=E:/somewhere\n", encoding="utf-8", newline="\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.setenv("SECRET_KEY", "a" * 40)
+    assert Settings().port == 8123

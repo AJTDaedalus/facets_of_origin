@@ -64,8 +64,8 @@ def test_x3_secret_of_a_hidden_entry_cant_be_revealed(world, client, campaigns_r
     t, cid = world["tokens"], world["cid"]
     folder = campaigns_root / "vale"
     (folder / "book").mkdir()
-    (folder / "book" / "inn.md").write_text("# The Inn\n:::secret id=c\nx\n:::\n")
-    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n")
+    (folder / "book" / "inn.md").write_text("# The Inn\n:::secret id=c\nx\n:::\n", encoding="utf-8", newline="\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n", encoding="utf-8", newline="\n")
     r = client.post(f"/api/campaigns/{cid}/codex/inn/reveal", json={"secret": "c"}, headers=auth(t["dm"]))
     assert r.status_code == 409
     assert all(e["type"] != "codex.revealed" for e in client.get(f"/api/campaigns/{cid}/events", headers=auth(t["player"])).json())
@@ -73,19 +73,19 @@ def test_x3_secret_of_a_hidden_entry_cant_be_revealed(world, client, campaigns_r
 
 def test_x6_refresh_is_throttled(tmp_path):
     for i in range(50):
-        (tmp_path / f"e{i}.md").write_text(f"# E{i}\n")
+        (tmp_path / f"e{i}.md").write_text(f"# E{i}\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path, min_interval=10.0)
     assert b.refresh() is True
-    (tmp_path / "new.md").write_text("# New\n")
+    (tmp_path / "new.md").write_text("# New\n", encoding="utf-8", newline="\n")
     assert b.refresh() is False                       # inside the interval: no rescan
     assert b.refresh(force=True) is True and "new" in b.entries
 
 
 def test_x7_hidden_folders_dont_win_name_resolution(tmp_path):
     (tmp_path / ".trash").mkdir()
-    (tmp_path / ".trash" / "mira.md").write_text("# Mira\nold\n")
+    (tmp_path / ".trash" / "mira.md").write_text("# Mira\nold\n", encoding="utf-8", newline="\n")
     (tmp_path / "people").mkdir()
-    (tmp_path / "people" / "mira.md").write_text("# Mira\nnew\n")
+    (tmp_path / "people" / "mira.md").write_text("# Mira\nnew\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path)
     b.refresh()
     assert b.resolve("mira") == "people/mira" and ".trash/mira" not in b.entries
@@ -95,8 +95,8 @@ def test_x8_search_and_status_routes_dont_shadow_entries(world, client, campaign
     t, cid = world["tokens"], world["cid"]
     folder = campaigns_root / "vale"
     (folder / "book").mkdir()
-    (folder / "book" / "search.md").write_text("# Search Party\n")
-    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n")
+    (folder / "book" / "search.md").write_text("# Search Party\n", encoding="utf-8", newline="\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n", encoding="utf-8", newline="\n")
     assert client.get(f"/api/campaigns/{cid}/codex/search", headers=auth(t["dm"])).json()["title"] == "Search Party"
     assert client.get(f"/api/campaigns/{cid}/codex-search?q=party", headers=auth(t["dm"])).json()[0]["path"] == "search"
     assert client.get(f"/api/campaigns/{cid}/codex-status", headers=auth(t["dm"])).status_code == 200
@@ -106,25 +106,25 @@ def test_x10_a_vanished_entry_loses_its_reveal(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     folder = campaigns_root / "vale"
     (folder / "book").mkdir()
-    (folder / "book" / "inn.md").write_text("# The Inn\n")
-    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n")
+    (folder / "book" / "inn.md").write_text("# The Inn\n", encoding="utf-8", newline="\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n", encoding="utf-8", newline="\n")
     client.post(f"/api/campaigns/{cid}/codex/inn/reveal", json={}, headers=auth(t["dm"]))
     (folder / "book" / "inn.md").unlink()
     st = client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"])).json()
     assert "inn" in st["cleared_reveals"]
-    (folder / "book" / "inn.md").write_text("# A Different Inn\nsecret plans\n")
+    (folder / "book" / "inn.md").write_text("# A Different Inn\nsecret plans\n", encoding="utf-8", newline="\n")
     client.get(f"/api/campaigns/{cid}/codex-status?refresh=1", headers=auth(t["dm"]))
     assert client.get(f"/api/campaigns/{cid}/codex", headers=auth(t["player"])).json() == []
 
 
 def test_x11_same_size_edit_with_kept_mtime_is_seen(tmp_path):
     p = tmp_path / "a.md"
-    p.write_text("# A\nAAAA\n")
+    p.write_text("# A\nAAAA\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path, min_interval=0)
     b.refresh()
     st = p.stat()
     tmp = tmp_path / "a.tmp"
-    tmp.write_text("# A\nBBBB\n")
+    tmp.write_text("# A\nBBBB\n", encoding="utf-8", newline="\n")
     os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
     os.replace(tmp, p)
     assert b.refresh() is True and "BBBB" in b.entries["a"].body
@@ -134,7 +134,7 @@ def test_x12_truncation_is_reported(tmp_path, monkeypatch):
     import dmsuite.codex.book as B
     monkeypatch.setattr(B, "MAX_FILES", 3)
     for i in range(5):
-        (tmp_path / f"e{i}.md").write_text(f"# E{i}\n")
+        (tmp_path / f"e{i}.md").write_text(f"# E{i}\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path)
     b.refresh()
     assert len(b.entries) == 3 and any("only the first 3" in p for p in b.problems)
@@ -142,11 +142,11 @@ def test_x12_truncation_is_reported(tmp_path, monkeypatch):
 
 def test_x14_symlinked_files_outside_the_book_are_skipped(tmp_path):
     outside = tmp_path / "outside.md"
-    outside.write_text("# Outside\nprivate\n")
+    outside.write_text("# Outside\nprivate\n", encoding="utf-8", newline="\n")
     root = tmp_path / "book"
     root.mkdir()
     (root / "link.md").symlink_to(outside)
-    (root / "real.md").write_text("# Real\n")
+    (root / "real.md").write_text("# Real\n", encoding="utf-8", newline="\n")
     b = Book(root)
     b.refresh()
     assert set(b.entries) == {"real"}

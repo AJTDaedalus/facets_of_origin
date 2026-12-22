@@ -71,10 +71,10 @@ def test_show_a_handout(table, client, campaigns_root):
     b = campaigns_root / "vale" / "book"
     b.mkdir()
     (b / "map.png").write_bytes(PNG)
-    (b / "letter.md").write_text("---\nkind: handout\nimage: map.png\n---\n# A Letter\n")
-    (b / "plain.md").write_text("# Plain\n")
+    (b / "letter.md").write_text("---\nkind: handout\nimage: map.png\n---\n# A Letter\n", encoding="utf-8", newline="\n")
+    (b / "plain.md").write_text("# Plain\n", encoding="utf-8", newline="\n")
     y = campaigns_root / "vale" / "campaign.yaml"
-    y.write_text(y.read_text() + "book: book\n")
+    y.write_text(y.read_text(encoding="utf-8") + "book: book\n", encoding="utf-8", newline="\n")
     url = f"/api/campaigns/{table['cid']}/handouts/show"
     dm = auth(table["tokens"]["dm"])
     assert client.post(url, json={"path": "letter"}, headers=dm).status_code == 409          # not revealed yet

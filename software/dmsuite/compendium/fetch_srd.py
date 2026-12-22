@@ -28,7 +28,7 @@ https://creativecommons.org/licenses/by/4.0/legalcode."""
 
 
 def read_manifest() -> dict[str, str]:
-    text = (DATA_DIR / "SOURCE.md").read_text()
+    text = (DATA_DIR / "SOURCE.md").read_text(encoding="utf-8")
     return dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|", text, re.M))
 
 
@@ -47,7 +47,7 @@ def fetch(commit: str = PIN) -> None:
         f"Fetched by `python -m dmsuite.compendium.fetch_srd` from https://github.com/{REPO}, commit `{commit}`,\n"
         f"folder `{FOLDER}`. The JSON structure is the 5e-bits project's, under the MIT licence.\n\n"
         "## Licence of the content\n\n" + ATTRIBUTION + "\n\n"
-        "## Files\n\n| File | SHA-256 |\n|---|---|\n" + "\n".join(rows) + "\n")
+        "## Files\n\n| File | SHA-256 |\n|---|---|\n" + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

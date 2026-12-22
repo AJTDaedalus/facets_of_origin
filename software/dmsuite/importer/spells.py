@@ -28,7 +28,7 @@ ABILITIES = {"strength": "str", "dexterity": "dex", "constitution": "con", "inte
 
 @lru_cache(maxsize=None)
 def _classes() -> dict:
-    return {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text())}
+    return {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text(encoding="utf-8"))}
 
 
 def _school(word: str) -> str | None:
@@ -367,7 +367,7 @@ RAW_LEVEL = re.compile(r"^(?:CANTRIPS?\b.*|\S{1,4}\s+L\S{3,4}(?:\s+\S{1,4}\s+L\S
 def _srd_spell_keys() -> frozenset:
     """The SRD's spell names, squashed: a name on a raw list that isn't in the book (another book's spell)
     still counts as a whole name, so its parts can't match a shorter spell."""
-    return frozenset(squash(e["name"]) for e in json.loads((DATA_DIR / "5e-SRD-Spells.json").read_text()))
+    return frozenset(squash(e["name"]) for e in json.loads((DATA_DIR / "5e-SRD-Spells.json").read_text(encoding="utf-8")))
 
 
 def raw_class_lists(raw: str, keys: set[str]) -> dict[str, set[str]]:

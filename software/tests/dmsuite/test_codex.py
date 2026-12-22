@@ -36,8 +36,8 @@ def test_demo_book_indexes_with_links_and_backlinks():
 
 
 def test_broken_links_and_change_detection(tmp_path):
-    (tmp_path / "a.md").write_text("# A\nSee [[b]] and [[nowhere]].\n")
-    (tmp_path / "b.md").write_text("# B\n")
+    (tmp_path / "a.md").write_text("# A\nSee [[b]] and [[nowhere]].\n", encoding="utf-8", newline="\n")
+    (tmp_path / "b.md").write_text("# B\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path, min_interval=0)
     b.refresh()
     assert b.broken_links() == [("a", "nowhere")]
@@ -48,7 +48,7 @@ def test_broken_links_and_change_detection(tmp_path):
 
 
 def test_search_respects_visibility(tmp_path):
-    (tmp_path / "a.md").write_text("# Alpha\nopen words\n:::secret\nhidden treasure\n:::\n")
+    (tmp_path / "a.md").write_text("# Alpha\nopen words\n:::secret\nhidden treasure\n:::\n", encoding="utf-8", newline="\n")
     b = Book(tmp_path)
     b.refresh()
     assert [h["path"] for h in b.search("treasure", gm=True)] == ["a"]
@@ -63,9 +63,9 @@ def codex(world, client, campaigns_root):
     folder = campaigns_root / "vale"
     (folder / "book").mkdir()
     (folder / "book" / "inn.md").write_text(
-        "---\nkind: place\n---\n# The Inn\nA warm room. See [[keeper]].\n\n:::secret id=cellar\nA tunnel under the cellar.\n:::\n")
-    (folder / "book" / "keeper.md").write_text("---\nkind: npc\n---\n# The Keeper\nKind. Lives at [[inn]].\n")
-    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n")
+        "---\nkind: place\n---\n# The Inn\nA warm room. See [[keeper]].\n\n:::secret id=cellar\nA tunnel under the cellar.\n:::\n", encoding="utf-8", newline="\n")
+    (folder / "book" / "keeper.md").write_text("---\nkind: npc\n---\n# The Keeper\nKind. Lives at [[inn]].\n", encoding="utf-8", newline="\n")
+    (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: book\n", encoding="utf-8", newline="\n")
     return world
 
 
@@ -127,7 +127,7 @@ def test_book_path_cannot_point_into_the_public_repo(world, client, campaigns_ro
     from dmsuite.server.config import REPO_ROOT
     t, cid = world["tokens"], world["cid"]
     (campaigns_root / "vale" / "campaign.yaml").write_text(
-        f"title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: {REPO_ROOT / 'docs'}\n")
+        f"title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nbook: {REPO_ROOT / 'docs'}\n", encoding="utf-8", newline="\n")
     r = client.get(f"/api/campaigns/{cid}/codex", headers=auth(t["dm"]))
     assert r.status_code == 409
 

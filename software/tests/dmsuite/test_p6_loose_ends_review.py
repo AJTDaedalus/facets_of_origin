@@ -289,6 +289,7 @@ def test_j4_read_pack_skips_the_warning_pass(tmp_path, monkeypatch):
     assert called == []
 
 
+@pytest.mark.timing
 def test_j4_repeats_collapse_to_a_line_per_key_with_a_count(tmp_path, monkeypatch):
     doc = _big_pack(tmp_path)
     fuzzy = []
@@ -325,7 +326,7 @@ def test_j4_the_pack_status_still_lists_warnings_through_the_store(tmp_path):
 def test_j5_a_close_spelling_in_the_owner_file_is_reported_and_a_new_class_has_no_made_up_url(tmp_path):
     lists = owner_lists(tmp_path, {"wizard": ["Fixture Flar"], "test-warden": ["Test Ward"]})
     rep = RUN.run(_book(tmp_path, NO_LISTS), "spell", "sp", tmp_path / "camp", class_lists=lists)
-    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text())["entries"]}
+    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))["entries"]}
     assert classes_of(by["Fixture Flare"]) == ["wizard"]
     assert any(w == "Fixture Flar" and "read as Fixture Flare" in r for w, r in rep.warnings), rep.warnings
     assert by["Test Ward"]["classes"] == [{"index": "test-warden", "name": "Test Warden"}]
@@ -350,7 +351,7 @@ def test_j6_a_key_yaml_reads_as_a_bool_or_number_is_refused(tmp_path, doc):
 def test_j7_the_srd_check_finds_a_planted_key_in_every_shape_it_checks():
     planted = "zz_planted"
     for name, kind in SRD_KINDS.items():
-        for d in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text()):
+        for d in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text(encoding="utf-8")):
             entry = {"kind": kind, "slug": d["index"], "name": d["name"], "data": d}
             assert P.unknown_in_entry(entry) == [], (kind, d["index"])
             bad = {**entry, "data": {**d, planted: 1}}

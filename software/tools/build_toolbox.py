@@ -124,7 +124,7 @@ def build(write: bool, path: Path = MM6, tables_path: Path = TABLES_YAML) -> lis
     if new_text == text:
         return []
     if write:
-        path.write_text(new_text, encoding="utf-8")
+        path.write_text(new_text, encoding="utf-8", newline="\n")
     return [path.name]
 
 

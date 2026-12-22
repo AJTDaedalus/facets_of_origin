@@ -389,13 +389,13 @@ class TestAttendantHabit:
 class TestWhitelistFile:
     def test_load_format(self, tmp_path):
         p = tmp_path / "allow.txt"
-        p.write_text("# comment\n\n08_Handouts.md|*|honor to invite you|Handout 1 is canonical\n")
+        p.write_text("# comment\n\n08_Handouts.md|*|honor to invite you|Handout 1 is canonical\n", encoding="utf-8", newline="\n")
         entries = L.load_allow(p)
         assert entries == [L.AllowEntry("08_Handouts.md", "*", "honor to invite you", "Handout 1 is canonical")]
 
     def test_bad_line_raises(self, tmp_path):
         p = tmp_path / "allow.txt"
-        p.write_text("no pipes here\n")
+        p.write_text("no pipes here\n", encoding="utf-8", newline="\n")
         with pytest.raises(ValueError):
             L.load_allow(p)
 
@@ -545,20 +545,20 @@ class TestReadAloudTrigger:
         assert len(hits) == 1 and "untriggered" in hits[0].match
 
     def test_trigger_present_not_flagged(self, tmp_path):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + box("*Fine.*"))
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + box("*Fine.*"), encoding="utf-8", newline="\n")
         assert struct("readaloud_trigger", tmp_path) == []
 
     def test_heading_is_not_a_trigger(self, tmp_path):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> *Box.*\n")
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> *Box.*\n", encoding="utf-8", newline="\n")
         assert len(struct("readaloud_trigger", tmp_path)) == 1
 
     def test_trigger_must_be_within_two_lines(self, tmp_path):
         (tmp_path / "04_The_Ball.md").write_text(
-            "# IV. The Ball\n\nRead this:\n\n\n\n> *Box.*\n")
+            "# IV. The Ball\n\nRead this:\n\n\n\n> *Box.*\n", encoding="utf-8", newline="\n")
         assert len(struct("readaloud_trigger", tmp_path)) == 1
 
     def test_bold_sidebar_needs_no_trigger(self, tmp_path):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> **DM Note —** text.\n")
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> **DM Note —** text.\n", encoding="utf-8", newline="\n")
         assert struct("readaloud_trigger", tmp_path) == []
 
 
@@ -574,7 +574,7 @@ def mod(tmp_path):
 def cli(mod, *args):
     allow = mod / "allow.txt"
     if not allow.exists():
-        allow.write_text("")
+        allow.write_text("", encoding="utf-8", newline="\n")
     return L.main(["--module", str(mod), "--baseline-path", str(mod / "baseline.json"),
                    "--allow", str(allow), *args])
 
@@ -582,7 +582,7 @@ def cli(mod, *args):
 class TestCLI:
     def test_baseline_writes_json(self, mod, capsys):
         assert cli(mod, "--baseline") == 0
-        data = json.loads((mod / "baseline.json").read_text())
+        data = json.loads((mod / "baseline.json").read_text(encoding="utf-8"))
         assert set(data) >= {"hard", "soft", "structure"}
         assert data["hard"]["04_The_Ball.md"]["role_name"]["MM"] >= 1
 
@@ -593,33 +593,33 @@ class TestCLI:
     def test_check_passes_when_hits_go_down(self, mod):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text().replace("The MM", "The DM", 1))
+        p.write_text(p.read_text(encoding="utf-8").replace("The MM", "The DM", 1), encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 0
 
     def test_check_fails_on_new_hard_hit(self, mod, capsys):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nThe PCs leave with 30 gp.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nThe PCs leave with 30 gp.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
         assert "pcs" in capsys.readouterr().out
 
     def test_check_fails_on_new_structure_hit(self, mod):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nSee card S42.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nSee card S42.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
 
     def test_check_fails_on_soft_regression(self, mod, capsys):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\n" + " — ".join(["word"] * 60) + ".\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\n" + " — ".join(["word"] * 60) + ".\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
         assert "emdash_per_k" in capsys.readouterr().out
 
     def test_check_fails_on_new_soft_count(self, mod):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nPerhaps the players will notice.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nPerhaps the players will notice.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
 
     def test_check_without_baseline_errors(self, mod):
@@ -636,8 +636,8 @@ class TestCLI:
         assert "09_The_Snakes.md" in out and "04_The_Ball.md:" not in out
 
     def test_excludes_inventions_and_style(self, mod):
-        (mod / "INVENTIONS_5e.md").write_text("The MM invented this.\n")
-        (mod / "STYLE_5e.md").write_text("Never write MM.\n")
+        (mod / "INVENTIONS_5e.md").write_text("The MM invented this.\n", encoding="utf-8", newline="\n")
+        (mod / "STYLE_5e.md").write_text("Never write MM.\n", encoding="utf-8", newline="\n")
         rep = L.run(mod, allow=[])
         assert not any(h.file in ("INVENTIONS_5e.md", "STYLE_5e.md") for h in rep["hard"])
 
@@ -653,16 +653,16 @@ class TestCLI:
 
 class TestFixtureFiles:
     def test_hard_fixture_hits_every_family(self):
-        text = (FIX / "hard_hits.md").read_text()
+        text = (FIX / "hard_hits.md").read_text(encoding="utf-8")
         got = {h.family for h in L.lint_hard(text, "04_The_Ball.md")}
         assert got == set(L.HARD_FAMILIES)
 
     def test_clean_fixture_has_no_hard_hits(self):
-        text = (FIX / "clean.md").read_text()
+        text = (FIX / "clean.md").read_text(encoding="utf-8")
         assert L.lint_hard(text, "04_The_Ball.md") == []
 
     def test_clean_fixture_meets_soft_targets(self):
-        m = L.soft_metrics((FIX / "clean.md").read_text(), "04_The_Ball.md")
+        m = L.soft_metrics((FIX / "clean.md").read_text(encoding="utf-8"), "04_The_Ball.md")
         assert m["mean_wps"] <= 19 and m["emdash_per_k"] <= 8 and m["long_paras"] == 0
 
 
@@ -722,7 +722,7 @@ class TestScopedAllow:
 
     def test_old_three_field_format_raises(self, tmp_path):
         p = tmp_path / "allow.txt"
-        p.write_text("08_Handouts.md|honor to invite you|Handout 1 is canonical\n")
+        p.write_text("08_Handouts.md|honor to invite you|Handout 1 is canonical\n", encoding="utf-8", newline="\n")
         with pytest.raises(ValueError):
             L.load_allow(p)
 
@@ -853,7 +853,7 @@ class TestAnachronism:
 
 class TestTriggerFormat:
     def _hits(self, tmp_path, text):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + text)
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + text, encoding="utf-8", newline="\n")
         return struct("trigger_format", tmp_path)
 
     def test_pinned_form_passes(self, tmp_path):
@@ -870,13 +870,13 @@ class TestTriggerFormat:
         assert len(got) == 1 and "Trigger" in got[0].match
 
     def test_missing_trigger_is_readaloud_trigger_only(self, tmp_path):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> *Box.*\n")
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n## Area\n\n> *Box.*\n", encoding="utf-8", newline="\n")
         assert struct("trigger_format", tmp_path) == [] and len(struct("readaloud_trigger", tmp_path)) == 1
 
 
 class TestBoxLabel:
     def _hits(self, tmp_path, text):
-        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + text)
+        (tmp_path / "04_The_Ball.md").write_text("# IV. The Ball\n\n" + text, encoding="utf-8", newline="\n")
         return [h.match for h in struct("box_label", tmp_path)]
 
     def test_heading_style_passes(self, tmp_path):
@@ -901,16 +901,16 @@ class TestDefinedTerms:
         mod = tmp_path / "m"
         mod.mkdir()
         (mod / "02_The_World_and_the_Night.md").write_text(
-            "# II. World\n\nThe **Orthaen**, the city's tribe, rule here.\n")
+            "# II. World\n\nThe **Orthaen**, the city's tribe, rule here.\n", encoding="utf-8", newline="\n")
         (mod / "04_The_Ball.md").write_text(
-            "# IV. The Ball\n\nA Scora reads the figure. An Orthaen guard nods. A Dekhi waits.\n")
+            "# IV. The Ball\n\nA Scora reads the figure. An Orthaen guard nods. A Dekhi waits.\n", encoding="utf-8", newline="\n")
         st = tmp_path / "s"
         st.mkdir()
-        (st / "V1_Lineages.md").write_text("# V1\n\n## Orthaen\n\nx\n\n## Scora\n\ny\n\n## Dekhi\n\nz\n")
+        (st / "V1_Lineages.md").write_text("# V1\n\n## Orthaen\n\nx\n\n## Scora\n\ny\n\n## Dekhi\n\nz\n", encoding="utf-8", newline="\n")
         terms = tmp_path / "terms.txt"
         terms.write_text("# term|canon|gloss file|gloss text\n"
                          "Orthaen|V1_Lineages.md|02_The_World_and_the_Night.md|the city's tribe\n"
-                         "Scora|V1_Lineages.md|-|-\n")
+                         "Scora|V1_Lineages.md|-|-\n", encoding="utf-8", newline="\n")
         return mod, terms, st
 
     def _hits(self, world):
@@ -929,12 +929,12 @@ class TestDefinedTerms:
 
     def test_stale_gloss_hits(self, world):
         mod, terms, st = world
-        (mod / "02_The_World_and_the_Night.md").write_text("# II. World\n\nThe Orthaen rule.\n")
+        (mod / "02_The_World_and_the_Night.md").write_text("# II. World\n\nThe Orthaen rule.\n", encoding="utf-8", newline="\n")
         assert any("stale gloss: Orthaen" in h.match for h in L.lint_terms(mod, terms, st))
 
     def test_bad_terms_line_raises(self, tmp_path):
         p = tmp_path / "t.txt"
-        p.write_text("Orthaen|V1\n")
+        p.write_text("Orthaen|V1\n", encoding="utf-8", newline="\n")
         with pytest.raises(ValueError):
             L.load_terms(p)
 
@@ -957,8 +957,8 @@ class TestNearDuplicate:
             "he and his sister can read, which is why the Circle keeps him close.")
 
     def _mod(self, tmp_path, a, b):
-        (tmp_path / "07_Cast_of_the_Ball.md").write_text("# VII. Cast\n\n" + a + "\n")
-        (tmp_path / "09_The_Snakes.md").write_text("# IX. Snakes\n\n" + b + "\n")
+        (tmp_path / "07_Cast_of_the_Ball.md").write_text("# VII. Cast\n\n" + a + "\n", encoding="utf-8", newline="\n")
+        (tmp_path / "09_The_Snakes.md").write_text("# IX. Snakes\n\n" + b + "\n", encoding="utf-8", newline="\n")
         return tmp_path
 
     def test_copy_across_chapters_hits(self, tmp_path):
@@ -1112,27 +1112,27 @@ class TestTicCheckAndReport:
     def test_check_fails_when_a_tic_goes_up(self, mod, capsys):
         cli(mod, "--baseline")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nThe guards genuinely care.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nThe guards genuinely care.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
         assert "tic_genuinely" in capsys.readouterr().out
 
     def test_check_passes_when_tics_go_down(self, mod):
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nThe guards genuinely care.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nThe guards genuinely care.\n", encoding="utf-8", newline="\n")
         cli(mod, "--baseline")
-        p.write_text(p.read_text().replace("genuinely ", ""))
+        p.write_text(p.read_text(encoding="utf-8").replace("genuinely ", ""), encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 0
 
     def test_old_baseline_without_tics_does_not_fail(self, mod):
         cli(mod, "--baseline")
         bp = mod / "baseline.json"
-        data = json.loads(bp.read_text())
+        data = json.loads(bp.read_text(encoding="utf-8"))
         for m in data["soft"].values():
             for k in [k for k in m if k.startswith("tic_")]:
                 del m[k]
-        bp.write_text(json.dumps(data))
+        bp.write_text(json.dumps(data), encoding="utf-8", newline="\n")
         p = mod / "04_The_Ball.md"
-        p.write_text(p.read_text() + "\nExactly.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nExactly.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 0
 
     def test_report_has_tic_table_with_targets_and_budget(self, mod, capsys):

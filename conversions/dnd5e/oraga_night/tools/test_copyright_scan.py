@@ -21,11 +21,11 @@ def setup(tmp_path, module_text, ref_text, srd_text="", allow=""):
     mod, refs, srd = tmp_path / "mod", tmp_path / "refs", tmp_path / "srd"
     for d in (mod, refs, srd):
         d.mkdir()
-    (mod / "01_Test.md").write_text(module_text, encoding="utf-8")
-    (refs / "BookA.txt").write_text(ref_text, encoding="utf-8")
-    (srd / "SRD.txt").write_text(srd_text, encoding="utf-8")
+    (mod / "01_Test.md").write_text(module_text, encoding="utf-8", newline="\n")
+    (refs / "BookA.txt").write_text(ref_text, encoding="utf-8", newline="\n")
+    (srd / "SRD.txt").write_text(srd_text, encoding="utf-8", newline="\n")
     allow_path = tmp_path / "allow.txt"
-    allow_path.write_text(allow, encoding="utf-8")
+    allow_path.write_text(allow, encoding="utf-8", newline="\n")
     (a, b, c), _, _ = C.run(mod, refs, [srd], allow_path)
     return a, b, c
 
@@ -82,14 +82,14 @@ class TestScan:
     def test_excluded_files_are_not_scanned(self, tmp_path):
         mod = tmp_path / "m"
         mod.mkdir()
-        (mod / "STYLE_5e.md").write_text(PHRASE + ".\n", encoding="utf-8")
+        (mod / "STYLE_5e.md").write_text(PHRASE + ".\n", encoding="utf-8", newline="\n")
         assert C.load_module(mod) == []
 
 
 class TestAllowAndCli:
     def test_malformed_allow_line_raises(self, tmp_path):
         p = tmp_path / "allow.txt"
-        p.write_text("not-a-hash | 01_Test.md | why\n", encoding="utf-8")
+        p.write_text("not-a-hash | 01_Test.md | why\n", encoding="utf-8", newline="\n")
         with pytest.raises(ValueError):
             C.load_allow(p)
 

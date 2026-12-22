@@ -102,7 +102,7 @@ def pack(campaigns_root):
     packs.mkdir(exist_ok=True)
     (packs / "fixture.yaml").write_text(yaml.safe_dump({"pack": "fixture", "audience": "all", "entries": [
         {"kind": "monster", "slug": "fixture-lair-beast", "name": BEAST["name"], "data": BEAST},
-        {"kind": "monster", "slug": "fixture-hermit-crab", "name": HERMIT["name"], "data": HERMIT}]}))
+        {"kind": "monster", "slug": "fixture-hermit-crab", "name": HERMIT["name"], "data": HERMIT}]}), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture

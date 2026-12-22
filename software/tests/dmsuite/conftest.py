@@ -1,4 +1,5 @@
 """Shared fixtures for the DM suite: a fresh app on a temporary database and campaign root."""
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,27 @@ from dmsuite.server.config import Settings
 from dmsuite.server.main import create_app
 
 DEMO_ROOT = Path(__file__).resolve().parents[2] / "dmsuite" / "demo_campaigns"
+
+# Windows has no owner, group and other permissions: a folder there takes its privacy from the one it's in
+unix_modes = pytest.mark.skipif(os.name == "nt", reason="Unix file permissions")
+
+
+@pytest.fixture(autouse=True)
+def _links(monkeypatch, tmp_path):
+    """Making a link on Windows needs Developer Mode; a test that makes one is skipped, and says so, without it.
+    `tmp_path` comes first, because pytest makes a link of its own there and copes when it can't."""
+    if os.name != "nt":
+        return
+    real = os.symlink
+
+    def symlink(*a, **k):
+        try:
+            real(*a, **k)
+        except OSError as e:
+            if e.winerror == 1314:
+                pytest.skip("links need Windows Developer Mode")
+            raise
+    monkeypatch.setattr(os, "symlink", symlink)
 
 
 @pytest.fixture
@@ -37,7 +59,7 @@ def client(app):
 def make_campaign(root: Path, slug: str, private: bool = True, title: str = "Test") -> Path:
     folder = root / slug
     folder.mkdir()
-    (folder / "campaign.yaml").write_text(f"title: {title}\nslug: {slug}\nsystem: dnd5e-2014\nprivate: {str(private).lower()}\n")
+    (folder / "campaign.yaml").write_text(f"title: {title}\nslug: {slug}\nsystem: dnd5e-2014\nprivate: {str(private).lower()}\n", encoding="utf-8", newline="\n")
     return folder
 
 

@@ -161,7 +161,7 @@ def build(app) -> APIRouter:
         require_role(app, user, cid, GM)
         d = folder(cid) / "encounters"
         out = []
-        for p in sorted(d.glob("*.yaml")) if d.is_dir() else []:
+        for p in sorted(d.glob("*.yaml"), key=lambda p: p.name) if d.is_dir() else []:
             if not SLUG.fullmatch(p.stem):
                 continue
             try:
@@ -198,7 +198,7 @@ def build(app) -> APIRouter:
             if "loot" not in enc.model_fields_set:
                 out["loot"] = saved_loot(p)        # an editor that doesn't send loot keeps what's saved (P6-D5)
             fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{slug}.", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write(yaml.safe_dump(out, sort_keys=False, allow_unicode=True))
             os.replace(tmp, p)
         return {"ok": True}

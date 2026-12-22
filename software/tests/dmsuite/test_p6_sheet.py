@@ -645,7 +645,7 @@ def test_s9_a_cast_card_names_its_character(world, client, d20):
 def test_s11_dialog_backdrops_use_the_scrim_token():
     from pathlib import Path
     web = Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src"
-    assert "--scrim:" in (web / "app.css").read_text()
+    assert "--scrim:" in (web / "app.css").read_text(encoding="utf-8")
     for name in ("CharacterSheet.svelte", "ConfirmHost.svelte"):
-        style = (web / "components" / name).read_text().split("<style")[-1]
+        style = (web / "components" / name).read_text(encoding="utf-8").split("<style")[-1]
         assert "rgba(" not in style and "var(--scrim)" in style, name

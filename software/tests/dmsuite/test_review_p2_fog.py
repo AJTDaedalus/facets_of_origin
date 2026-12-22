@@ -1,4 +1,6 @@
 """Regression tests for docs/REVIEW_dmsuite_p2_fog.md (F3-F8; F1, F2 and F9 are client fixes)."""
+import pytest
+
 import time
 
 from dmsuite.table import fog as F
@@ -46,6 +48,7 @@ def test_f6_fogged_token_art_is_not_served(table, client):
     assert client.get(url, headers=auth(table["tokens"]["player"])).status_code == 404
 
 
+@pytest.mark.timing
 def test_f7_degenerate_rects_are_refused_and_visible_is_fast(table, client):
     assert fog(client, table, reveal=[1, 1, 1, 5]).status_code == 422
     f = {"enabled": True, "revealed": None}

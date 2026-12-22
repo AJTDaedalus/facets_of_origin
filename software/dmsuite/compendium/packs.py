@@ -167,7 +167,7 @@ class PackStore:
         d = folder / "packs"
         out = []
         if d.is_dir():
-            for p in sorted(d.glob("*.yaml")):
+            for p in sorted(d.glob("*.yaml"), key=lambda p: p.name):
                 if not PACK_NAME.fullmatch(p.stem):
                     continue
                 try:
@@ -247,7 +247,7 @@ def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())

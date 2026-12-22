@@ -73,7 +73,7 @@ ENTRIES = [WARDEN, WARDEN_PATH, THIRD, ROUND_UP, STURDY, QUICK, WATCHFUL, MIGHTY
 def write_pack(folder, entries=ENTRIES, name="fixture"):
     (folder / "packs").mkdir(exist_ok=True)
     (folder / "packs" / f"{name}.yaml").write_text(yaml.safe_dump({"pack": name, "audience": "all",
-                                                                   "entries": entries}))
+                                                                   "entries": entries}), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture(scope="module")
