@@ -1852,3 +1852,28 @@ Glyph of Warding, Spirit Guardians, the prismatic spells, Storm of Vengeance), a
 Tests: 28 of the 29 in `tests/dmsuite/test_p6_multi_damage.py` failed first, and the other checks that an old stored
 save still applies. `test_phase6_monster_tail` casts Ice Storm from a mage and `test_phase6_spell_tail` a 6th-level
 Flame Strike with the radiant damage raised.
+
+## The suite on Windows, 2026-12-22
+
+On `feat/windows-port`. The owner is moving the project from WSL to Windows, so the software has to run on both.
+
+- `dmsuite/osdep.py` holds what differs: the server's lock (`flock`, or `LockFileEx`), ending a render, and a
+  render's memory limit and its end when the server ends (`setrlimit` and `prctl`, or a job object and a thread
+  that waits on the server). On Windows the lock file sits beside the data folder, because a folder with an open
+  file in it can't be renamed there and a restore swaps the folder while it holds the lock.
+- Every text file the software opens names UTF-8, and every one it writes names its line ending, since Windows
+  defaults to cp1252 and CRLF. A test reads the code for any that don't. `.gitattributes` keeps LF in the work tree.
+- File lists that decide an order (the generated books, a campaign's packs) sort by name, because Windows paths sort
+  without regard to case and the Index came out in another order.
+- An archive path is checked by both systems' rules, so a backup made on one can't step outside the folder on the
+  other.
+- `requirements.txt` didn't list SQLAlchemy or alembic, and its pins for FastAPI, pydantic, python-multipart, pytest,
+  pytest-asyncio and playwright were older than the versions every gate had run on. It now names the versions tested.
+- `python -m dmsuite check --jobs N` runs the same gate N files at a time, with the timed tests alone at the end. It
+  replaces a shell script that lived outside the repo. `--no-timing` leaves out the tests marked `timing`, for a
+  busy machine, at the owner's request.
+
+Tests: `tests/dmsuite/test_osdep.py`. Tests that make links skip on Windows without Developer Mode and say so. Three
+that check Unix permissions or process groups skip there too, and one checks everything but the permissions.
+
+The gate for the merged commit, and what ran on Windows, are in the pull request.

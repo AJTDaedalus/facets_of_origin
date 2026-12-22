@@ -1,4 +1,6 @@
 """T3.12: templates on the table: placed by GMs and players, shown to those who can see them."""
+import pytest
+
 from tests.dmsuite.conftest import auth
 from tests.dmsuite.test_dynamic_vision import add, dungeon, events, move, settings_, view  # noqa: F401
 
@@ -96,6 +98,7 @@ def test_a_template_follows_its_tokens(dungeon, client):
     assert dungeon["pc"]["id"] in view(client, dungeon, "dm")["templates"][0]["hits"]
 
 
+@pytest.mark.timing
 def test_far_walls_dont_slow_a_template(dungeon, client):
     """Review C5: only walls near the shape are tested for cover."""
     import time

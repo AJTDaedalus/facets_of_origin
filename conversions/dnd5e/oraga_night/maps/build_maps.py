@@ -1448,7 +1448,7 @@ def rasterize(svg_path: Path, png_path: Path, density=150):
     text = svg_path.read_text(encoding="utf-8").replace(esc(FONT), PNG_FONT)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "map.svg"
-        src.write_text(text, encoding="utf-8")
+        src.write_text(text, encoding="utf-8", newline="\n")
         subprocess.run([exe, "-density", str(density), "-background", "white", f"MSVG:{src}",
                         "-flatten", "-strip", str(png_path)], check=True)
 
@@ -1459,7 +1459,7 @@ def build_one(name: str, out: Path, png=True, grid=True, dims=None) -> Path:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.svg"
-    path.write_text(fn(dims, grid=grid), encoding="utf-8")
+    path.write_text(fn(dims, grid=grid), encoding="utf-8", newline="\n")
     if png:
         rasterize(path, out / f"{name}.png")
     return path
@@ -1483,7 +1483,7 @@ def build_handouts(out=HERE, png=True) -> list[Path]:
     paths = []
     for name, fn in HANDOUTS.items():
         path = out / f"{name}.svg"
-        path.write_text(fn(dims), encoding="utf-8")
+        path.write_text(fn(dims), encoding="utf-8", newline="\n")
         if png:
             rasterize(path, out / f"{name}.png")
         paths.append(path)

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import fcntl
 import hashlib
 import io
 import json
@@ -37,8 +36,9 @@ import tarfile
 import tempfile
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from dmsuite import osdep
 from dmsuite.server.config import REPO_ROOT, Settings, is_inside
 from dmsuite.storage.db import lock_path
 
@@ -222,8 +222,8 @@ async def daily(settings: Settings, out: Path, keep: int, every: float = 86400, 
 def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     out = []
     for m in tar.getmembers():
-        p = Path(m.name)
-        if p.is_absolute() or ".." in p.parts or not (m.isfile() or m.isdir()):
+        p, w = PurePosixPath(m.name), PureWindowsPath(m.name)      # an archive may come from either system
+        if p.is_absolute() or w.drive or w.root or ".." in p.parts or ".." in w.parts or not (m.isfile() or m.isdir()):
             raise BackupError(f"the archive holds an unsafe entry: {m.name}")
         out.append(m)
     return out
@@ -232,9 +232,9 @@ def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
 def _lock(path: Path):
     """An exclusive hold on a data folder's server lock. A filesystem without locks (some network mounts)
     gives a note instead of a refusal (review B7)."""
-    f = open(path, "a+")
+    f = open(path, "a+", encoding="utf-8", newline="\n")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        osdep.lock(f, exclusive=True)
     except BlockingIOError:
         f.close()
         raise BackupError("a server is running on this data folder; stop it first") from None
@@ -269,7 +269,7 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
         except (tarfile.TarError, OSError, EOFError) as e:
             raise BackupError(f"can't read the archive: {e}") from None
         try:
-            manifest = json.loads((stage / "manifest.json").read_text())
+            manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             files = manifest["files"]
             assert isinstance(files, dict)
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
@@ -330,8 +330,9 @@ def restore(archive: Path, data_dir: Path, force: bool = False, packs_to: Path |
         try:
             if note:
                 report.append(note)
-            if data_dir.exists():
+            if data_dir.exists() or osdep.WINDOWS:       # there the lock is beside the folder, so it always holds
                 old_lock, _ = _lock(lock_path(data_dir / "dmsuite.db"))       # held to the end (review B7)
+            if data_dir.exists():
                 if any(p.name != lock_path(data_dir / "dmsuite.db").name for p in data_dir.iterdir()):
                     if not force:
                         raise BackupError(f"{data_dir} is not empty; use --force to move it aside first")

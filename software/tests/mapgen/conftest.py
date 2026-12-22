@@ -19,7 +19,7 @@ def write_recipe(tmp_path):
         folder = Path(folder) if folder else tmp_path
         folder.mkdir(parents=True, exist_ok=True)
         p = folder / name
-        p.write_text(data if isinstance(data, str) else yaml.safe_dump(data, sort_keys=False))
+        p.write_text(data if isinstance(data, str) else yaml.safe_dump(data, sort_keys=False), encoding="utf-8", newline="\n")
         return p
     return _write
 

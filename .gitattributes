@@ -1,0 +1,7 @@
+# The same bytes on Linux and Windows: the generated-file tests and pack hashes compare them.
+* text=auto eol=lf
+*.bat text eol=crlf
+# recorded playtest output, kept as it was written
+playtest/06_expert_novice_campaign/batch_results.json -text
+playtest/07_oraga_night_playtests/batch_results.json -text
+playtest/07_oraga_night_playtests/dice_rolls.txt -text

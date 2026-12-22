@@ -174,8 +174,8 @@ def render_recipe(path, out_dir=None, draft: bool = False, only_png: bool = Fals
     if only_png:
         return result
     m = meta(recipe, eng.frame, eng.collector)
-    (out / f"{stem}.meta.json").write_text(json.dumps(m, indent=2) + "\n")
-    (out / f"{stem}.dd2vtt").write_text(json.dumps(uvtt(eng.frame, eng.collector, buf.getvalue())))
+    (out / f"{stem}.meta.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out / f"{stem}.dd2vtt").write_text(json.dumps(uvtt(eng.frame, eng.collector, buf.getvalue())), encoding="utf-8", newline="\n")
     result["meta"] = str(out / f"{stem}.meta.json")
     result["dd2vtt"] = str(out / f"{stem}.dd2vtt")
     result["collector"] = eng.collector

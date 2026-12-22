@@ -132,7 +132,7 @@ def collect_tables() -> list[tuple[str, list[tuple[str, str, str, str]]]]:
             path = directory / filename
             if not path.exists():
                 continue
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             for match in CAPTION.finditer(text):
                 chapter, number, title = match.groups()
                 heading = _nearest_heading(text, match.start())
@@ -185,7 +185,7 @@ def collect_boxes() -> list[tuple[str, list[tuple[str, str, str, str]]]]:
             path = directory / filename
             if not path.exists():
                 continue
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             for match in BOX_CAPTION.finditer(text):
                 species, title = match.group(1), match.group(2) or ""
                 heading = _nearest_heading(text, match.start())
@@ -227,17 +227,17 @@ def main(argv: list[str]) -> int:
     box_text = generate_box_register_text()
     if "--check" in argv:
         stale = []
-        if (REGISTER_FILE.read_text() if REGISTER_FILE.exists() else "") != text:
+        if (REGISTER_FILE.read_text(encoding="utf-8") if REGISTER_FILE.exists() else "") != text:
             stale.append("List_of_Tables.md")
-        if (BOX_REGISTER_FILE.read_text() if BOX_REGISTER_FILE.exists() else "") != box_text:
+        if (BOX_REGISTER_FILE.read_text(encoding="utf-8") if BOX_REGISTER_FILE.exists() else "") != box_text:
             stale.append("List_of_Boxes.md")
         if stale:
             print(f"{', '.join(stale)} stale — run `python -m tools.build_table_register`.")
             return 1
         print("Both registers are up to date.")
         return 0
-    REGISTER_FILE.write_text(text)
-    BOX_REGISTER_FILE.write_text(box_text)
+    REGISTER_FILE.write_text(text, encoding="utf-8", newline="\n")
+    BOX_REGISTER_FILE.write_text(box_text, encoding="utf-8", newline="\n")
     tables = sum(len(rows) for _, rows in collect_tables())
     boxes = sum(len(rows) for _, rows in collect_boxes())
     print(f"Wrote List_of_Tables.md ({tables} tables) and List_of_Boxes.md ({boxes} boxes)")

@@ -106,7 +106,7 @@ def test_main_exits_zero_on_the_module():
 
 def test_main_exits_one_when_the_focus_is_dropped(tmp_path):
     bad = tmp_path / "11.md"
-    bad.write_text(_text().replace("crystal (Arcane Focus)", "crystal"), encoding="utf-8")
+    bad.write_text(_text().replace("crystal (Arcane Focus)", "crystal"), encoding="utf-8", newline="\n")
     with pytest.raises(SystemExit) as e:
         PC.main(["--quiet", "--file", str(bad)])
     assert e.value.code == 1

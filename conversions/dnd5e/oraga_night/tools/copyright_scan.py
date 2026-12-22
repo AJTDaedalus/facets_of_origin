@@ -212,7 +212,7 @@ def main(argv=None) -> int:
     if args.json:
         args.json.write_text(json.dumps(
             {k: [h._asdict() for h in v] for k, v in (("a", a), ("b", b), ("c", c))},
-            indent=1), encoding="utf-8")
+            indent=1), encoding="utf-8", newline="\n")
     return 1 if (args.check and c) else 0
 
 

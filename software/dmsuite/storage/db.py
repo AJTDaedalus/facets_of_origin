@@ -5,7 +5,6 @@ Reads open their own short sessions and can run alongside a write (WAL). Every w
 concurrent WebSocket handlers can't interleave.
 """
 import asyncio
-import fcntl
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,13 +13,11 @@ from typing import Callable, TypeVar
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
+from dmsuite import osdep
+from dmsuite.osdep import lock_path  # noqa: F401  (backup and tests take it from here)
+
 T = TypeVar("T")
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
-
-
-def lock_path(db: Path) -> Path:
-    """Each open Database holds a shared lock on this file; `restore` (T5.7) needs it exclusive."""
-    return Path(str(db) + ".lock")
 
 
 WRITER = "dmsuite-writer"          # the one writer thread's name prefix
@@ -30,9 +27,10 @@ class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)       # private by default (review B16)
-        self._lock = open(lock_path(self.path), "a+")
+        # each open Database holds a shared lock on this file; `restore` (T5.7) needs it exclusive
+        self._lock = open(lock_path(self.path), "a+", encoding="utf-8", newline="\n")
         try:
-            fcntl.flock(self._lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            osdep.lock(self._lock)
         except BlockingIOError:
             self._lock.close()
             raise RuntimeError(f"a restore is running on {self.path.parent}") from None

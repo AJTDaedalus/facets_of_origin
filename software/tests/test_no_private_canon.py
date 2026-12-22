@@ -42,7 +42,7 @@ def find_private_words(text: str, hashes=PRIVATE_WORD_HASHES) -> list[tuple[int,
 
 def tracked_text_files() -> list[Path]:
     out = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files"],
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True, encoding="utf-8").stdout
     files = []
     for rel in out.splitlines():
         path = REPO_ROOT / rel
@@ -113,6 +113,6 @@ def test_pack_detector_flags_private_and_unmarked_packs(tmp_path):
     for name, body in [("a", "title: A\nslug: a\nprivate: true\n"), ("b", "title: B\nslug: b\n"),
                        ("c", "title: C\nslug: c\nprivate: false\n")]:
         (tmp_path / name).mkdir()
-        (tmp_path / name / "campaign.yaml").write_text(body)
+        (tmp_path / name / "campaign.yaml").write_text(body, encoding="utf-8", newline="\n")
     found = private_pack_offenders(sorted(tmp_path.glob("*/campaign.yaml")))
-    assert [p.split("/")[-2] for p in found] == ["a", "b"]
+    assert [Path(p).parent.name for p in found] == ["a", "b"]

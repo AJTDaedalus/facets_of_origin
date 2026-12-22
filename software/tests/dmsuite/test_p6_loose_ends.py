@@ -33,7 +33,7 @@ def h(tb, role="dm"):
 
 
 def set_calendar(campaigns_root, text):
-    (campaigns_root / "vale" / "campaign.yaml").write_text(HEAD + text)
+    (campaigns_root / "vale" / "campaign.yaml").write_text(HEAD + text, encoding="utf-8", newline="\n")
 
 
 def advance(client, tb, **body):
@@ -150,7 +150,7 @@ DESIGN = Path(__file__).resolve().parents[3] / "docs" / "DESIGN_dm_suite.md"
 def pack_file(folder, doc, name="homebrew"):
     (folder / "packs").mkdir(exist_ok=True)
     p = folder / "packs" / f"{name}.yaml"
-    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    p.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8", newline="\n")
     return p
 
 
@@ -197,13 +197,13 @@ def test_t656_nested_shapes_the_schema_knows_warn_too():
 
 def test_t656_every_srd_entry_loads_with_no_warnings():
     for name, kind in SRD_KINDS.items():
-        for d in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text()):
+        for d in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text(encoding="utf-8")):
             entry = {"kind": kind, "slug": d["index"], "name": d["name"], "data": d}
             assert P.unknown_in_entry(entry) == [], (kind, d["index"])
 
 
 def test_t656_the_design_example_and_the_test_packs_load_with_no_warnings(tmp_path):
-    text = DESIGN.read_text()
+    text = DESIGN.read_text(encoding="utf-8")
     block = re.search(r"```yaml\n(pack: homebrew\n.*?)```", text, re.S).group(1)
     p = pack_file(tmp_path, yaml.safe_load(block))
     _, _, entries, errors, warnings = P.read_pack_full(p)
@@ -254,7 +254,7 @@ def test_t656_the_import_report_lists_unknown_keys(tmp_path, monkeypatch):
     rep = RUN.run(_book(tmp_path, FEATS), "feat", "feats", tmp_path / "camp")
     got = [w for w in rep.warnings if "unknown key" in w[1]]
     assert got and all("hp_per_lvl" in w[1] for w in got) and len(got) == rep.parsed
-    assert "unknown key 'hp_per_lvl' is ignored" in rep.report_path.read_text()
+    assert "unknown key 'hp_per_lvl' is ignored" in rep.report_path.read_text(encoding="utf-8")
 
 
 # === T6.57: subclass sidebars and fragments ===============================================================
@@ -566,7 +566,7 @@ def classes_of(e):
 
 def owner_lists(tmp_path, doc, name="lists.yaml"):
     p = tmp_path / name
-    p.write_text(doc if isinstance(doc, str) else yaml.safe_dump(doc))
+    p.write_text(doc if isinstance(doc, str) else yaml.safe_dump(doc), encoding="utf-8", newline="\n")
     return p
 
 
@@ -574,12 +574,12 @@ def test_t658_an_owner_written_class_list_fills_in_classes(tmp_path):
     lists = owner_lists(tmp_path, {"Wizard": ["Fixture Flare", "test ward"], "test-warden": ["Fixture Flare"],
                                    "Sorcerer": ["Fixture Nova"]})
     rep = RUN.run(_book(tmp_path, NO_LISTS), "spell", "sp", tmp_path / "camp", class_lists=lists)
-    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text())["entries"]}
+    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))["entries"]}
     assert classes_of(by["Fixture Flare"]) == ["test-warden", "wizard"]
     assert classes_of(by["Test Ward"]) == ["wizard"] and classes_of(by["Fixture Spark"]) == []
     flare = next(c for c in by["Fixture Flare"]["classes"] if c["index"] == "wizard")
     assert flare == {"index": "wizard", "name": "Wizard", "url": "/api/2014/classes/wizard"}
-    text = rep.report_path.read_text()
+    text = rep.report_path.read_text(encoding="utf-8")
     assert "Fixture Nova" in text and "names no spell in this book" in text
     assert "spells without a class (1): Fixture Spark" in text
 
@@ -587,9 +587,9 @@ def test_t658_an_owner_written_class_list_fills_in_classes(tmp_path):
 def test_t658_the_owner_lists_add_to_the_books_own(tmp_path):
     lists = owner_lists(tmp_path, {"cleric": ["Test Ward"]})
     rep = RUN.run(_book(tmp_path, FIXTURE_SPELLS), "spell", "sp", tmp_path / "camp", class_lists=lists)
-    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text())["entries"]}
+    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))["entries"]}
     assert classes_of(by["Test Ward"]) == ["cleric", "wizard"]
-    assert "spells without a class" not in rep.report_path.read_text()
+    assert "spells without a class" not in rep.report_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("doc,why", [("- just\n- a list\n", "mapping"),
@@ -672,7 +672,7 @@ def test_t659_a_pdf_import_reads_the_raw_text_too(tmp_path, monkeypatch):
     book.write_bytes(b"%PDF-1.4 fixture")
     rep = RUN.run(book, "spell", "sp", tmp_path / "camp")
     assert calls == [False, True]
-    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text())["entries"]}
+    by = {e["name"]: e["data"] for e in yaml.safe_load(rep.pack_path.read_text(encoding="utf-8"))["entries"]}
     assert classes_of(by["Fixture Flare"]) == ["sorcerer", "wizard"]
     # a text file has no raw layer: one read
     calls.clear()

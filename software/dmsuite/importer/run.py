@@ -83,7 +83,7 @@ def srd_slugs(kind: str) -> frozenset:
     for name, k in SRD_KINDS.items():
         if k == kind:
             f = DATA_DIR / f"5e-SRD-{name}.json"
-            return frozenset(e["index"] for e in json.loads(f.read_text())) if f.is_file() else frozenset()
+            return frozenset(e["index"] for e in json.loads(f.read_text(encoding="utf-8"))) if f.is_file() else frozenset()
     return frozenset()
 
 
@@ -118,7 +118,7 @@ def _ensure_campaign(folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     doc = {"title": f"{folder.name} (imported books)", "slug": slug(folder.name) or "imported-books",
            "system": "dnd5e-2014", "private": True}
-    (folder / "campaign.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    (folder / "campaign.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8", newline="\n")
 
 
 def to_pack(kind: str, data: dict) -> dict:
@@ -188,7 +188,7 @@ def merge_class_lists(entries: list[dict], lists: dict[str, list[str]], rep: "Re
     by_key: dict[str, list[dict]] = {}
     for e in entries:
         by_key.setdefault(squash(e["name"]), []).append(e)
-    names = {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text())}
+    names = {c["index"]: c["name"] for c in json.loads((DATA_DIR / "5e-SRD-Classes.json").read_text(encoding="utf-8"))}
     for cls, spell_names in lists.items():
         for n in spell_names:
             k = squash(n)

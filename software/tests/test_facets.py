@@ -27,7 +27,7 @@ def base_raw() -> dict:
 
 def _write(tmp_path: Path, data: dict, name: str = "facet.yaml") -> Path:
     path = tmp_path / name
-    path.write_text(yaml.dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path.write_text(yaml.dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
     return path
 
 
@@ -155,7 +155,7 @@ class TestFacetFileSchema:
             FacetFile.model_validate(bad)
 
     def test_setting_facet_is_not_core_and_writes_no_core_section(self):
-        ff = FacetFile.model_validate(yaml.safe_load(VALLOH.read_text()))
+        ff = FacetFile.model_validate(yaml.safe_load(VALLOH.read_text(encoding="utf-8")))
         assert not ff.is_core
         assert ff.written_core_sections() == []
 
@@ -181,13 +181,13 @@ class TestLoadFacetFile:
 
     def test_bad_yaml_raises(self, tmp_path):
         path = tmp_path / "facet.yaml"
-        path.write_text("a: [unclosed")
+        path.write_text("a: [unclosed", encoding="utf-8", newline="\n")
         with pytest.raises(FacetLoadError):
             load_facet_file(path)
 
     def test_non_mapping_raises(self, tmp_path):
         path = tmp_path / "facet.yaml"
-        path.write_text("- a\n- b\n")
+        path.write_text("- a\n- b\n", encoding="utf-8", newline="\n")
         with pytest.raises(FacetLoadError, match="mapping"):
             load_facet_file(path)
 
@@ -216,7 +216,7 @@ class TestLoadTablesFile:
 
     def test_empty_file_is_empty(self, tmp_path):
         p = tmp_path / "tables.yaml"
-        p.write_text("")
+        p.write_text("", encoding="utf-8", newline="\n")
         assert load_tables_file(p).tables == []
 
     def test_duplicate_ids_raise(self, tmp_path):
@@ -243,7 +243,7 @@ class TestDiscover:
         assert discover_facet_files(tmp_path / "none") == []
 
     def test_character_fof_is_not_a_ruleset(self, tmp_path):
-        (tmp_path / "c.fof").write_text("type: character\n")
+        (tmp_path / "c.fof").write_text("type: character\n", encoding="utf-8", newline="\n")
         assert discover_facet_files(tmp_path) == []
 
 

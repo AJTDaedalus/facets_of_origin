@@ -145,7 +145,7 @@ def _load_style(includes: list[str], base: Path, seen: tuple = ()) -> dict:
         if path in seen:
             raise RecipeError(f"include recursion: {path.name}")
         try:
-            data = yaml.safe_load(path.read_text()) or {}
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError as e:
             raise RecipeError(f"YAML error in include {name}: {e}") from None
         if not isinstance(data, dict):
@@ -159,7 +159,7 @@ def _load_style(includes: list[str], base: Path, seen: tuple = ()) -> dict:
 def load_recipe(path: str | Path) -> Recipe:
     path = Path(path)
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         raise RecipeError(f"YAML error in {path.name}: {e}") from None
     except OSError as e:

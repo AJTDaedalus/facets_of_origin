@@ -66,7 +66,7 @@ def parse_glossary_terms(glossary_path: Path = GLOSSARY) -> list[str]:
     """
     return [
         raw.split("(")[0].strip()
-        for raw in _GLOSSARY_TERM.findall(glossary_path.read_text())
+        for raw in _GLOSSARY_TERM.findall(glossary_path.read_text(encoding="utf-8"))
     ]
 
 
@@ -88,7 +88,7 @@ def parse_glossary_pointers(glossary_path: Path = GLOSSARY) -> dict[str, str]:
     """
     return {
         raw.split("(")[0].strip(): chapter
-        for raw, chapter in _GLOSSARY_POINTER.findall(glossary_path.read_text())
+        for raw, chapter in _GLOSSARY_POINTER.findall(glossary_path.read_text(encoding="utf-8"))
     }
 
 
@@ -135,7 +135,7 @@ def find_term_sections(term: str, path: Path) -> list[tuple[str, str]]:
     A bare prose mention is not an index entry. Returns [] if the term appears
     only in passing, or not at all.
     """
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     word = re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE)
     bold = re.compile(rf"\*\*[^*]*\b{re.escape(term)}\b[^*]*\*\*", re.IGNORECASE)
     headings = list(_HEADING.finditer(text))
@@ -157,7 +157,7 @@ def find_term_sections(term: str, path: Path) -> list[tuple[str, str]]:
 
 def _book_files() -> list[Path]:
     """Every markdown file in both books except the generated index itself."""
-    files = sorted(PLAYER_HANDBOOK.glob("*.md")) + sorted(MM_MANUAL.glob("*.md"))
+    files = sorted(PLAYER_HANDBOOK.glob("*.md"), key=lambda p: p.name) + sorted(MM_MANUAL.glob("*.md"), key=lambda p: p.name)
     return [f for f in files if f.name not in NOT_INDEXED]
 
 
@@ -241,13 +241,13 @@ def main() -> int:
     check = "--check" in sys.argv
     text = generate_index_text()
     if check:
-        current = INDEX_FILE.read_text() if INDEX_FILE.exists() else None
+        current = INDEX_FILE.read_text(encoding="utf-8") if INDEX_FILE.exists() else None
         if current != text:
             print("Index.md is stale — run `python -m tools.build_index` to regenerate.")
             return 1
         print("Index.md is up to date.")
         return 0
-    INDEX_FILE.write_text(text)
+    INDEX_FILE.write_text(text, encoding="utf-8", newline="\n")
     print(f"Wrote {INDEX_FILE.relative_to(REPO_ROOT)}")
     return 0
 

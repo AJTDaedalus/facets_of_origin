@@ -31,7 +31,7 @@ def events(client, t, cid, role="player"):
 
 def set_mode(campaigns_root, mode):
     p = campaigns_root / "vale" / "campaign.yaml"
-    p.write_text(p.read_text() + f"advancement: {mode}\n")
+    p.write_text(p.read_text(encoding="utf-8") + f"advancement: {mode}\n", encoding="utf-8", newline="\n")
 
 
 @pytest.fixture
@@ -217,7 +217,7 @@ def test_parse_lines_and_encounter_loot(party, client, campaigns_root):
     enc = campaigns_root / "vale" / "encounters"
     enc.mkdir()
     (enc / "camp.yaml").write_text("name: Camp\nmonsters: [{slug: goblin, count: 2}]\n"
-                                   "loot: ['12 gp and 30 sp', '2 x Potion of healing']\n")
+                                   "loot: ['12 gp and 30 sp', '2 x Potion of healing']\n", encoding="utf-8", newline="\n")
     r = client.post(f"{base(cid)}/loot/parse", json={"lines": ["3 gp", "A silver ring"], "encounter": "camp"},
                     headers=auth(t["dm"])).json()
     assert r == {"coins": {"gp": 15, "sp": 30},
@@ -246,7 +246,7 @@ def test_pack_magic_items_join_the_pool(party, client, app, campaigns_root):
     item = {"kind": "magic-item", "slug": "aaa-lantern-of-dusk", "name": "Lantern of Dusk",
             "data": {"name": "Lantern of Dusk", "rarity": "Artifact"}}
     (campaigns_root / "vale" / "packs" / "home.yaml").write_text(
-        yaml.safe_dump({"pack": "home", "audience": "all", "entries": [item]}))
+        yaml.safe_dump({"pack": "home", "audience": "all", "entries": [item]}), encoding="utf-8", newline="\n")
     app.state.party_rng = Fixed(0)
     r = client.post(f"{base(cid)}/loot/magic-item", json={"rarity": "artifact"}, headers=auth(t["dm"]))
     assert r.status_code == 200, r.text
@@ -292,7 +292,7 @@ def test_xp_from_an_encounter_splits_its_monster_xp(party, client, campaigns_roo
     t, cid, aria, bram = party["tokens"], party["cid"], party["aria"], party["bram"]
     enc = campaigns_root / "vale" / "encounters"
     enc.mkdir()
-    (enc / "camp.yaml").write_text("name: Camp\nmonsters: [{slug: goblin, count: 3}]\n")     # 3 x 50 XP
+    (enc / "camp.yaml").write_text("name: Camp\nmonsters: [{slug: goblin, count: 3}]\n", encoding="utf-8", newline="\n")     # 3 x 50 XP
     r = client.post(f"{base(cid)}/xp", json={"chars": [aria["id"], bram["id"]], "encounter": "camp"},
                     headers=auth(t["dm"])).json()
     assert (r["total"], r["each"], r["remainder"]) == (150, 75, 0)

@@ -79,7 +79,7 @@ def server(tmp_path):
     from PIL import Image
     book = campaigns / "lantern_road" / "book"
     Image.new("RGB", (120, 80), (200, 180, 140)).save(book / "notice.png")
-    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n\n:::secret\nThe nails are silver.\n:::\n")
+    (book / "notice.md").write_text("---\nkind: handout\nimage: notice.png\n---\n# A Posted Notice\n\nNailed to the inn door.\n\n:::secret\nThe nails are silver.\n:::\n", encoding="utf-8", newline="\n")
     # a bare 12x8 map at 70 px a square, for drawing walls on in the editor (T3.9)
     Image.new("RGB", (840, 560), (70, 70, 80)).save(campaigns / "lantern_road" / "maps" / "vault.png")
     # a 40-second quiet tone for the audio flow (T5.6), made here so the demo folder stays text only
@@ -1347,7 +1347,7 @@ def test_phase5_render_import_and_export_a_map(server):
         expect(dm.get_by_test_id("scene-row")).to_have_count(1)
         with dm.expect_download() as dl:
             dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
-        d = json.loads(Path(dl.value.path()).read_text())
+        d = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
         assert dl.value.suggested_filename.endswith(".dd2vtt")
         assert uvtt_problems(d) == []
         assert len(d["portals"]) == 1 and d["line_of_sight"]
@@ -1382,6 +1382,7 @@ def test_recap_typed_before_a_slow_load_is_kept(server):
         browser.close()
 
 
+@pytest.mark.timing
 def test_phase5_ambient_audio(server):
     """T5.6: the DM builds the scene's playlist and plays it; each player's browser plays the same track at
     the same moment, a late joiner included, and pause and stop reach everyone. No player learns its name."""
@@ -1699,7 +1700,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
         dm.get_by_test_id("tab-table").click()
         with dm.expect_download() as dl:
             dm.get_by_test_id("scene-row").first.get_by_test_id("scene-export").click()
-        d = json.loads(Path(dl.value.path()).read_text())
+        d = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
         assert uvtt_problems(d) == [] and len(d["portals"]) == 1
         browser.close()
 
@@ -1707,7 +1708,7 @@ def test_phase5_exit_render_play_print_export_back_up_and_restore(server, tmp_pa
     settings = Settings(data_dir=server.data_dir, campaign_roots=[server.campaigns], _env_file=None)
     notes: list[str] = []
     arc = B.backup(settings, tmp_path / "backups", notes=notes)
-    assert arc.stat().st_mode & 0o777 == 0o600
+    assert os.name == "nt" or arc.stat().st_mode & 0o777 == 0o600
     with pytest.raises(B.BackupError, match="server is running"):
         B.restore(arc, server.data_dir, force=True)
     report = B.restore(arc, tmp_path / "restored" / "data", packs_to=tmp_path / "restored" / "campaigns")
@@ -2618,7 +2619,7 @@ def test_phase6_packs(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture.yaml").write_text(yaml.safe_dump(FIXTURE_PACK, sort_keys=False))
+    (packs / "fixture.yaml").write_text(yaml.safe_dump(FIXTURE_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3386,7 +3387,7 @@ def test_phase6_combat_open(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-lair.yaml").write_text(yaml.safe_dump(LAIR_PACK, sort_keys=False))
+    (packs / "fixture-lair.yaml").write_text(yaml.safe_dump(LAIR_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3546,7 +3547,7 @@ def test_phase6_monster_tail(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-alert.yaml").write_text(yaml.safe_dump(ALERT_PACK, sort_keys=False))
+    (packs / "fixture-alert.yaml").write_text(yaml.safe_dump(ALERT_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)
@@ -3746,7 +3747,7 @@ def test_phase6_spell_tail(server):
     import yaml
     packs = server.campaigns / "lantern_road" / "packs"
     packs.mkdir(exist_ok=True)
-    (packs / "fixture-tactics.yaml").write_text(yaml.safe_dump(TACTICS_PACK, sort_keys=False))
+    (packs / "fixture-tactics.yaml").write_text(yaml.safe_dump(TACTICS_PACK, sort_keys=False), encoding="utf-8", newline="\n")
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         dm, p1, p2 = open_table(browser, server)

@@ -41,11 +41,11 @@ def night(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     folder = campaigns_root / "vale"
     (folder / "book").mkdir()
-    (folder / "book" / "inn.md").write_text("---\nkind: place\n---\n# The Inn\nA warm room.\n")
-    (folder / "book" / "rats.md").write_text("---\nkind: quest\n---\n# Rats in the Cellar\nClear them out.\n")
-    (folder / "book" / "vault.md").write_text("---\nkind: place\n---\n# The Vault\nNot yet.\n")
+    (folder / "book" / "inn.md").write_text("---\nkind: place\n---\n# The Inn\nA warm room.\n", encoding="utf-8", newline="\n")
+    (folder / "book" / "rats.md").write_text("---\nkind: quest\n---\n# Rats in the Cellar\nClear them out.\n", encoding="utf-8", newline="\n")
+    (folder / "book" / "vault.md").write_text("---\nkind: place\n---\n# The Vault\nNot yet.\n", encoding="utf-8", newline="\n")
     (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
-                                          "book: book\nadvancement: xp\n")
+                                          "book: book\nadvancement: xp\n", encoding="utf-8", newline="\n")
     code = client.post(f"/api/campaigns/{cid}/invites", json={"role": "player"}, headers=auth(t["dm"])).json()["code"]
     from tests.dmsuite.conftest import register
     t["player2"] = register(client, code, "player2_user")
@@ -127,7 +127,7 @@ def test_recap_is_written_published_and_read(night, client, campaigns_root):
     assert client.put(url(cid, "/1/recap"), json={"text": "The goblins fled."},
                       headers=auth(t["player"])).status_code == 403
     assert client.put(url(cid, "/1/recap"), json={"text": "The goblins fled."}, headers=auth(t["dm"])).status_code == 200
-    assert (campaigns_root / "vale" / "sessions" / "1.recap.md").read_text() == "The goblins fled."
+    assert (campaigns_root / "vale" / "sessions" / "1.recap.md").read_text(encoding="utf-8") == "The goblins fled."
     gm = client.get(url(cid, "/1/recap"), headers=auth(t["dm"])).json()
     assert gm == {"text": "The goblins fled.", "published": False}
     assert client.get(url(cid, "/1/recap"), headers=auth(t["player"])).status_code == 404    # unpublished

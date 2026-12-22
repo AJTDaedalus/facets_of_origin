@@ -166,7 +166,7 @@ def test_in_world_date_comes_from_the_calendar(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     (campaigns_root / "vale" / "campaign.yaml").write_text(
         "title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
-        "calendar:\n  months: [{name: Thaw, days: 30}]\n  start: 1203-1-12\n")
+        "calendar:\n  months: [{name: Thaw, days: 30}]\n  start: 1203-1-12\n", encoding="utf-8", newline="\n")
     create(client, t, cid)
     s = client.post(url(cid, "/1/start"), headers=auth(t["dm"])).json()
     assert s["date_start"] == "1203-1-12"

@@ -100,7 +100,7 @@ def test_unknown_map_name_is_an_error(tmp_path):
 
 def test_missing_maps_block_is_a_clear_error(tmp_path):
     bad = tmp_path / "facts.yaml"
-    bad.write_text("version: 1\nfacts: []\n", encoding="utf-8")
+    bad.write_text("version: 1\nfacts: []\n", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="maps"):
         B.load_dims(bad)
 
@@ -109,7 +109,7 @@ def test_missing_dimension_is_a_clear_error(tmp_path):
     data = yaml.safe_load((MODULE / "facts.yaml").read_text(encoding="utf-8"))
     del data["maps"]["court"]["width"]
     bad = tmp_path / "facts.yaml"
-    bad.write_text(yaml.safe_dump(data), encoding="utf-8")
+    bad.write_text(yaml.safe_dump(data), encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="court.width"):
         B.load_dims(bad)
 
@@ -371,7 +371,7 @@ def test_missing_rails_block_is_a_clear_error(tmp_path):
     data = yaml.safe_load((MODULE / "facts.yaml").read_text(encoding="utf-8"))
     del data["maps"]["rails"]
     bad = tmp_path / "facts.yaml"
-    bad.write_text(yaml.safe_dump(data), encoding="utf-8")
+    bad.write_text(yaml.safe_dump(data), encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="rails.gallery"):
         B.load_dims(bad)
 

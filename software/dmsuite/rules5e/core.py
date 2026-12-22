@@ -16,7 +16,7 @@ ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
 
 @lru_cache(maxsize=None)
 def _srd(name: str) -> list:
-    return json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text())
+    return json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text(encoding="utf-8"))
 
 
 SKILLS = {s["index"]: s["ability_score"]["index"] for s in _srd("Skills")}

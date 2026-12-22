@@ -53,8 +53,8 @@ class TestSecretDoor:
         rec = {"map": header(**H), "steps": ROOM + [{"op": "secret_door", "wall": "w", "at": [5, 15]},
                                                     {"op": "door", "wall": "w", "at": [20, 5]}]}
         r = render_recipe(write_recipe(rec), out_dir=tmp_out)
-        d = json.loads(Path(r["dd2vtt"]).read_text())
-        m = json.loads(Path(r["meta"]).read_text())
+        d = json.loads(Path(r["dd2vtt"]).read_text(encoding="utf-8"))
+        m = json.loads(Path(r["meta"]).read_text(encoding="utf-8"))
         assert len(d["portals"]) == 1 and any(p["secret"] for p in m["portals"])
 
 
@@ -82,7 +82,7 @@ class TestEdgeErrors:
             Frame(parse_recipe({"map": header(width_ft=0.2, height_ft=10, px_per_square=10), "steps": []}).map)
 
     def test_include_must_be_a_mapping(self, write_recipe, tmp_path):
-        (tmp_path / "bad.yaml").write_text("- just\n- a list\n")
+        (tmp_path / "bad.yaml").write_text("- just\n- a list\n", encoding="utf-8", newline="\n")
         with pytest.raises(RecipeError, match="mapping"):
             load_recipe(write_recipe({"map": header(include=["bad.yaml"]), "steps": []}))
 
@@ -118,7 +118,7 @@ class TestMacroSeedOffset:
     STYLE = "macros:\n  speck:\n    params: {}\n    steps:\n      - {op: noise, out: n, scale: 5}\n"
 
     def test_seed_offset_reaches_the_macro_body(self, write_recipe, tmp_path):
-        (tmp_path / "s.yaml").write_text(self.STYLE)
+        (tmp_path / "s.yaml").write_text(self.STYLE, encoding="utf-8", newline="\n")
         a = load_recipe(write_recipe({"map": header(include=["s.yaml"]), "steps": [{"op": "speck"}]}, name="a.map.yaml"))
         b = load_recipe(write_recipe({"map": header(include=["s.yaml"]),
                                       "steps": [{"op": "speck", "seed_offset": 3}]}, name="b.map.yaml"))
@@ -128,7 +128,7 @@ class TestMacroSeedOffset:
 class TestFogAreasMeta:
     def test_declared_areas_reach_meta(self, write_recipe, tmp_out):
         rec = {"map": header(**H), "fog_areas": ["room"], "steps": ROOM}
-        m = json.loads(Path(render_recipe(write_recipe(rec), out_dir=tmp_out)["meta"]).read_text())
+        m = json.loads(Path(render_recipe(write_recipe(rec), out_dir=tmp_out)["meta"]).read_text(encoding="utf-8"))
         assert m["fog_areas"] == ["room"]
 
     def test_unknown_area_is_an_error(self, write_recipe, tmp_out):
@@ -294,11 +294,11 @@ class TestMacroOut:
     STYLE_OUT = "macros:\n  speck:\n    params: {out: n}\n    steps:\n      - {op: noise, out: '${out}', scale: 5}\n"
 
     def test_out_on_a_macro_that_ignores_it_is_an_error(self, write_recipe, tmp_path):
-        (tmp_path / "s.yaml").write_text(self.STYLE)
+        (tmp_path / "s.yaml").write_text(self.STYLE, encoding="utf-8", newline="\n")
         with pytest.raises(RecipeError, match="doesn't take 'out'"):
             load_recipe(write_recipe({"map": header(include=["s.yaml"]), "steps": [{"op": "speck", "out": "x"}]}))
 
     def test_out_on_a_macro_that_uses_it(self, write_recipe, tmp_path):
-        (tmp_path / "s.yaml").write_text(self.STYLE_OUT)
+        (tmp_path / "s.yaml").write_text(self.STYLE_OUT, encoding="utf-8", newline="\n")
         r = load_recipe(write_recipe({"map": header(include=["s.yaml"]), "steps": [{"op": "speck", "out": "x"}]}))
         assert r.steps[0].out == "x"

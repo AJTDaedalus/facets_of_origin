@@ -1,4 +1,5 @@
 """T5.1: map renders as a background job (DECISIONS P5-D1)."""
+import os
 import asyncio
 import shutil
 import sys
@@ -31,12 +32,12 @@ steps:
 # --- recipe paths -------------------------------------------------------------------------------------
 def test_recipes_lists_map_yaml_under_maps(tmp_path):
     (tmp_path / "maps" / "sub").mkdir(parents=True)
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
-    (tmp_path / "maps" / "sub" / "b.map.yml").write_text(SMALL)
-    (tmp_path / "maps" / "c.yaml").write_text(SMALL)                # not a recipe name
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
+    (tmp_path / "maps" / "sub" / "b.map.yml").write_text(SMALL, encoding="utf-8", newline="\n")
+    (tmp_path / "maps" / "c.yaml").write_text(SMALL, encoding="utf-8", newline="\n")                # not a recipe name
     (tmp_path / "maps" / ".hide").mkdir()
-    (tmp_path / "maps" / ".hide" / "d.map.yaml").write_text(SMALL)
-    (tmp_path / "e.map.yaml").write_text(SMALL)                     # outside maps/
+    (tmp_path / "maps" / ".hide" / "d.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
+    (tmp_path / "e.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")                     # outside maps/
     assert R.recipes(tmp_path) == ["maps/a.map.yaml", "maps/sub/b.map.yml"]
 
 
@@ -48,8 +49,8 @@ def test_recipes_with_no_maps_folder(tmp_path):
                                  "maps/x.yaml", "maps/missing.map.yaml", "", "notmaps/x.map.yaml", None, 5])
 def test_resolve_recipe_refuses(tmp_path, rel):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "x.map.yaml").write_text(SMALL)
-    (tmp_path / "maps" / "x.yaml").write_text(SMALL)
+    (tmp_path / "x.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
+    (tmp_path / "maps" / "x.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     with pytest.raises(FileNotFoundError):
         R.resolve_recipe(tmp_path, rel)
 
@@ -57,7 +58,7 @@ def test_resolve_recipe_refuses(tmp_path, rel):
 def test_resolve_recipe_refuses_a_link_out(tmp_path):
     (tmp_path / "maps").mkdir()
     out = tmp_path.parent / "outside.map.yaml"
-    out.write_text(SMALL)
+    out.write_text(SMALL, encoding="utf-8", newline="\n")
     (tmp_path / "maps" / "l.map.yaml").symlink_to(out)
     with pytest.raises(FileNotFoundError):
         R.resolve_recipe(tmp_path, "maps/l.map.yaml")
@@ -83,7 +84,7 @@ async def wait_all(q, cid, timeout=60):
 
 def test_queue_renders_a_recipe(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "tiny.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "tiny.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     seen = []
 
     async def go():
@@ -102,7 +103,7 @@ def test_queue_renders_a_recipe(tmp_path):
 
 def test_queue_reports_a_broken_recipe(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "bad.map.yaml").write_text("map: {title: x, width_ft: 10, height_ft: 10}\nsteps: [{op: no_such_op}]\n")
+    (tmp_path / "maps" / "bad.map.yaml").write_text("map: {title: x, width_ft: 10, height_ft: 10}\nsteps: [{op: no_such_op}]\n", encoding="utf-8", newline="\n")
 
     async def go():
         q = R.Renders(timeout=60, memory_mb=0)
@@ -126,7 +127,7 @@ def test_queue_runs_one_at_a_time_in_order(tmp_path):
                       on_change=lambda cid, j: order.append((j["path"], j["state"])))
         for n in ("a", "b", "c"):
             (tmp_path / "maps").mkdir(exist_ok=True)
-            (tmp_path / "maps" / f"{n}.map.yaml").write_text(SMALL)
+            (tmp_path / "maps" / f"{n}.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
             q.submit(1, tmp_path, f"maps/{n}.map.yaml", draft=True)
         running = [j for j in q.jobs(1) if j["state"] == "running"]
         await asyncio.sleep(0.1)
@@ -144,7 +145,7 @@ def test_queue_runs_one_at_a_time_in_order(tmp_path):
 
 def test_queue_refuses_a_second_render_of_the_same_recipe(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):
         return [sys.executable, "-c", "import time; time.sleep(0.5)"]
@@ -165,7 +166,7 @@ def test_queue_refuses_a_second_render_of_the_same_recipe(tmp_path):
 
 def test_queue_kills_a_render_past_the_time_limit(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):
         return [sys.executable, "-c", "import time; time.sleep(30)"]
@@ -184,7 +185,7 @@ def test_queue_kills_a_render_past_the_time_limit(tmp_path):
 
 def test_queue_keeps_a_bounded_history(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):
         return [sys.executable, "-c", "pass"]
@@ -201,7 +202,7 @@ def test_queue_keeps_a_bounded_history(tmp_path):
 
 def test_close_kills_a_running_render(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):
         return [sys.executable, "-c", "import time; time.sleep(30)"]
@@ -221,8 +222,8 @@ def test_close_kills_a_running_render(tmp_path):
 def recipes(world, campaigns_root):
     m = campaigns_root / "vale" / "maps"
     m.mkdir()
-    (m / "tiny.map.yaml").write_text(SMALL)
-    (m / "bad.map.yaml").write_text("map: {title: x, width_ft: 10, height_ft: 10}\nsteps: [{op: no_such_op}]\n")
+    (m / "tiny.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
+    (m / "bad.map.yaml").write_text("map: {title: x, width_ft: 10, height_ft: 10}\nsteps: [{op: no_such_op}]\n", encoding="utf-8", newline="\n")
     return world
 
 
@@ -277,9 +278,9 @@ def test_a_recipe_a_hair_newer_than_its_outputs_is_not_stale(tmp_path):
     import os
     (tmp_path / "maps" / "mapgen").mkdir(parents=True)
     recipe = tmp_path / "maps" / "tiny.map.yaml"
-    recipe.write_text(SMALL)
+    recipe.write_text(SMALL, encoding="utf-8", newline="\n")
     for p in R.outputs_for("maps/tiny.map.yaml").values():
-        (tmp_path / p).write_text("x")
+        (tmp_path / p).write_text("x", encoding="utf-8", newline="\n")
         os.utime(tmp_path / p, (1000.0, 1000.0))
     os.utime(recipe, (1000.02, 1000.02))
     from dmsuite.server.routes.maps import recipe_entry
@@ -342,9 +343,9 @@ def library(world, campaigns_root):
     import json
     m = campaigns_root / "vale" / "maps"
     (m / "mapgen").mkdir(parents=True)
-    (m / "mapgen" / "camp.dd2vtt").write_text(json.dumps(uvtt(cols=4, rows=3, ppg=100)))
+    (m / "mapgen" / "camp.dd2vtt").write_text(json.dumps(uvtt(cols=4, rows=3, ppg=100)), encoding="utf-8", newline="\n")
     (m / "plain.png").write_bytes(png(1200, 600))
-    (m / "broken.dd2vtt").write_text("{not json")
+    (m / "broken.dd2vtt").write_text("{not json", encoding="utf-8", newline="\n")
     (campaigns_root / "vale" / "outside.png").write_bytes(png())
     return world
 
@@ -402,7 +403,7 @@ def test_thumb_is_gm_only(client, library, role):
 @pytest.mark.parametrize("spelling", ["maps//a.map.yaml", "maps/./a.map.yaml", "maps/link.map.yaml"])
 def test_m5_one_recipe_has_one_spelling(tmp_path, spelling):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     (tmp_path / "maps" / "link.map.yaml").symlink_to(tmp_path / "maps" / "a.map.yaml")
 
     def cmd(recipe, out, draft):
@@ -419,10 +420,11 @@ def test_m5_one_recipe_has_one_spelling(tmp_path, spelling):
     run(go())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ends the process group, which Windows hasn't got")
 def test_m9_a_timeout_kills_the_renders_own_children(tmp_path):
     import os
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     pidfile = tmp_path / "grandchild.pid"
 
     def cmd(recipe, out, draft):
@@ -439,7 +441,7 @@ def test_m9_a_timeout_kills_the_renders_own_children(tmp_path):
         await q.close()
         return jobs
     assert run(go())[0]["state"] == "failed"
-    pid = int(pidfile.read_text())
+    pid = int(pidfile.read_text(encoding="utf-8"))
     for _ in range(50):
         try:
             os.kill(pid, 0)
@@ -453,9 +455,9 @@ def test_m9_a_timeout_kills_the_renders_own_children(tmp_path):
 
 def test_m12_a_failed_render_keeps_the_last_good_map(tmp_path):
     (tmp_path / "maps" / "mapgen").mkdir(parents=True)
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     old = tmp_path / "maps" / "mapgen" / "a.dd2vtt"
-    old.write_text("the last good map")
+    old.write_text("the last good map", encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):          # writes half a map into its output folder, then fails
         return [sys.executable, "-c", f"open({str(out / 'a.dd2vtt')!r}, 'w').write('half'); raise SystemExit(3)"]
@@ -467,13 +469,13 @@ def test_m12_a_failed_render_keeps_the_last_good_map(tmp_path):
         await q.close()
         return jobs
     assert run(go())[0]["state"] == "failed"
-    assert old.read_text() == "the last good map"
+    assert old.read_text(encoding="utf-8") == "the last good map"
     assert not [p for p in (tmp_path / "maps" / "mapgen").iterdir() if p.name.startswith(".render-")]
 
 
 def test_m10_errors_are_short_and_have_no_traceback_frames(tmp_path):
     (tmp_path / "maps").mkdir()
-    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL)
+    (tmp_path / "maps" / "a.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
 
     def cmd(recipe, out, draft):
         return [sys.executable, "-c", "import sys; sys.stdout.write('x' * 5_000_000); raise ValueError('boom')"]
@@ -493,15 +495,17 @@ def test_m11_recipes_stops_at_the_limit(tmp_path):
     (tmp_path / "maps" / "b").mkdir()
     for d in ("a", "b"):
         for i in range(3):
-            (tmp_path / "maps" / d / f"{i}.map.yaml").write_text(SMALL)
+            (tmp_path / "maps" / d / f"{i}.map.yaml").write_text(SMALL, encoding="utf-8", newline="\n")
     assert len(R.recipes(tmp_path, limit=2)) == 2
 
 
 def test_m4_the_default_command_sets_limits_in_the_child(tmp_path):
     cmd = R.default_command(tmp_path / "x.map.yaml", tmp_path, True, 512)
     assert cmd[1:4] == ["-m", "dmsuite.table.render_child", "512"] and cmd[-1] == "--draft"
+    if os.name == "nt":
+        return                                    # test_osdep runs into the limit on both
     import subprocess
     r = subprocess.run([sys.executable, "-c", "import resource\nfrom dmsuite.table.render_child import limits\n"
                         "limits(512)\nprint(resource.getrlimit(resource.RLIMIT_AS)[0])"],
-                       capture_output=True, text=True, cwd=str(R.SOFTWARE))
+                       capture_output=True, text=True, cwd=str(R.SOFTWARE), encoding="utf-8")
     assert r.stdout.strip() == str(512 * 1024 * 1024), r.stderr

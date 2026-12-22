@@ -15,7 +15,7 @@ def setup_two(client, campaigns_root, entries):
     dm = bootstrap(client)
     a = make_campaign(campaigns_root, "a")
     (a / "packs").mkdir()
-    (a / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": entries}))
+    (a / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": entries}), encoding="utf-8", newline="\n")
     b = make_campaign(campaigns_root, "b")
     ca = client.post("/api/campaigns", json={"folder": str(a)}, headers=auth(dm)).json()["id"]
     cb = client.post("/api/campaigns", json={"folder": str(b)}, headers=auth(dm)).json()["id"]
@@ -57,7 +57,7 @@ def test_unreadable_pack_file(client, campaigns_root):
     dm = bootstrap(client)
     a = make_campaign(campaigns_root, "a")
     (a / "packs").mkdir()
-    (a / "packs" / "broken.yaml").write_text("entries: [\n")
+    (a / "packs" / "broken.yaml").write_text("entries: [\n", encoding="utf-8", newline="\n")
     ca = client.post("/api/campaigns", json={"folder": str(a)}, headers=auth(dm)).json()["id"]
     packs = client.get(f"/api/campaigns/{ca}/packs", headers=auth(dm)).json()
     assert packs[0]["errors"] and client.get(f"/api/campaigns/{ca}/compendium?q=goblin", headers=auth(dm)).status_code == 200
@@ -67,7 +67,7 @@ def test_pack_changes_reload(client, campaigns_root):
     dm, ca, _, folder = setup_two(client, campaigns_root, [])
     assert client.get(f"/api/campaigns/{ca}/compendium?q=mist wraith", headers=auth(dm)).json() == []
     time.sleep(0.01)
-    (folder / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": [WRAITH]}))
+    (folder / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": "all", "entries": [WRAITH]}), encoding="utf-8", newline="\n")
     assert client.get(f"/api/campaigns/{ca}/compendium?q=mist wraith", headers=auth(dm)).json()[0]["slug"] == "mist-wraith"
 
 
@@ -77,7 +77,7 @@ def test_gm_writes_and_deletes_entries(world, client, campaigns_root):
     body = {"name": "Mist Wraith", "data": WRAITH["data"]}
     assert client.put(url, json=body, headers=auth(t["player"])).status_code == 403
     assert client.put(url, json=body, headers=auth(t["codm"])).status_code == 200
-    saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text())
+    saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text(encoding="utf-8"))
     assert saved["entries"][0]["slug"] == "mist-wraith"
     # a new pack is GM-only by default (review C5): the co-DM sees the entry, a player doesn't
     assert client.get(f"/api/campaigns/{cid}/compendium/monster/mist-wraith", headers=auth(t["codm"])).status_code == 200

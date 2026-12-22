@@ -109,7 +109,7 @@ class TestBestiaryBuild:
         ch = bdir / bb.CHAPTERS[0]
         text = ch.read_text(encoding="utf-8")
         text = bb.BLOCK.sub(lambda m: m.group(1) + m.group(3), text, count=1)
-        ch.write_text(text, encoding="utf-8")
+        ch.write_text(text, encoding="utf-8", newline="\n")
         (bdir / "Finding_Aids.md").unlink()
         changed = bb.build(write=True, bestiary_dir=bdir)
         assert bb.CHAPTERS[0] in changed and "Finding_Aids.md" in changed
@@ -155,7 +155,7 @@ class TestRenderStatline:
 
 class TestRenderPregen:
     def test_gifted_pregen(self, full):
-        fof = yaml.safe_load((REPO / "adventures/oraga_night/characters/andra.fof").read_text())
+        fof = yaml.safe_load((REPO / "adventures/oraga_night/characters/andra.fof").read_text(encoding="utf-8"))
         block = sc.render_pregen(fof, full)
         assert "**Lineage:** Orthaen — **gifted**" in block
         assert "Minor workings in Inscription" in block
@@ -163,18 +163,18 @@ class TestRenderPregen:
         assert "**Suggested agenda:**" in block
 
     def test_ungifted_pregen(self, full):
-        fof = yaml.safe_load((REPO / "adventures/oraga_night/characters/dassa.fof").read_text())
+        fof = yaml.safe_load((REPO / "adventures/oraga_night/characters/dassa.fof").read_text(encoding="utf-8"))
         assert "**Lineage:** Orthaen — ungifted" in sc.render_pregen(fof, full)
 
     def test_cast_caster_prints_magic(self, full):
-        fof = yaml.safe_load((REPO / "characters/Zahna.fof").read_text())
+        fof = yaml.safe_load((REPO / "characters/Zahna.fof").read_text(encoding="utf-8"))
         block = sc.render_pregen(fof, full)
         assert "**Magic:** Thaumaturgy (Mind) — Inscription" in block
         assert "**Signature workings:**" in block
         assert "**Lineage:** Human" in block
 
     def test_cast_warrior_weapon_die_includes_weapon_master(self, full):
-        fof = yaml.safe_load((REPO / "characters/Mordai.fof").read_text())
+        fof = yaml.safe_load((REPO / "characters/Mordai.fof").read_text(encoding="utf-8"))
         block = sc.render_pregen(fof, full)
         assert "Longsword (d10)" in block and "Weapon Master (blades)" in block
 
@@ -186,7 +186,7 @@ class TestRenderPregen:
 
 class TestSceneCardFill:
     def test_fill_both_kinds(self, full):
-        fof = yaml.safe_load((REPO / "characters/Mordai.fof").read_text())
+        fof = yaml.safe_load((REPO / "characters/Mordai.fof").read_text(encoding="utf-8"))
         text = ("<!-- statline: gob -->\n<!-- /statline -->\n"
                 "<!-- pregen: mordai -->\n<!-- /pregen -->\n")
         out, missing = sc.fill_text(text, {"gob": make_enemy(id="gob")}, {"mordai": fof}, full)
@@ -200,17 +200,17 @@ class TestSceneCardFill:
     def test_build_unknown_marker_exits(self, tmp_path):
         mod = tmp_path / "mod"
         mod.mkdir()
-        (mod / "cards.md").write_text("<!-- statline: nobody -->\n<!-- /statline -->\n")
+        (mod / "cards.md").write_text("<!-- statline: nobody -->\n<!-- /statline -->\n", encoding="utf-8", newline="\n")
         with pytest.raises(SystemExit):
             sc.build(write=False, adventures=tmp_path)
 
     def test_build_on_a_copy_then_clean(self, tmp_path):
         mod = tmp_path / "mod"
         mod.mkdir()
-        (mod / "cards.md").write_text("<!-- statline: chicken -->\n<!-- /statline -->\n")
+        (mod / "cards.md").write_text("<!-- statline: chicken -->\n<!-- /statline -->\n", encoding="utf-8", newline="\n")
         assert len(sc.build(write=True, adventures=tmp_path)) == 1
         assert sc.build(write=False, adventures=tmp_path) == []
-        assert "Chicken" in (mod / "cards.md").read_text()
+        assert "Chicken" in (mod / "cards.md").read_text(encoding="utf-8")
 
     def test_real_adventures_up_to_date(self):
         assert sc.build(write=False) == []
@@ -278,7 +278,7 @@ class TestToolboxFill:
 class TestToolboxBuild:
     def _setup(self, tmp_path, marker="reaction"):
         mm6 = tmp_path / "MM6.md"
-        mm6.write_text(f"# MM6\n\n<!-- table: {marker} -->\n<!-- /table -->\n")
+        mm6.write_text(f"# MM6\n\n<!-- table: {marker} -->\n<!-- /table -->\n", encoding="utf-8", newline="\n")
         tables = tmp_path / "tables.yaml"
         shutil.copy(tbx.TABLES_YAML, tables)
         return mm6, tables
@@ -288,7 +288,7 @@ class TestToolboxBuild:
         assert tbx.build(write=False, path=mm6, tables_path=tables) == ["MM6.md"]
         assert tbx.build(write=True, path=mm6, tables_path=tables) == ["MM6.md"]
         assert tbx.build(write=False, path=mm6, tables_path=tables) == []
-        assert "**Table MM6–1: Reaction**" in mm6.read_text()
+        assert "**Table MM6–1: Reaction**" in mm6.read_text(encoding="utf-8")
 
     def test_unknown_marker_raises(self, tmp_path):
         mm6, tables = self._setup(tmp_path, marker="no_such")

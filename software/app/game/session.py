@@ -133,7 +133,7 @@ class GameSession:
         fof_dict = character.to_fof(self.ruleset.module_refs(), self.id, ruleset=self.ruleset)
         path = self._character_dir / f"{player_name}.fof"
         try:
-            path.write_text(yaml.dump(fof_dict, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            path.write_text(yaml.dump(fof_dict, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
         except Exception as e:
             raise IOError(f"Failed to save character '{player_name}': {e}") from e
 

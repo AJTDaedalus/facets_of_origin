@@ -191,7 +191,7 @@ class TestRequire:
            "anchor": r"\*The east wing \(B9\)\*"}
 
     def _mod(self, tmp_path, text):
-        (tmp_path / "05_The_Longest_Night.md").write_text(text)
+        (tmp_path / "05_The_Longest_Night.md").write_text(text, encoding="utf-8", newline="\n")
         return F.check_module(tmp_path, facts(self.CHK))
 
     def test_hit_missing_reported_at_anchor(self, tmp_path):
@@ -204,7 +204,7 @@ class TestRequire:
         assert got == []
 
     def test_missing_file_is_not_a_hit(self, tmp_path):
-        (tmp_path / "04_The_Ball.md").write_text("Nothing here.\n")
+        (tmp_path / "04_The_Ball.md").write_text("Nothing here.\n", encoding="utf-8", newline="\n")
         assert F.check_module(tmp_path, facts(self.CHK)) == []
 
     def test_no_anchor_reports_line_one(self, tmp_path):
@@ -443,10 +443,10 @@ class TestRealModule:
 def mod(tmp_path):
     d = tmp_path / "m"
     d.mkdir()
-    (d / "02_The_World_and_the_Night.md").write_text("The palace staff is cut four-fold.\n")
+    (d / "02_The_World_and_the_Night.md").write_text("The palace staff is cut four-fold.\n", encoding="utf-8", newline="\n")
     (d / "facts.yaml").write_text(
         "version: 1\nfacts:\n  - id: household\n    truth: sixty\n    checks:\n"
-        "      - type: forbid\n        pattern: 'four-?fold'\n")
+        "      - type: forbid\n        pattern: 'four-?fold'\n", encoding="utf-8", newline="\n")
     return d
 
 
@@ -462,7 +462,7 @@ class TestCLI:
         assert "02_The_World_and_the_Night.md:1" in out and "four-fold" in out
 
     def test_default_exits_zero_when_clean(self, mod):
-        (mod / "02_The_World_and_the_Night.md").write_text("Cut by nearly two-thirds.\n")
+        (mod / "02_The_World_and_the_Night.md").write_text("Cut by nearly two-thirds.\n", encoding="utf-8", newline="\n")
         assert cli(mod) == 0
 
     def test_report_lists_counts_per_fact(self, mod, capsys):
@@ -472,20 +472,20 @@ class TestCLI:
 
     def test_baseline_then_check_passes(self, mod):
         assert cli(mod, "--baseline") == 0
-        data = json.loads((mod / "base.json").read_text())
+        data = json.loads((mod / "base.json").read_text(encoding="utf-8"))
         assert data["facts"]["household"]["02_The_World_and_the_Night.md"]["four-fold"] == 1
         assert cli(mod, "--check") == 0
 
     def test_check_fails_on_new_hit(self, mod, capsys):
         cli(mod, "--baseline")
         p = mod / "02_The_World_and_the_Night.md"
-        p.write_text(p.read_text() + "\nAnd fourfold again.\n")
+        p.write_text(p.read_text(encoding="utf-8") + "\nAnd fourfold again.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 1
         assert "NEW" in capsys.readouterr().out
 
     def test_check_passes_when_hits_go_down(self, mod):
         cli(mod, "--baseline")
-        (mod / "02_The_World_and_the_Night.md").write_text("Cut by nearly two-thirds.\n")
+        (mod / "02_The_World_and_the_Night.md").write_text("Cut by nearly two-thirds.\n", encoding="utf-8", newline="\n")
         assert cli(mod, "--check") == 0
 
     def test_check_without_baseline_errors(self, mod):
@@ -537,7 +537,7 @@ class TestRootAttendant:
 
     @staticmethod
     def _hits(facts, text, tmp_path):
-        (tmp_path / "10_Bestiary.md").write_text(text, encoding="utf-8")
+        (tmp_path / "10_Bestiary.md").write_text(text, encoding="utf-8", newline="\n")
         fact = next(f for f in facts if f["id"] == "root")
         return [h for c in fact["checks"] if c["type"] == "require"
                 for h in F._require(fact, c, tmp_path)]
@@ -565,7 +565,7 @@ class TestPolishReviewB:
 
     @staticmethod
     def _req(facts, fid, fname, text, tmp_path):
-        (tmp_path / fname).write_text(text, encoding="utf-8")
+        (tmp_path / fname).write_text(text, encoding="utf-8", newline="\n")
         fact = next(f for f in facts if f["id"] == fid)
         return [h for c in fact["checks"] if c["type"] == "require" and c["file"] == fname
                 for h in F._require(fact, c, tmp_path)]
@@ -731,7 +731,7 @@ class TestTP56QuietRooms:
 
     @staticmethod
     def _req(facts, fname, text, tmp_path, file_key=None):
-        (tmp_path / fname).write_text(text, encoding="utf-8")
+        (tmp_path / fname).write_text(text, encoding="utf-8", newline="\n")
         fact = next(f for f in facts if f["id"] == "tp56_quiet_rooms")
         key = file_key or fname
         checks = [c for c in fact["checks"] if c["type"] == "require" and c["file"] == key]

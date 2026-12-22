@@ -31,7 +31,7 @@ def test_build_save_read_delete(world, client, campaigns_root):
     assert e["total_xp"] == 6 * 50 + 200 and e["party_levels"] == [3, 3, 3]
     assert e["budget"] == {"low": 450, "moderate": 675, "high": 1200} and e["rating"] == "low"
     assert [m["name"] for m in e["monsters"]] == ["Goblin", "Bugbear"]
-    saved = yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford-ambush.yaml").read_text())
+    saved = yaml.safe_load((campaigns_root / "vale" / "encounters" / "ford-ambush.yaml").read_text(encoding="utf-8"))
     assert saved["monsters"][0] == {"slug": "goblin", "count": 6}
     assert [x["slug"] for x in client.get(f"/api/campaigns/{cid}/encounters", headers=auth(t["dm"])).json()] == ["ford-ambush"]
     assert client.get(f"/api/campaigns/{cid}/encounters", headers=auth(t["player"])).status_code == 403
@@ -74,7 +74,7 @@ def test_pack_monsters_count(world, client, campaigns_root):
     d = campaigns_root / "vale" / "packs"
     d.mkdir()
     (d / "prep.yaml").write_text(yaml.safe_dump({"pack": "prep", "entries": [
-        {"kind": "monster", "slug": "mist-wraith", "name": "Mist Wraith", "data": {"challenge_rating": 3, "xp": 700}}]}))
+        {"kind": "monster", "slug": "mist-wraith", "name": "Mist Wraith", "data": {"challenge_rating": 3, "xp": 700}}]}), encoding="utf-8", newline="\n")
     client.put(f"/api/campaigns/{cid}/encounters/w", json={"name": "W", "monsters": [{"slug": "mist-wraith", "count": 2}],
                                                           "party_levels": [3]}, headers=auth(t["dm"]))
     assert client.get(f"/api/campaigns/{cid}/encounters/w", headers=auth(t["dm"])).json()["total_xp"] == 1400
@@ -84,6 +84,6 @@ def test_broken_encounter_file_is_reported(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     d = campaigns_root / "vale" / "encounters"
     d.mkdir()
-    (d / "bad.yaml").write_text("monsters: [\n")
+    (d / "bad.yaml").write_text("monsters: [\n", encoding="utf-8", newline="\n")
     rows = client.get(f"/api/campaigns/{cid}/encounters", headers=auth(t["dm"])).json()
     assert rows[0]["slug"] == "bad" and rows[0]["error"]

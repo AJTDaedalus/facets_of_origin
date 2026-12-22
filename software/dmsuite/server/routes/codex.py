@@ -58,7 +58,7 @@ def build(app) -> APIRouter:
         if c is None:
             raise HTTPException(404, "no such campaign")
         try:
-            meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text()) or {}
+            meta = yaml.safe_load((Path(c.folder) / "campaign.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeDecodeError, RecursionError, yaml.YAMLError):    # review R4
             meta = {}
         return meta if isinstance(meta, dict) else {}
@@ -70,7 +70,7 @@ def build(app) -> APIRouter:
             raise HTTPException(404, "no such campaign")
         folder = Path(c.folder)
         try:
-            meta = yaml.safe_load((folder / "campaign.yaml").read_text()) or {}
+            meta = yaml.safe_load((folder / "campaign.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             meta = {}
         rel = meta.get("book")

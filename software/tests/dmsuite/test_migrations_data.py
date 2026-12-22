@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 
+from dmsuite import osdep
 from dmsuite.storage.db import MIGRATIONS, Database
 
 WALLS = {"walls": [[[0, 0], [5, 0]], [[5, 0], [5, 4]]], "doors": [], "lights": [{"x": 2, "y": 2, "radius": 20}]}
@@ -129,7 +130,7 @@ def test_an_upgrade_backs_the_database_up_first(tmp_path):
     db.migrate()
     backups = sorted(tmp_path.glob("x.db.before-*"))
     assert [b.name for b in backups] == ["x.db.before-0014"]
-    assert oct(backups[0].stat().st_mode & 0o777) == "0o600"
+    assert osdep.WINDOWS or oct(backups[0].stat().st_mode & 0o777) == "0o600"
     assert len(snapshot(backups[0])["token"]) == 2
     db.migrate()                                                      # nothing to upgrade: no second copy
     assert sorted(tmp_path.glob("x.db.before-*")) == backups

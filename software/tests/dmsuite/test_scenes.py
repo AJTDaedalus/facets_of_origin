@@ -29,9 +29,9 @@ def uvtt(cols=2, rows=1.5, ppg=70, image=None, **extra) -> dict:
 def maps(world, campaigns_root):
     m = campaigns_root / "vale" / "maps"
     (m / "mapgen").mkdir(parents=True)
-    (m / "mapgen" / "camp.dd2vtt").write_text(json.dumps(uvtt()))
+    (m / "mapgen" / "camp.dd2vtt").write_text(json.dumps(uvtt()), encoding="utf-8", newline="\n")
     (m / "plain.png").write_bytes(png(280, 210))
-    (m / "broken.dd2vtt").write_text("{not json")
+    (m / "broken.dd2vtt").write_text("{not json", encoding="utf-8", newline="\n")
     (m / ".hidden").mkdir()
     (m / ".hidden" / "x.png").write_bytes(png())
     (campaigns_root / "vale" / "outside.png").write_bytes(png())

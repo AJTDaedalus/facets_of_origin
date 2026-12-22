@@ -112,7 +112,7 @@ def test_d_percent_and_2d6_headers():
 def test_srd_madness_tables_are_rollable():
     from pathlib import Path
     import json
-    rules = json.loads((Path(RT.__file__).resolve().parents[1] / "compendium" / "srd51" / "5e-SRD-Rules.json").read_text())
+    rules = json.loads((Path(RT.__file__).resolve().parents[1] / "compendium" / "srd51" / "5e-SRD-Rules.json").read_text(encoding="utf-8"))
     desc = next(r["desc"] for r in rules if r["name"] == "Madness Effects")
     ts = RT.from_markdown(desc, "srd/madness-effects", "Madness Effects", "srd")
     assert [t.name for t in ts] == ["Short-Term Madness", "Long-Term Madness", "Indefinite Madness"]
@@ -215,6 +215,7 @@ def test_rolling_a_broken_or_unknown_table_raises():
 
 # --- review fixes (docs/REVIEW_dmsuite_p4_screen.md) ----------------------------------------------------
 
+@pytest.mark.timing
 def test_r2_wide_fan_out_is_capped():
     import time
     ts = [RT.from_yaml({"die": "pick", "entries": [" ".join(["{{table:t%d}}" % (i + 1)] * 20)]}, f"pack/t{i}")
@@ -233,6 +234,7 @@ def test_r2_inline_dice_are_capped():
     assert r["text"].count("[[1d4]]") == 100 - RT.MAX_INLINE and any("inline dice" in p for p in r["problems"])
 
 
+@pytest.mark.timing
 def test_r3_a_long_heading_line_is_fast():
     import time
     text = "# a" + " " * 5000 + "x\n\n| d2 | x |\n|-|-|\n| 1-2 | y |\n"

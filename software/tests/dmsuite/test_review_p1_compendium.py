@@ -15,7 +15,7 @@ def pack_campaign(client, campaigns_root, entries, audience="all", slug="a"):
     folder = make_campaign(campaigns_root, slug)
     (folder / "packs").mkdir()
     (folder / "packs" / "homebrew.yaml").write_text(yaml.safe_dump({"pack": "homebrew", "audience": audience,
-                                                                     "entries": entries}))
+                                                                     "entries": entries}), encoding="utf-8", newline="\n")
     return dm, folder
 
 
@@ -23,7 +23,7 @@ def test_c1_bad_fields_become_entry_errors_not_500s(client, campaigns_root):
     bad = [{"kind": "monster", "slug": "bad", "name": "Bad", "data": {"challenge_rating": "lots"}},
            {"kind": "spell", "slug": "odd", "name": "Odd", "data": {"school": "evocation", "level": "x"}}]
     dm, folder = pack_campaign(client, campaigns_root, [WRAITH] + bad)
-    (folder / "packs" / "dated.yaml").write_text("pack: dated\nentries:\n  - {kind: rule, slug: d, name: D, data: {found: 2020-01-01}}\n")
+    (folder / "packs" / "dated.yaml").write_text("pack: dated\nentries:\n  - {kind: rule, slug: d, name: D, data: {found: 2020-01-01}}\n", encoding="utf-8", newline="\n")
     cid = client.post("/api/campaigns", json={"folder": str(folder)}, headers=auth(dm)).json()["id"]
     assert client.get(f"/api/campaigns/{cid}/compendium?q=goblin", headers=auth(dm)).status_code == 200
     packs = client.get(f"/api/campaigns/{cid}/packs", headers=auth(dm)).json()
@@ -44,7 +44,7 @@ def test_c3_reload_is_atomic():
     goblin = {"kind": "monster", "slug": "goblin", "name": "Goblin", "data": {"challenge_rating": 1}}
     filler = [{"kind": "rule", "slug": f"r{i}", "name": f"Rule {i}", "data": {"desc": "x"}} for i in range(300)]
     pf = folder / "packs" / "p.yaml"
-    pf.write_text(yaml.safe_dump({"pack": "p", "audience": "all", "entries": [goblin] + filler}))
+    pf.write_text(yaml.safe_dump({"pack": "p", "audience": "all", "entries": [goblin] + filler}), encoding="utf-8", newline="\n")
     store.ensure(1, folder)
     stop, wrong = False, []
 
@@ -81,7 +81,7 @@ def test_c4_concurrent_writes_keep_every_entry(world, client, campaigns_root):
     threads = [threading.Thread(target=put, args=(i,)) for i in range(20)]
     [th.start() for th in threads]
     [th.join() for th in threads]
-    saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text())
+    saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text(encoding="utf-8"))
     assert errors == [] and len(saved["entries"]) == 20
 
 
@@ -94,10 +94,10 @@ def test_c5_packs_are_gm_only_unless_marked_for_all(world, client, campaigns_roo
         assert client.get(f"/api/campaigns/{cid}/compendium/monster/final-boss", headers=auth(t[role])).status_code == 404
     assert client.get(f"/api/campaigns/{cid}/compendium?q=final boss", headers=auth(t["codm"])).json()[0]["slug"] == "final-boss"
     path = campaigns_root / "vale" / "packs" / "secret.yaml"
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert doc["audience"] == "gm"
     doc["audience"] = "all"
-    path.write_text(yaml.safe_dump(doc))
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
     os.utime(path, ns=(10**18, 10**18))
     assert client.get(f"/api/campaigns/{cid}/compendium?q=final boss", headers=auth(t["player"])).json()[0]["slug"] == "final-boss"
 
@@ -133,14 +133,14 @@ def test_c10_broken_or_odd_files(world, client, campaigns_root):
     packs = campaigns_root / "vale" / "packs"
     packs.mkdir(exist_ok=True)
     (packs / "dir.yaml").mkdir()
-    (packs / "broken.yaml").write_text("entries: [\n")
-    (packs / "listy.yaml").write_text("- precious\n- list\n")
+    (packs / "broken.yaml").write_text("entries: [\n", encoding="utf-8", newline="\n")
+    (packs / "listy.yaml").write_text("- precious\n- list\n", encoding="utf-8", newline="\n")
     assert client.get(f"/api/campaigns/{cid}/compendium?q=goblin", headers=auth(t["dm"])).status_code == 200
     for name in ("broken", "listy"):
         r = client.put(f"/api/campaigns/{cid}/packs/{name}/entries/monster/x", json={"name": "X", "data": {}},
                        headers=auth(t["dm"]))
         assert r.status_code == 409
-    assert (packs / "listy.yaml").read_text() == "- precious\n- list\n"
+    assert (packs / "listy.yaml").read_text(encoding="utf-8") == "- precious\n- list\n"
 
 
 def test_c11_trailing_newlines_refused(world, client):

@@ -20,7 +20,7 @@ def build() -> Path:
     data = json.dumps(flow, ensure_ascii=False).replace("</", "<\\/")
     page = (HERE / "flow_page.template.html").read_text(encoding="utf-8")
     out = HERE / "oraga_night_flow.html"
-    out.write_text(page.replace("/*FLOW_DATA*/null", data), encoding="utf-8")
+    out.write_text(page.replace("/*FLOW_DATA*/null", data), encoding="utf-8", newline="\n")
     return out
 
 

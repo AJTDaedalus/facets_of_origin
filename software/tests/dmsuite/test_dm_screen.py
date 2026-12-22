@@ -47,15 +47,15 @@ def test_rules_need_a_login(client):
 def tables(world, campaigns_root):
     folder = campaigns_root / "vale"
     (folder / "tables" / "names").mkdir(parents=True)
-    (folder / "tables" / "names" / "dwarf.yaml").write_text("name: Dwarf names\ndie: pick\nentries: [Dain]\n")
+    (folder / "tables" / "names" / "dwarf.yaml").write_text("name: Dwarf names\ndie: pick\nentries: [Dain]\n", encoding="utf-8", newline="\n")
     (folder / "tables" / "weather.yaml").write_text(
-        "name: Moor weather\ndie: d4\nentries:\n- {range: 1-4, text: 'Fog, {{table:names/dwarf}} says'}\n")
-    (folder / "tables" / "broken.yaml").write_text("die: [\n")
+        "name: Moor weather\ndie: d4\nentries:\n- {range: 1-4, text: 'Fog, {{table:names/dwarf}} says'}\n", encoding="utf-8", newline="\n")
+    (folder / "tables" / "broken.yaml").write_text("die: [\n", encoding="utf-8", newline="\n")
     (folder / "book").mkdir()
     (folder / "book" / "omens.md").write_text("# Omens\n\n| d2 | Omen |\n|-|-|\n| 1-2 | A crow |\n\n"
-                                              ":::secret\n## Hidden\n| d2 | x |\n|-|-|\n| 1-2 | Doom |\n:::\n")
+                                              ":::secret\n## Hidden\n| d2 | x |\n|-|-|\n| 1-2 | Doom |\n:::\n", encoding="utf-8", newline="\n")
     (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
-                                          "book: book\nweather_table: Moor weather\n")
+                                          "book: book\nweather_table: Moor weather\n", encoding="utf-8", newline="\n")
     return world
 
 
@@ -140,7 +140,7 @@ def test_pack_tables_folder_leading_out_is_ignored(tables, client, tmp_path, cam
     t, cid = tables["tokens"], tables["cid"]
     outside = tmp_path / "out"
     outside.mkdir()
-    (outside / "leak.yaml").write_text("die: pick\nentries: [secret]\n")
+    (outside / "leak.yaml").write_text("die: pick\nentries: [secret]\n", encoding="utf-8", newline="\n")
     os.symlink(outside, campaigns_root / "vale" / "tables" / "linked")
     os.symlink(outside / "leak.yaml", campaigns_root / "vale" / "tables" / "file.yaml")
     ids = [r["id"] for r in client.get(turl(cid), headers=auth(t["dm"])).json()]
@@ -151,7 +151,7 @@ def test_an_edited_pack_table_is_read_again(tables, client, campaigns_root):
     t, cid = tables["tokens"], tables["cid"]
     f = campaigns_root / "vale" / "tables" / "names" / "dwarf.yaml"
     client.post(turl(cid, "/roll"), json={"id": "pack/names/dwarf"}, headers=auth(t["dm"]))
-    f.write_text("name: Dwarf names\ndie: pick\nentries: [Thorin]\n")
+    f.write_text("name: Dwarf names\ndie: pick\nentries: [Thorin]\n", encoding="utf-8", newline="\n")
     import os
     import time
     os.utime(f, (time.time() + 5, time.time() + 5))
@@ -173,7 +173,7 @@ def odd(world, campaigns_root):
     (campaigns_root / "vale" / "campaign.yaml").write_text(
         "title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
         "calendar:\n  months: [{name: Thaw, days: 3}, {name: Bloom, days: 2}]\n  start: 1203-2-2\n"
-        "  start_time: '22:30'\n")
+        "  start_time: '22:30'\n", encoding="utf-8", newline="\n")
     return world
 
 
@@ -243,7 +243,7 @@ def test_weather_roll_without_a_table(world, client, campaigns_root):
     t, cid = world["tokens"], world["cid"]
     assert client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"])).status_code == 409
     (campaigns_root / "vale" / "campaign.yaml").write_text(
-        "title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nweather_table: Nothing Here\n")
+        "title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\nweather_table: Nothing Here\n", encoding="utf-8", newline="\n")
     r = client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"]))
     assert r.status_code == 409 and "Nothing Here" in r.json()["detail"]
 
@@ -267,7 +267,7 @@ def test_clear_weather(world, client):
 def test_r1_a_shown_roll_gives_players_only_the_result(tables, client, campaigns_root):
     t, cid = tables["tokens"], tables["cid"]
     (campaigns_root / "vale" / "tables" / "plot.yaml").write_text(
-        "die: pick\nentries: ['{{table:Secret Ambush Plans}} {{table:names/dwarf}} [[1d99999]]']\n")
+        "die: pick\nentries: ['{{table:Secret Ambush Plans}} {{table:names/dwarf}} [[1d99999]]']\n", encoding="utf-8", newline="\n")
     r = client.post(turl(cid, "/roll"), json={"id": "pack/plot", "show": True}, headers=auth(t["dm"])).json()
     assert r["problems"] and r["nested"]                    # the GM's answer keeps them
     got = [e for e in events(client, t, cid, "player") if e["type"] == "rolltable.rolled"]
@@ -277,7 +277,7 @@ def test_r1_a_shown_roll_gives_players_only_the_result(tables, client, campaigns
 
 def test_r4_a_deeply_nested_yaml_file_is_reported(tables, client, campaigns_root):
     t, cid = tables["tokens"], tables["cid"]
-    (campaigns_root / "vale" / "tables" / "deep.yaml").write_text("[" * 100000)
+    (campaigns_root / "vale" / "tables" / "deep.yaml").write_text("[" * 100000, encoding="utf-8", newline="\n")
     rows = {r["id"]: r for r in client.get(turl(cid), headers=auth(t["dm"])).json()}
     assert not rows["pack/deep"]["ok"] and rows["pack/deep"]["problems"]
     assert client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"])).status_code == 200
@@ -293,9 +293,9 @@ def test_r6_weather_that_lands_on_a_gap_isnt_published(world, client, campaigns_
     t, cid = world["tokens"], world["cid"]
     folder = campaigns_root / "vale"
     (folder / "tables").mkdir()
-    (folder / "tables" / "w.yaml").write_text("name: W\ndie: d6\nentries: [{range: '1', text: Sun}]\n")
+    (folder / "tables" / "w.yaml").write_text("name: W\ndie: d6\nentries: [{range: '1', text: Sun}]\n", encoding="utf-8", newline="\n")
     (folder / "campaign.yaml").write_text("title: The Vale\nslug: vale\nsystem: dnd5e-2014\nprivate: true\n"
-                                          "weather_table: W\n")
+                                          "weather_table: W\n", encoding="utf-8", newline="\n")
     codes = {client.post(f"/api/campaigns/{cid}/weather", json={"roll": True}, headers=auth(t["dm"])).status_code
              for _ in range(40)}
     assert codes == {200, 409}

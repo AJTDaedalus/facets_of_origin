@@ -521,7 +521,7 @@ def write_report(results, args):
     w("*This work includes material from the System Reference Document 5.2.1 (\"SRD 5.2.1\") by "
       "Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd, licensed under CC BY "
       "4.0.*")
-    REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def target_misses(e, t):
@@ -683,7 +683,7 @@ def write_yaml(results):
         "encounter_adjustments": _y.safe_dump({"encounter_adjustments": adj}, sort_keys=False, width=100),
         "monster_threat": _y.safe_dump({"monster_threat": mt}, sort_keys=False, width=100),
     }
-    YAML.write_text(splice_blocks(text, blocks), encoding="utf-8")
+    YAML.write_text(splice_blocks(text, blocks), encoding="utf-8", newline="\n")
 
 
 def findings(results):
@@ -716,12 +716,12 @@ def cmd_all(a):
     model = cmd_encounters(a, results)
     adjustments(results)
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
-    RESULTS.write_text(json.dumps(results, indent=1, default=str))
+    RESULTS.write_text(json.dumps(results, indent=1, default=str), encoding="utf-8", newline="\n")
     if not a.skip_balance:
         cmd_balance(a, results, model)
         results["band"] = band_verdicts(results)
     results["findings"] = findings(results)
-    RESULTS.write_text(json.dumps(results, indent=1, default=str))
+    RESULTS.write_text(json.dumps(results, indent=1, default=str), encoding="utf-8", newline="\n")
     write_report(results, a)
     if a.write:
         write_yaml(results)
@@ -729,7 +729,7 @@ def cmd_all(a):
 
 
 def cmd_report(a):
-    results = json.loads(RESULTS.read_text())
+    results = json.loads(RESULTS.read_text(encoding="utf-8"))
     results["fits"] = {k: {int(L): v for L, v in d.items()} for k, d in results["fits"].items()}
     if "pi" in results:
         results["band"] = band_verdicts(results)
@@ -763,11 +763,11 @@ def main(argv=None):
             a.skip_balance = True
         cmd_all(a)
     elif a.cmd == "balance":
-        results = json.loads(RESULTS.read_text())
+        results = json.loads(RESULTS.read_text(encoding="utf-8"))
         results["fits"] = {k: {int(L): v for L, v in d.items()} for k, d in results["fits"].items()}
         cmd_balance(a, results)
         results["band"] = band_verdicts(results)
-        RESULTS.write_text(json.dumps(results, indent=1, default=str))
+        RESULTS.write_text(json.dumps(results, indent=1, default=str), encoding="utf-8", newline="\n")
         write_report(results, a)
     elif a.cmd == "report":
         cmd_report(a)

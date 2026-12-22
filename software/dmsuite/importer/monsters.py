@@ -43,7 +43,7 @@ NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "fiv
 
 @lru_cache(maxsize=None)
 def _srd(name: str) -> dict:
-    return {x["index"]: x for x in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text())}
+    return {x["index"]: x for x in json.loads((DATA_DIR / f"5e-SRD-{name}.json").read_text(encoding="utf-8"))}
 
 
 def _skills() -> dict:

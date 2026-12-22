@@ -20,7 +20,7 @@ def _hits(facts, fid, text, fname):
 
 
 def _req(facts, fid, fname, text, tmp_path):
-    (tmp_path / fname).write_text(text, encoding="utf-8")
+    (tmp_path / fname).write_text(text, encoding="utf-8", newline="\n")
     fact = next(f for f in facts if f["id"] == fid)
     checks = [c for c in fact["checks"] if c["type"] == "require" and c["file"] == fname]
     assert checks, f"{fid} has no require on {fname}"

@@ -13,6 +13,21 @@ pip install -r requirements.txt
 python -m dmsuite serve                           # http://127.0.0.1:8100
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+cd software
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cd dmsuite\web; npm ci; npm run build; cd ..\..
+python -m dmsuite serve
+```
+
+The importer needs `pdftotext` (Poppler) on the PATH, and map lettering uses the DejaVu Serif fonts when they're
+installed. Write paths in `.env` with forward slashes (`E:/campaigns`). Windows has no Unix file permissions,
+so the database and the backups are as private as the folder you keep them in.
+
 Settings come from `DMSUITE_*` environment variables or a `.env` file in `software/`:
 
 ```ini
@@ -58,6 +73,8 @@ domain, `cloudflared tunnel --url http://127.0.0.1:8100` prints a temporary `try
 
 ```bash
 cd software && python -m dmsuite check      # frontend checks and build, pytest, and the browser flow
+python -m dmsuite check --jobs 6                 # the same tests, six files at a time
+python -m dmsuite check --jobs 6 --no-timing     # without the time limits, on a busy machine
 ```
 
 ## Ambient audio

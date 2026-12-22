@@ -196,6 +196,7 @@ def test_r8_malformed_inputs(world, client):
 
 
 # R10 -------------------------------------------------------------------------------------------
+@pytest.mark.timing
 async def test_r10_a_stalled_connection_does_not_block_others():
     from dmsuite.server.ws import Conn, Hub
     from dmsuite.table.events import Viewer
@@ -245,7 +246,7 @@ def test_r12_available_skips_symlinks_out_of_the_root(client, campaigns_root, tm
     dm = bootstrap(client)
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (outside / "campaign.yaml").write_text("title: Hidden\nslug: hidden\nprivate: true\n")
+    (outside / "campaign.yaml").write_text("title: Hidden\nslug: hidden\nprivate: true\n", encoding="utf-8", newline="\n")
     (campaigns_root / "link").symlink_to(outside)
     assert all(f["slug"] != "hidden" for f in client.get("/api/campaigns/available", headers=auth(dm)).json())
 

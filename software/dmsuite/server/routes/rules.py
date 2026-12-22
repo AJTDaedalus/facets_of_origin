@@ -17,7 +17,7 @@ def _text(desc) -> str:
 def load() -> list[dict]:
     out = []
     for fname, kind in (("5e-SRD-Rules.json", "rule"), ("5e-SRD-Conditions.json", "condition")):
-        for d in json.loads((DATA_DIR / fname).read_text()):
+        for d in json.loads((DATA_DIR / fname).read_text(encoding="utf-8")):
             parent = d.get("parent")
             out.append({"kind": kind, "slug": d["index"], "name": d["name"], "text": _text(d.get("desc")),
                         "parent": parent.get("name") if isinstance(parent, dict) else None})

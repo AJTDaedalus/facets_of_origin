@@ -16,12 +16,12 @@ def test_every_file_present_and_matching_its_recorded_hash():
 
 
 def test_source_records_commit_and_attribution():
-    text = (DATA_DIR / "SOURCE.md").read_text()
+    text = (DATA_DIR / "SOURCE.md").read_text(encoding="utf-8")
     assert re.search(r"commit `[0-9a-f]{40}`", text)
     assert "System Reference Document 5.1" in text and ATTRIBUTION in text
 
 
 def test_files_parse_and_have_content():
-    counts = {name: len(json.loads((DATA_DIR / name).read_text())) for name in FILES}
+    counts = {name: len(json.loads((DATA_DIR / name).read_text(encoding="utf-8"))) for name in FILES}
     assert counts["5e-SRD-Monsters.json"] > 300 and counts["5e-SRD-Spells.json"] > 300
     assert counts["5e-SRD-Conditions.json"] == 15

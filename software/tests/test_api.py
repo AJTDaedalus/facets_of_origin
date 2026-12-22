@@ -635,7 +635,7 @@ class TestCharacterUpload:
         session_id = active_session["session_id"]
         path = Path(__file__).parent.parent.parent / "characters" / "Mordai.fof"
         resp = client.post("/api/characters/upload",
-                           json={"session_id": session_id, "fof_yaml": path.read_text()},
+                           json={"session_id": session_id, "fof_yaml": path.read_text(encoding="utf-8")},
                            headers=mm_headers)
         assert resp.status_code == 200, resp.text
         assert resp.json()["character"]["derived"]["hp_max"] == 16

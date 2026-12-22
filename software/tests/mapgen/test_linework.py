@@ -145,7 +145,7 @@ STYLE_FILE = Path(__file__).resolve().parents[2] / "mapgen" / "styles" / "inked_
 
 
 def styled(steps, **h):
-    store, e = run(steps, style=yaml.safe_load(STYLE_FILE.read_text()), **dict(H, **h))
+    store, e = run(steps, style=yaml.safe_load(STYLE_FILE.read_text(encoding="utf-8")), **dict(H, **h))
     return store.get("canvas").data
 
 
@@ -183,11 +183,11 @@ class TestMacroParams:
     def test_unknown_macro_param_is_an_error(self):
         with pytest.raises(RecipeError, match="doesn't take"):
             parse_recipe({"map": header(), "steps": [{"op": "finish", "floor": "x"}]},
-                         style=Style(**yaml.safe_load(STYLE_FILE.read_text())))
+                         style=Style(**yaml.safe_load(STYLE_FILE.read_text(encoding="utf-8"))))
 
     def test_declared_params_are_fine(self):
         r = parse_recipe({"map": header(), "steps": [{"op": "stream", "points": [[0, 0], [5, 5]], "bank": 0.5}]},
-                         style=Style(**yaml.safe_load(STYLE_FILE.read_text())))
+                         style=Style(**yaml.safe_load(STYLE_FILE.read_text(encoding="utf-8"))))
         assert any(s.op == "shade_lines" and s.params()["length"] == 0.5 for s in r.steps)
 
 
@@ -197,8 +197,8 @@ class TestCookbookSnippets:
     def test_cookbook_steps_parse(self):
         import re
         book = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "build-map" / "references" / "cookbook.md"
-        style = Style(**yaml.safe_load(STYLE_FILE.read_text()))
-        lines = [l.strip()[2:] for l in book.read_text().splitlines()
+        style = Style(**yaml.safe_load(STYLE_FILE.read_text(encoding="utf-8")))
+        lines = [l.strip()[2:] for l in book.read_text(encoding="utf-8").splitlines()
                  if re.match(r"^\s+- \{op: ", l) and "..." not in l and "[x, y]" not in l]
         assert len(lines) > 15
         for line in lines:
@@ -207,7 +207,7 @@ class TestCookbookSnippets:
 
     def test_bank_spacing_is_a_param(self):
         r = parse_recipe({"map": header(), "steps": [{"op": "stream", "points": [[0, 0], [5, 5]], "bank_spacing": 2.0}]},
-                         style=Style(**yaml.safe_load(STYLE_FILE.read_text())))
+                         style=Style(**yaml.safe_load(STYLE_FILE.read_text(encoding="utf-8"))))
         assert any(s.op == "shade_lines" and s.params()["spacing"] == 2.0 for s in r.steps)
 
     def test_bushes_still_rotate(self):

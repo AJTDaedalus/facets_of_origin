@@ -107,7 +107,7 @@ def load(cache: Path) -> list:
     if not cache.exists():
         with urllib.request.urlopen(URL, timeout=120) as r:  # noqa: S310 (fixed https URL)
             cache.write_bytes(r.read())
-    return json.loads(cache.read_text())["results"]
+    return json.loads(cache.read_text(encoding="utf-8"))["results"]
 
 
 def parse_damage(desc: str):
@@ -206,7 +206,7 @@ def main(argv=None) -> int:
     a.out.write_text("# Generated — do not edit. See software/tools/build_srd_monsters.py\n"
                      "# Includes material from the System Reference Document 5.2.1 by Wizards of\n"
                      "# the Coast LLC, licensed CC BY 4.0.\n"
-                     + yaml.safe_dump(data, sort_keys=False, width=100), encoding="utf-8")
+                     + yaml.safe_dump(data, sort_keys=False, width=100), encoding="utf-8", newline="\n")
     print(f"wrote {len(data['monsters'])} monsters to {a.out}")
     return 0
 

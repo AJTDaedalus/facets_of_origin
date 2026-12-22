@@ -13,7 +13,7 @@ import pytest
 from dmsuite import backup as B
 from dmsuite.server.config import REPO_ROOT, Settings
 from dmsuite.storage.db import Database
-from tests.dmsuite.conftest import auth
+from tests.dmsuite.conftest import auth, unix_modes
 
 
 @pytest.fixture
@@ -21,9 +21,9 @@ def filled(world, client, campaigns_root, settings, app):
     """The world campaign with a character, a chat line and an asset, and a file in its pack."""
     t, cid = world["tokens"], world["cid"]
     (campaigns_root / "vale" / "book").mkdir()
-    (campaigns_root / "vale" / "book" / "inn.md").write_text("# The Inn\n")
+    (campaigns_root / "vale" / "book" / "inn.md").write_text("# The Inn\n", encoding="utf-8", newline="\n")
     (campaigns_root / "vale" / ".git").mkdir()
-    (campaigns_root / "vale" / ".git" / "HEAD").write_text("ref: x\n")
+    (campaigns_root / "vale" / ".git" / "HEAD").write_text("ref: x\n", encoding="utf-8", newline="\n")
     from tests.dmsuite.test_scenes import png
     r = client.post(f"/api/campaigns/{cid}/assets", content=png(), headers={**auth(t["dm"]), "Content-Type": "image/png"})
     assert r.status_code == 200, r.text
@@ -103,7 +103,7 @@ def test_restore_into_an_empty_folder_with_packs_elsewhere(filled, settings, tmp
     arc = B.backup(settings, tmp_path / "b")
     target, packs = tmp_path / "new-data", tmp_path / "new-packs"
     report = B.restore(arc, target, packs_to=packs)
-    assert (packs / "vale" / "book" / "inn.md").read_text() == "# The Inn\n"
+    assert (packs / "vale" / "book" / "inn.md").read_text(encoding="utf-8") == "# The Inn\n"
     folders = [f for (f,) in rows(target / "dmsuite.db", "select folder from campaign")]
     assert str((packs / "vale").resolve()) in folders
     assert any(p.is_file() for p in (target / "assets").iterdir())
@@ -170,9 +170,9 @@ def test_restore_wont_overwrite_without_force_and_force_moves_it_aside(settings,
 
 def test_restore_leaves_an_existing_pack_alone_without_force(filled, settings, tmp_path, campaigns_root):
     arc = B.backup(settings, tmp_path / "b")
-    (campaigns_root / "vale" / "book" / "inn.md").write_text("# Edited since\n")
+    (campaigns_root / "vale" / "book" / "inn.md").write_text("# Edited since\n", encoding="utf-8", newline="\n")
     report = B.restore(arc, tmp_path / "t")
-    assert (campaigns_root / "vale" / "book" / "inn.md").read_text() == "# Edited since\n"
+    assert (campaigns_root / "vale" / "book" / "inn.md").read_text(encoding="utf-8") == "# Edited since\n"
     assert any("left as it was" in line for line in report)
 
 
@@ -180,7 +180,7 @@ def test_rotation_keeps_the_newest(tmp_path):
     for i in range(6):
         p = tmp_path / f"dmsuite-backup-2026120{i}-000000.tar.gz"
         p.write_bytes(b"x")
-    (tmp_path / "other.txt").write_text("keep me")
+    (tmp_path / "other.txt").write_text("keep me", encoding="utf-8", newline="\n")
     B.rotate(tmp_path, keep=3)
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "dmsuite-backup-20261203-000000.tar.gz", "dmsuite-backup-20261204-000000.tar.gz",
@@ -231,6 +231,7 @@ def test_cli_backup_and_restore(settings, tmp_path, monkeypatch):
 
 
 # --- review fixes (docs/REVIEW_dmsuite_p5_backup.md) -----------------------------------------------------
+@unix_modes
 def test_b1_the_archive_and_its_folder_are_private(filled, settings, tmp_path):
     arc = B.backup(settings, tmp_path / "private")
     assert arc.stat().st_mode & 0o777 == 0o600
@@ -265,8 +266,8 @@ def test_b3_packs_to_with_two_folders_of_one_name(world, client, campaigns_root,
     t = world["tokens"]
     second = campaigns_root / "deeper" / "vale"
     second.mkdir(parents=True)
-    (second / "campaign.yaml").write_text("title: Twin\nslug: vale2\nsystem: dnd5e-2014\nprivate: true\n")
-    (second / "twin.md").write_text("the twin\n")
+    (second / "campaign.yaml").write_text("title: Twin\nslug: vale2\nsystem: dnd5e-2014\nprivate: true\n", encoding="utf-8", newline="\n")
+    (second / "twin.md").write_text("the twin\n", encoding="utf-8", newline="\n")
     r = client.post("/api/campaigns", json={"folder": str(second)}, headers=auth(t["dm"]))
     assert r.status_code == 200, r.text
     arc = B.backup(settings, tmp_path / "b")
@@ -280,7 +281,7 @@ def test_b3_packs_to_with_two_folders_of_one_name(world, client, campaigns_root,
 def test_b4_a_failure_halfway_puts_everything_back(filled, settings, tmp_path, monkeypatch):
     target = tmp_path / "data2"
     target.mkdir()
-    (target / "keep.txt").write_text("old data")
+    (target / "keep.txt").write_text("old data", encoding="utf-8", newline="\n")
     arc = B.backup(settings, tmp_path / "b")
     real = Path.rename
 
@@ -292,7 +293,7 @@ def test_b4_a_failure_halfway_puts_everything_back(filled, settings, tmp_path, m
     with pytest.raises(B.BackupError, match="undone"):
         B.restore(arc, target, force=True, packs_to=tmp_path / "p")
     monkeypatch.setattr(Path, "rename", real)
-    assert (target / "keep.txt").read_text() == "old data"
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "old data"
     assert not (tmp_path / "p" / "vale").exists()
     assert not [p for p in tmp_path.iterdir() if ".before-restore-" in p.name]
 
@@ -308,15 +309,15 @@ def test_b6_links_are_listed_not_silently_dropped(filled, settings, tmp_path, ca
 
 def test_b7_a_filesystem_without_locks_doesnt_stop_the_server(tmp_path, monkeypatch):
     import errno
-    import fcntl as F
-    real = F.flock
+    from dmsuite import osdep
+    real = osdep.lock
 
-    def nolock(f, op):
+    def nolock(f, exclusive=False):
         raise OSError(errno.ENOLCK, "no locks")
-    monkeypatch.setattr(F, "flock", nolock)
+    monkeypatch.setattr(osdep, "lock", nolock)
     db = Database(tmp_path / "d" / "dmsuite.db")
     db.close()
-    monkeypatch.setattr(F, "flock", real)
+    monkeypatch.setattr(osdep, "lock", real)
 
 
 def test_b7_a_server_cant_start_mid_restore(filled, settings, tmp_path, monkeypatch):

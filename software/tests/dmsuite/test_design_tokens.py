@@ -12,7 +12,7 @@ APP_CSS = Path(__file__).resolve().parents[2] / "dmsuite" / "web" / "src" / "app
 
 
 def tokens() -> dict[str, str]:
-    css = APP_CSS.read_text()
+    css = APP_CSS.read_text(encoding="utf-8")
     return {m.group(1): m.group(2).lower() for m in re.finditer(r"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\b", css)}
 
 
@@ -71,7 +71,7 @@ def test_the_ratio_matches_known_values():
 def test_hairline_is_only_decoration():
     """The decorative hairline is allowed to be faint, but nothing that marks a control may use it: the old
     --line (1.3:1) on input and button borders was the audit's finding #8."""
-    css = APP_CSS.read_text()
+    css = APP_CSS.read_text(encoding="utf-8")
     for rule in re.findall(r"(input[^{]*|select[^{]*|textarea[^{]*|\.btn[^{]*)\{([^}]*)\}", css):
         assert "--hairline" not in rule[1], rule
 
@@ -82,7 +82,7 @@ LITERAL_OK = {"pages/PrintPage.svelte"}
 
 
 def styles(path: Path) -> str:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     return text if path.suffix == ".css" else "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", text, re.S))
 
 

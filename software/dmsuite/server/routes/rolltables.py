@@ -28,7 +28,7 @@ MAX_FILE = 512 * 1024
 
 
 def srd_tables() -> list[RT.RollTable]:
-    rules = json.loads((DATA_DIR / "5e-SRD-Rules.json").read_text())
+    rules = json.loads((DATA_DIR / "5e-SRD-Rules.json").read_text(encoding="utf-8"))
     out = []
     for r in rules:
         desc = r.get("desc") or ""

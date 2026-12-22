@@ -14,12 +14,12 @@ NOT_TABLE = {"damage.applied"}
 
 
 def emitted() -> set[str]:
-    src = (ROOT / "server" / "routes" / "table.py").read_text()
+    src = (ROOT / "server" / "routes" / "table.py").read_text(encoding="utf-8")
     return set(re.findall(r'"([a-z_]+\.(?:changed|added|removed|cleared|imported|settings|applied))"', src))
 
 
 def reloads_on() -> re.Pattern:
-    src = (ROOT / "web" / "src" / "pages" / "CampaignPage.svelte").read_text()
+    src = (ROOT / "web" / "src" / "pages" / "CampaignPage.svelte").read_text(encoding="utf-8")
     m = re.search(r"if \(/(\^\([a-z|]+\))/\.test\(e\.type\)\) tableChanges", src)
     assert m, "the reload regex moved; update this test"
     return re.compile(m.group(1))

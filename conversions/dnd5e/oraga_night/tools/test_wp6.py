@@ -21,7 +21,7 @@ def _hits(facts, fid, text, fname):
 
 
 def _req(facts, fid, fname, text, tmp_path):
-    (tmp_path / fname).write_text(text, encoding="utf-8")
+    (tmp_path / fname).write_text(text, encoding="utf-8", newline="\n")
     fact = next(f for f in facts if f["id"] == fid)
     checks = [c for c in fact["checks"] if c["type"] == "require" and c["file"] == fname]
     assert checks, f"{fid} has no require on {fname}"
@@ -94,7 +94,7 @@ class TestOneLevel:
         import subprocess
         try:
             old = subprocess.run(["git", "show", "HEAD:conversions/dnd5e/oraga_night/05_The_Longest_Night.md"],
-                                 cwd=TOOLS, capture_output=True, text=True, check=True).stdout
+                                 cwd=TOOLS, capture_output=True, text=True, check=True, encoding="utf-8").stdout
         except (OSError, subprocess.CalledProcessError):
             pytest.skip("git not available")
         if "Gentle" not in old:

@@ -17,7 +17,7 @@ def test_folder_outside_the_roots_is_refused(client, tmp_path):
     dm = bootstrap(client)
     stray = tmp_path / "stray"
     stray.mkdir()
-    (stray / "campaign.yaml").write_text("title: X\nslug: stray\nprivate: true\n")
+    (stray / "campaign.yaml").write_text("title: X\nslug: stray\nprivate: true\n", encoding="utf-8", newline="\n")
     r = client.post("/api/campaigns", json={"folder": str(stray)}, headers=auth(dm))
     assert r.status_code == 400 and "not under" in r.json()["detail"]
 
@@ -35,7 +35,7 @@ def test_private_campaign_inside_repo_is_refused(client):
     sneaky = DEMO_ROOT / "_private_test_pack"
     sneaky.mkdir()
     try:
-        (sneaky / "campaign.yaml").write_text("title: X\nslug: sneaky\nprivate: true\n")
+        (sneaky / "campaign.yaml").write_text("title: X\nslug: sneaky\nprivate: true\n", encoding="utf-8", newline="\n")
         r = client.post("/api/campaigns", json={"folder": str(sneaky)}, headers=auth(dm))
         assert r.status_code == 400 and "private" in r.json()["detail"]
     finally:

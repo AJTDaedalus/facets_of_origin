@@ -27,7 +27,7 @@ def read_campaign_yaml(folder: Path) -> dict:
     if not f.is_file():
         raise HTTPException(400, f"no campaign.yaml in {folder}")
     try:
-        data = yaml.safe_load(f.read_text()) or {}
+        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as e:
         raise HTTPException(400, f"campaign.yaml is not valid YAML: {e}") from None
     if not isinstance(data, dict) or not data.get("title") or not data.get("slug"):
@@ -131,7 +131,7 @@ def build(app) -> APIRouter:
         for root in app.state.settings.campaign_roots:
             if not root.is_dir():
                 continue
-            for f in sorted(root.iterdir()):
+            for f in sorted(root.iterdir(), key=lambda p: p.name):
                 if not is_inside(f, root):                  # a symlink leading out of the root
                     continue
                 if (f / "campaign.yaml").is_file() and str(f.resolve()) not in taken:
