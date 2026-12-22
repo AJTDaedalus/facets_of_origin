@@ -129,10 +129,40 @@ def read_pack_full(path: Path) -> tuple[str, str, list[dict], list[str], list[st
     return _read_pack(path, warn=True)
 
 
+# libyaml's safe loader where PyYAML was built with it: the same result, and a campaign with the books imported opens
+# in 2 seconds, not 15 (T7.18)
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+MAX_DEPTH = 100
+
+
+def _too_deep(text: str) -> bool:
+    """Whether the YAML nests past MAX_DEPTH. Building it recurses in C, where thousands of levels end the whole
+    process and not just the read, so this looks at the parser's events first; those don't recurse."""
+    depth = 0
+    for e in yaml.parse(text, Loader=LOADER):
+        if isinstance(e, yaml.CollectionStartEvent):
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif isinstance(e, yaml.CollectionEndEvent):
+            depth -= 1
+    return False
+
+
 def _read_pack(path: Path, warn: bool) -> tuple[str, str, list[dict], list[str], list[str]]:
+    try:
+        return _read(path, warn)
+    except RecursionError:                      # aliases can chain deeper than the text nests
+        return path.stem, "gm", [], [f"{path.name}: its aliases nest too deeply to read"], []
+
+
+def _read(path: Path, warn: bool) -> tuple[str, str, list[dict], list[str], list[str]]:
     name = path.stem
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        text = path.read_text(encoding="utf-8")
+        if _too_deep(text):
+            return name, "gm", [], [f"{path.name}: nested more than {MAX_DEPTH} levels deep"], []
+        doc = yaml.load(text, Loader=LOADER) or {}
     except (yaml.YAMLError, UnicodeDecodeError, OSError) as e:
         return name, "gm", [], [f"{path.name}: can't read it ({str(e).splitlines()[0] if str(e) else type(e).__name__})"], []
     if not isinstance(doc, dict) or not isinstance(doc.get("entries", []), list):

@@ -52,6 +52,7 @@ class AwardItem(BaseModel):
     name: str = Field(min_length=1, max_length=A.MAX_NAME)
     qty: int = Field(1, ge=1, le=A.MAX_QTY)
     notes: str = Field("", max_length=500)
+    slug: str | None = Field(None, max_length=64)         # T7.1: the entry a found item is
     to: int
 
 
@@ -154,7 +155,7 @@ def build(app) -> APIRouter:
             d = derive(sh, look)
             pcs.append({"id": ch.id, "name": ch.name, "owner": ch.owner_id, "level": d["level"],
                         "hp": sh.hp.current, "max_hp": d["max_hp"], "hit_dice_left": RS.hit_dice_left(sh, d),
-                        "coins": sh.currency, **A.readiness(d["level"], sh.xp, sh.levels_granted, m)})
+                        "ac": d["ac"], "passives": d["passives"], "coins": sh.currency, **A.readiness(d["level"], sh.xp, sh.levels_granted, m)})
         return {"mode": m, "problem": problem, "pcs": pcs, "rest": rest}
 
     # --- T4.8 rests ------------------------------------------------------------------------------------------------
@@ -177,6 +178,7 @@ def build(app) -> APIRouter:
             evs += app.state.leave_combat(s, cid, user.id, {c.id for c in chars})
             if body.kind == "long":
                 evs += app.state.monsters_long_rest(s, cid, user.id)
+                app.state.travel_rested(s, cid)                       # a new day's march (T7.10)
             else:                        # recharge actions and "after a short or long rest" uses (T6.62)
                 evs += app.state.monsters_short_rest(s, cid, user.id)
             # a new rest closes the last short rest; a short rest opens one for its PCs' hit dice
@@ -268,6 +270,7 @@ def build(app) -> APIRouter:
                 raise HTTPException(409, enc["error"])
             lines += enc.get("loot", [])
         coins, items = {}, []
+        lookup(cid)                                         # load the campaign's packs
         for line in lines:
             got = A.parse_loot_line(line)
             if got is None:
@@ -275,8 +278,19 @@ def build(app) -> APIRouter:
             if "coins" in got:
                 coins = A.add_coins(coins, got["coins"])
             else:
-                items.append(got["item"])
+                slug = magic_named(cid, got["item"]["name"])      # a found magic item knows what it is (T7.1)
+                items.append({**got["item"], **({"slug": slug} if slug else {})})
         return {"coins": coins, "items": items}
+
+    def magic_named(cid: int, name: str) -> str | None:
+        """The slug of the magic item with this name (case ignored), a pack's before the SRD's."""
+        for comp, where in ((app.state.packs.index, "campaign_id = ?"), (app.state.compendium, "campaign_id IS NULL")):
+            with comp.lock:
+                row = comp.db.execute("SELECT slug FROM entry WHERE kind = 'magic-item' AND lower(name) = ? AND " + where
+                                      + " ORDER BY slug", (name.strip().lower(), *(() if where.endswith("NULL") else (cid,)))).fetchone()
+            if row:
+                return row[0]
+        return None
 
     def magic_items(cid: int, rarity: str) -> list[dict]:
         found: dict[str, dict] = {}
@@ -321,6 +335,11 @@ def build(app) -> APIRouter:
         if not each and not body.items:                                 # review P4
             raise HTTPException(422, f"the coins don't divide among {len(set(body.split))}; place them by hand")
 
+        for it in body.items:
+            if it.slug and not any(app.state.packs.index.get(k, it.slug, campaign_id=cid) or app.state.compendium.get(k, it.slug)
+                                   for k in ("magic-item", "equipment")):
+                raise HTTPException(422, f"unknown item {it.slug!r}")
+
         def save(s):
             ids = list(dict.fromkeys([*body.split, *(i.to for i in body.items)]))
             chars = {c.id: c for c in chars_of(s, cid, ids)}
@@ -329,7 +348,7 @@ def build(app) -> APIRouter:
             for i in dict.fromkeys(body.split):
                 got[i]["coins"] = each
             for it in body.items:
-                got[it.to]["items"].append({"name": it.name.strip(), "qty": it.qty, "notes": it.notes})
+                got[it.to]["items"].append({"name": it.name.strip(), "qty": it.qty, "notes": it.notes, "slug": it.slug})
             evs, shares = [], []
             for i, g in got.items():
                 sh = sheets[i]

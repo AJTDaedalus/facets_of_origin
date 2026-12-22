@@ -53,7 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             import asyncio
             from dmsuite.backup import daily as backup_daily
             daily = asyncio.get_running_loop().create_task(
-                backup_daily(settings, settings.backup_dir, settings.backup_keep))
+                backup_daily(settings, settings.backup_dir, settings.backup_keep, state=app.state.backups))
         yield
         if daily is not None:                                           # review B9
             daily.cancel()
@@ -71,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                   lifespan=lifespan)
     app.state.settings = settings
     app.state.db = db
+    app.state.backups = {"problem": None}         # why the last backup failed (T7.11)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc: RequestValidationError):
@@ -107,7 +108,8 @@ def _mount_routes(app: FastAPI) -> None:
     app.include_router(campaigns.build(app))
     app.include_router(compendium.build(app))
     app.include_router(compendium.build_campaign(app))
-    from dmsuite.server.routes import characters
+    from dmsuite.server.routes import backups, characters
+    app.include_router(backups.build(app))
     app.include_router(characters.build(app))
     from dmsuite.server.routes import codex
     app.include_router(codex.build(app))

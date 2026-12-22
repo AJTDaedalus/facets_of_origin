@@ -4,19 +4,25 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from dmsuite.rules5e import advancement as A
+from dmsuite.rules5e import builder as BU
+import hashlib
+import random
 from typing import Literal
 
 from fastapi import Body
 
+from dmsuite.rules5e import item_rules as IR
+from dmsuite.rules5e.effects import item_data
 from dmsuite.rules5e import play as P
 from dmsuite.rules5e import spell_rules as SR
 from dmsuite.rules5e.sheet import (Lookup, Sheet, SheetError, check_choices, check_references, derive, settle,
                                    subclass_belongs)
-from dmsuite.server.auth import current_user
+from dmsuite.server.auth import current_user, signing_secret
 from dmsuite.server.routes.campaigns import ANY, membership, require_role
 from dmsuite.storage.models import Campaign, Character, User
 
 GM = ("dm", "codm")
+EXPORT_VERSION = 1
 
 
 def build(app) -> APIRouter:
@@ -33,7 +39,7 @@ def build(app) -> APIRouter:
     def parse(raw: dict, look: Lookup, old: Sheet | None = None) -> Sheet:
         try:
             sheet = Sheet.model_validate(raw)
-            check_references(sheet, look)
+            check_references(sheet, look, old)
             check_choices(sheet, look, old)
         except ValidationError as e:
             raise HTTPException(422, "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()))
@@ -50,10 +56,22 @@ def build(app) -> APIRouter:
             raise HTTPException(422, f"{sheet.name}'s sheet uses pack data the rules can't read "
                                      f"({type(e).__name__}: {e}); check the campaign's packs")
 
-    def full(ch: Character, look: Lookup) -> dict:
+    def veil(sheet: Sheet, char_id: int) -> dict[str, str]:
+        """{stand-in: slug} for a sheet's items. A slug can give away what an item is, so for one players can't read
+        they're sent the stand-in and save it back (review R12 of phase 7)."""
+        return {f"unread-{hashlib.sha256(f'{signing_secret(app)}:{char_id}:{it.slug}'.encode()).hexdigest()[:16]}": it.slug
+                for it in sheet.inventory if it.slug}
+
+    def full(ch: Character, look: Lookup, gm: bool) -> dict:
         sheet = Sheet.model_validate(ch.sheet)
-        return {"id": ch.id, "owner": ch.owner_id, "version": ch.version, "sheet": sheet.model_dump(),
-                "derived": derived(sheet, look)}
+        out = {"id": ch.id, "owner": ch.owner_id, "version": ch.version, "sheet": sheet.model_dump(),
+               "derived": derived(sheet, look)}
+        if not gm:
+            names = {slug: k for k, slug in veil(sheet, ch.id).items() if item_data(slug, look) is None}
+            for it in out["sheet"]["inventory"] + out["derived"]["items"]:       # a plain item has no slug at all
+                if it.get("slug") in names:
+                    it["slug"] = names[it["slug"]]
+        return out
 
     def load(cid: int, char_id: int, user: User, write: bool = False) -> tuple[Character, str]:
         """Read access: the owner and GMs. Write access: GMs, and the owner while still a player."""
@@ -84,8 +102,60 @@ def build(app) -> APIRouter:
                         "level": d["level"]})
         return out
 
+    @r.post("/preview")
+    def preview(cid: int, raw: dict, user: User = Depends(current_user)):
+        """A sheet that isn't saved (T7.13): its AC, HP and attacks, the class's skill list, and what the rules
+        would say about the picks. The numbers come from the same derive() the saved sheet will use."""
+        require_role(app, user, cid, ("dm", "codm", "player"))
+        look = lookup(cid)
+        sheet = parse({**raw, "name": str(raw.get("name") or "").strip() or "New character"}, look)
+        d = derived(sheet, look)
+        cls = sheet.classes[0].cls
+        spent = BU.points_spent(sheet.abilities)
+        return {**{k: d[k] for k in ("ac", "max_hp", "initiative", "speed", "abilities", "attacks", "passive_perception")},
+                "skill_choice": BU.skill_choice(cls, look), "race_skills": BU.race_skills(sheet.race, look), "granted_skills": BU.granted_skills(sheet, look),
+                "proficient": BU.proficient_weapons(cls, sheet.race, look, [slug for slug, e in look.all("equipment")
+                                                                            if "damage" in e]),
+                "points": {"spent": spent, "total": BU.POINTS}, "notes": BU.notes(sheet, look)}
+
+    @r.post("/import")
+    async def bring_in(cid: int, raw: dict = Body(), user: User = Depends(current_user)):
+        """A character from an exported file (T7.14). It's made like a new one, so everything a new sheet is
+        checked for holds here too; XP and granted levels in a player's file are dropped, not refused."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        if raw.get("dmsuite") != "character" or not isinstance(raw.get("sheet"), dict):
+            raise HTTPException(422, "that isn't a character file from this suite")
+        if raw.get("version") != EXPORT_VERSION:
+            raise HTTPException(422, f"this file is version {raw.get('version')!r}; this suite reads version {EXPORT_VERSION}")
+        sheet = dict(raw["sheet"])
+        sheet.pop("owner_id", None)
+        dropped = []
+        if m.role not in GM:
+            dropped = [w for k, w in (("xp", "XP"), ("levels_granted", "granted levels"), ("inspiration", "inspiration"))
+                       if sheet.pop(k, None)]
+        # an item this campaign's compendium doesn't have, or keeps from players, comes in as a line of text
+        look, unlinked, inventory = lookup(cid), [], sheet.get("inventory")
+        if isinstance(inventory, list):
+            sheet["inventory"] = inventory = [dict(it) if isinstance(it, dict) else it for it in inventory]
+            for it in inventory:
+                slug = it.get("slug") if isinstance(it, dict) else None
+                if isinstance(slug, str) and slug and item_data(slug, look) is None:
+                    it.update(slug=None, worn=False, attuned=False, charges_used=0)
+                    unlinked.append(str(it.get("name", ""))[:80])
+        return {**await make(cid, sheet, user, new=False), "dropped": dropped, "unlinked": unlinked}
+
+    @r.get("/{char_id}/export")
+    def export(cid: int, char_id: int, user: User = Depends(current_user)):
+        """The sheet's choices as a file (T7.14); the derived numbers aren't in it."""
+        ch, role = load(cid, char_id, user)
+        return {"dmsuite": "character", "version": EXPORT_VERSION, "sheet": full(ch, lookup(cid), role in GM)["sheet"]}
+
     @r.post("")
     async def create(cid: int, raw: dict, user: User = Depends(current_user)):
+        return await make(cid, raw, user, new=True)
+
+    async def make(cid: int, raw: dict, user: User, new: bool) -> dict:
+        """A new character. One from a file (`new` False) keeps the hit points and spent uses it had."""
         m = require_role(app, user, cid, ("dm", "codm", "player"))
         owner = raw.get("owner_id", user.id)
         if not isinstance(owner, int) or isinstance(owner, bool):
@@ -101,21 +171,21 @@ def build(app) -> APIRouter:
         if m.role not in GM and (sheet.xp or sheet.levels_granted):
             raise HTTPException(403, "XP and granted levels come from the GM")       # review P1
         # spends and inspiration move only through their routes (T6.18, T6.20); a new sheet has none
-        sheet = sheet.model_copy(update={"class_resources_used": {},
+        sheet = sheet.model_copy(update={"class_resources_used": {} if new else sheet.class_resources_used,
                                          "inspiration": sheet.inspiration and m.role in GM})
-        sheet = settle(sheet, derived(sheet, look), new=True)
+        sheet = settle(sheet, derived(sheet, look), new=new)
 
         def add(s):
             ch = Character(campaign_id=cid, owner_id=int(owner), name=sheet.name, sheet=sheet.model_dump())
             s.add(ch)
             s.flush()
             return ch
-        return full(await db.write(add), look)
+        return full(await db.write(add), look, m.role in GM)
 
     @r.get("/{char_id}")
     def read(cid: int, char_id: int, user: User = Depends(current_user)):
-        ch, _ = load(cid, char_id, user)
-        return full(ch, lookup(cid))
+        ch, role = load(cid, char_id, user)
+        return full(ch, lookup(cid), role in GM)
 
     class Edit(BaseModel):
         version: int
@@ -126,6 +196,11 @@ def build(app) -> APIRouter:
         ch, role = load(cid, char_id, user, write=True)
         look = lookup(cid)
         old = Sheet.model_validate(ch.sheet)
+        hidden = veil(old, char_id)                 # every item's, since a pack may have been shared since the page loaded
+        if hidden and isinstance(body.sheet.get("inventory"), list):
+            for it in body.sheet["inventory"]:
+                if isinstance(it, dict) and isinstance(it.get("slug"), str):
+                    it["slug"] = hidden.get(it["slug"], it["slug"])
         sheet = parse(body.sheet, look, old)
         if role not in GM and [c.model_dump() for c in sheet.classes] != [c.model_dump() for c in old.classes]:
             raise HTTPException(403, "players change classes and levels through Level up; GMs can edit them directly")
@@ -158,7 +233,7 @@ def build(app) -> APIRouter:
         ch, evs = await db.write(save)
         for ev in evs:
             await app.state.hub.broadcast(cid, ev)
-        return full(ch, look)
+        return full(ch, look, role in GM)
 
     class AdvanceIn(BaseModel):
         abilities: dict[str, int] = {}
@@ -190,11 +265,12 @@ def build(app) -> APIRouter:
         if look.get("class", cls) is None:
             raise HTTPException(422, f"unknown class {cls!r}")
         before = derived(sheet, look)
+        own = before["own_abilities"]                       # what an item lends doesn't count for good (T7.2)
         if before["level"] >= 20:
             raise HTTPException(422, "already level 20")
         current = [c.cls for c in sheet.classes]
         if cls not in current:
-            problems = LU.multiclass_problems(before["abilities"], current, cls, look)
+            problems = LU.multiclass_problems(own, current, cls, look)
             if problems:
                 raise HTTPException(422, "can't multiclass: " + "; ".join(problems))
         classes = [c.model_copy() for c in sheet.classes]
@@ -249,7 +325,7 @@ def build(app) -> APIRouter:
         feats = []
         if asi:
             for slug, d in look.all("feat"):
-                short = C.prereq_problems(d, before["abilities"])
+                short = C.prereq_problems(d, own)
                 inc = d.get("ability_increase")
                 feats.append({"slug": slug, "name": d.get("name", slug), "ok": not short,
                               "why": f"needs {' and '.join(short)}" if short else "", "increase": inc or None,
@@ -257,7 +333,7 @@ def build(app) -> APIRouter:
         return {"sheet": after_sheet, "advancement": A.readiness(before["level"], sheet.xp, sheet.levels_granted, mode), "entry": entry, "new_level": after["level"], "class_level": entry.level,
                 "hp_gain": after["max_hp"] - before["max_hp"], "pb_change": after["pb"] - before["pb"],
                 "slots_before": before["slots"], "slots_after": after["slots"],
-                "asi": asi, "feats": feats, "abilities": before["abilities"],
+                "asi": asi, "feats": feats, "abilities": own,
                 "features": LU.features_at(cls, entry.level, entry.subclass or subclass, look),
                 "choices": C.open_choices(entry, entry.level, sheet.choices, look, after_sheet), "spells": spells,
                 "needs_subclass": needs_sub, "subclass_options": LU.subclass_options(cls, look) if needs_sub else []}
@@ -270,7 +346,7 @@ def build(app) -> APIRouter:
 
     @r.post("/{char_id}/level-up")
     async def apply_level(cid: int, char_id: int, body: LevelUp, user: User = Depends(current_user)):
-        ch, _ = load(cid, char_id, user, write=True)
+        ch, role = load(cid, char_id, user, write=True)
         look = lookup(cid)
         plan = plan_level(ch, body.cls, look, body.subclass, body)
         if plan["needs_subclass"] and not body.subclass:
@@ -293,7 +369,7 @@ def build(app) -> APIRouter:
         row, evs = await db.write(save)
         for ev in evs:
             await app.state.hub.broadcast(cid, ev)
-        return full(row, look)
+        return full(row, look, role in GM)
 
     @r.post("/{char_id}/advances")
     async def fill_advance(cid: int, char_id: int, body: FillAdvance, user: User = Depends(current_user)):
@@ -357,7 +433,7 @@ def build(app) -> APIRouter:
         row, evs = await db.write(save)
         for ev in evs:
             await app.state.hub.broadcast(cid, ev)
-        return full(row, look)
+        return full(row, look, role in GM)
 
     class Spend(BaseModel):
         action: Literal["spend", "restore"]
@@ -392,6 +468,70 @@ def build(app) -> APIRouter:
             return sheet.model_copy(update={"class_resources_used": used}), \
                 f"{sheet.name} {verb} {what} ({left} of {row['max']} left)"
         return await play(cid, char_id, user, fn)
+
+    class UseCharges(BaseModel):
+        index: int = Field(ge=0, le=199)
+        slug: str = Field(max_length=64)
+        use: int = Field(ge=-999, le=999)                    # below zero gives charges back
+
+    @r.post("/{char_id}/charges")
+    async def charges(cid: int, char_id: int, body: UseCharges, user: User = Depends(current_user)):
+        """Use an item's charges or give them back (T7.5): never past either end. `slug` makes sure the item is
+        still the one at that place in the list."""
+        if body.use == 0:
+            raise HTTPException(422, "use at least one charge")
+
+        def fn(sheet, d, role):
+            it = sheet.inventory[body.index] if body.index < len(sheet.inventory) else None
+            if it is None or it.slug != body.slug:
+                raise HTTPException(409, "the inventory changed; reload the sheet and try again")
+            ch = next((x["charges"] for x in d["items"] if x["index"] == body.index and x.get("charges")), None)
+            if ch is None:
+                raise HTTPException(409, f"{it.name} has no charges")
+            n, used = abs(body.use), ch["used"] + body.use
+            if used > ch["max"]:
+                raise HTTPException(409, f"{it.name} has {ch['left'] or 'no'} charge{'' if ch['left'] == 1 else 's'} left")
+            if used < 0:
+                raise HTTPException(409, f"{it.name} is already full" if not ch["used"] else
+                                    f"only {ch['used']} of {it.name}'s charges are used")
+            inv = [x.model_copy(update={"charges_used": used}) if i == body.index else x
+                   for i, x in enumerate(sheet.inventory)]
+            what = f"{n} charge{'s' if n != 1 else ''} of {it.name} ({ch['max'] - used} of {ch['max']} left)"
+            return sheet.model_copy(update={"inventory": inv}), f"{sheet.name} {'uses' if body.use > 0 else 'gets back'} {what}"
+        return await play(cid, char_id, user, fn)
+
+    def dawn(s, cid: int, actor: int, dawns: int) -> list:
+        """Inside a write: spent charges come back, once for each dawn the clock passed (T7.5)."""
+        look, evs = None, []
+        rng = app.state.party_rng or random.SystemRandom()
+        for row in s.scalars(select(Character).where(Character.campaign_id == cid)):
+            if not any(x.get("charges_used") for x in row.sheet.get("inventory") or [] if isinstance(x, dict)):
+                continue
+            look = look or lookup(cid)
+            try:
+                sheet = Sheet.model_validate(row.sheet)
+                d = derive(sheet, look)
+            except Exception:                              # a sheet that can't be read doesn't stop the clock
+                continue
+            inv, back = list(sheet.inventory), []
+            for x in d["items"]:
+                ch = x.get("charges")
+                if not ch or not ch["used"]:
+                    continue
+                left = IR.after_dawns(ch["used"], ch["recharge"], dawns, rng)
+                if left != ch["used"]:
+                    inv[x["index"]] = inv[x["index"]].model_copy(update={"charges_used": left})
+                    n = ch["used"] - left
+                    back.append(f"{inv[x['index']].name} regains {n} charge{'s' if n != 1 else ''}")
+            if back:
+                after = sheet.model_copy(update={"inventory": inv})
+
+                def change():
+                    row.sheet, row.version = after.model_dump(), row.version + 1
+                evs += app.state.character_changed(s, cid, actor, row.id, change)
+                evs.append(note(s, cid, actor, row.id, f"At dawn, {sheet.name}'s " + ", ".join(back)))
+        return evs
+    app.state.dawn = dawn
 
     class UseManeuver(BaseModel):
         key: str | None = Field(None, min_length=8, max_length=64)
@@ -432,7 +572,8 @@ def build(app) -> APIRouter:
         try:
             return await play(cid, char_id, user, fn)
         except SpentAlready:
-            return full(load(cid, char_id, user, write=True)[0], lookup(cid))
+            ch, role = load(cid, char_id, user, write=True)
+            return full(ch, lookup(cid), role in GM)
         except Exception:
             if took:                                    # the write failed after the key was noted: nothing was spent
                 maneuver_keys[char_id] = [k for k in maneuver_keys[char_id] if k != key]
@@ -486,7 +627,7 @@ def build(app) -> APIRouter:
         def fn(sheet, d, role):
             try:
                 after, rolls, text, stopped, aim = P.plan_cast(sheet, d, look, slug, level, pact, ritual, targets,
-                                                              msg.get("grows"))
+                                                              msg.get("grows"), msg.get("other") is not True)
             except P.CastError as e:
                 raise HTTPException(409, str(e))
             if mode and not any(r["d20"] for r in rolls):

@@ -199,6 +199,9 @@ def _duration(text: str) -> tuple[str, bool]:
 
 
 DICE = re.compile(r"\b(\d+d\d+(?:\s*[+−-]\s*\d+)?)\s+(?:points?\s+of\s+)?([a-z]+)\s+damage", re.I)
+# "2d6 fire damage and 1d6 cold damage": dealt together, so both are kept (T7.16)
+ALSO = re.compile(r"\s*,?\s*(?:and|plus)\s+(?:another\s+|an\s+(?:additional|extra)\s+)?"
+                  r"(\d+d\d+(?:\s*[+−-]\s*\d+)?)\s+(?:points?\s+of\s+)?([a-z]+)\s+damage", re.I)
 SAVE = re.compile(r"\b(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma)\s+saving\s+throw"
                   r"|saving\s+throw\s+of\s+(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma)", re.I)
 
@@ -220,8 +223,15 @@ def _mechanics(level: int, desc: str) -> dict:
                 break
     if t:
         key = "damage_at_character_level" if level == 0 else "damage_at_slot_level"
-        out["damage"] = [{"damage_type": {"index": t, "name": t.title(), "url": f"/api/2014/damage-types/{t}"},
-                          **({key: {"1" if level == 0 else str(level): dice}} if dice else {})}]
+        parts, end = [(t, dice)], m.end() if m and damage_type(m.group(2)) else None
+        while end is not None and (more := ALSO.match(desc, end)):
+            kind = damage_type(more.group(2))
+            if kind is None or kind in [k for k, _ in parts]:
+                break
+            parts.append((kind, re.sub(r"\s+", "", more.group(1)).replace("−", "-")))
+            end = more.end()
+        out["damage"] = [{"damage_type": {"index": k, "name": k.title(), "url": f"/api/2014/damage-types/{k}"},
+                          **({key: {"1" if level == 0 else str(level): n}} if n else {})} for k, n in parts]
     s = SAVE.search(desc)
     if s:
         ab = ABILITIES[(s.group(1) or s.group(2)).lower()]

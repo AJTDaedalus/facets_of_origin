@@ -23,8 +23,8 @@ class KeyValue(Base):
 # KeyValue rows that belong to one campaign are keyed "<prefix>:<campaign id>" or "<prefix>:<campaign id>:<more>"
 # (T6.64). Deleting a campaign deletes them by these prefixes, so a new prefix must be listed here; a test scans
 # the code for campaign keys that aren't.
-CAMPAIGN_KEYS = ("audio", "calendar", "clock-minutes", "hp-undo", "journal", "macros", "plan-ticks",
-                 "recap-published", "rest", "timer-apps", "timers", "weather")
+CAMPAIGN_KEYS = ("audio", "calendar", "clock-minutes", "dawn", "hp-undo", "journal", "macros", "plan-ticks",
+                 "quests", "recap-published", "rest", "timer-apps", "timers", "travel", "weather")
 CAMPAIGN_KEYS_WITH_TAIL = ("hp-undo", "journal", "macros", "plan-ticks", "recap-published")
 
 

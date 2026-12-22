@@ -80,6 +80,18 @@ SRD_RESOURCES = {
 # feature and a pack one are read the same way and nothing is matched on a feature's text. SRD 5.1 Feral
 # Instinct: advantage on initiative, and a surprised barbarian may act on the first turn by raging first.
 SRD_FEATURE_FLAGS = {"feral-instinct": {"initiative_advantage": True, "surprise_rage": True}}
+# SRD features that change the sheet's numbers (T7.3), in the shared effects vocabulary (rules5e.effects)
+_NO_ARMOR = ["unarmored", "no_shield"]
+SRD_FEATURE_EFFECTS = {
+    "fast-movement": {"speed": 10, "when": "no_heavy"},
+    "unarmored-movement-1": {"speed": {2: 10, 6: 15, 10: 20, 14: 25, 18: 30}, "when": _NO_ARMOR},
+    "draconic-resilience": {"hp_per_level": 1, "unarmored_ac": {"base": 13, "add": ["dex"]}},
+    "aura-of-protection": {"saves": {"ability": "cha", "min": 1}, "when": "conscious"},
+    "remarkable-athlete": {"half_prof_checks": ["str", "dex", "con"]},
+    "diamond-soul": {"save_prof": list(R.ABILITIES)},
+    "slippery-mind": {"save_prof": ["wis"]},
+    "primal-champion": {"ability_add": {"str": 4, "con": 4}, "ability_max": 24},
+}
 # SRD features whose number of picks grows with the class's own table
 COUNT_FROM_TABLE = {"eldritch-invocations": "invocations_known"}
 
@@ -150,6 +162,8 @@ def _srd_level_features(cls: str, subclass: str | None) -> list[dict]:
             full = feats.get(f["index"], {})
             row = {"level": lv["level"], "slug": f["index"], "name": f["name"], "desc": full.get("desc", []),
                    **SRD_FEATURE_FLAGS.get(f["index"], {})}
+            if f["index"] in SRD_FEATURE_EFFECTS:
+                row["effects"] = SRD_FEATURE_EFFECTS[f["index"]]
             got = _options(full.get("feature_specific") or {})
             if got:
                 count, opts, kind = got
@@ -211,6 +225,8 @@ def _pack_features(raw) -> list[dict]:
     for f in raw or []:
         row = {"level": int(f["level"]), "slug": f.get("slug") or slugify(f["name"]), "name": f["name"],
                "desc": _desc(f.get("desc")), **{k: True for k in FLAGS if f.get(k) is True}}
+        if isinstance(f.get("effects"), dict):
+            row["effects"] = f["effects"]
         ch = f.get("choose")
         if ch:
             row["choose"] = {"count": ch.get("count", 1), "type": ch.get("type", "feature"),

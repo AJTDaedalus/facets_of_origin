@@ -23,6 +23,8 @@ the mark goes; `take_skipped()` lists who was passed over.
 A lair entry (T6.45) is {"name", "lair": the creature's token id, "kind": its monster slug, "init": 20}, with no
 "token". It loses ties: "late" sorts it after every other entry on its count, and a combatant that delays to just
 after it takes "late" too, so it stays behind it.
+
+An entry marked "reacted" has used its reaction; the mark goes when its turn starts (T7.12).
 """
 import random
 
@@ -48,6 +50,8 @@ class Tracker:
     def _boundary(self, kind: str, eid: str | None) -> None:
         if eid is None or self.find(eid) is None:
             return
+        if kind == "start":
+            self.find(eid).pop("reacted", None)      # its reaction is back (T7.12)
         m = self.marks.setdefault(eid, {})
         if m.get(kind) == self.round:
             return
@@ -147,6 +151,16 @@ class Tracker:
 
     def find(self, eid: str) -> dict | None:
         return next((e for e in self.entries if e["id"] == eid), None)
+
+    def react(self, eid: str, used: bool) -> dict:
+        """Mark a combatant's reaction used, or not. The mark goes when its turn starts (T7.12)."""
+        e = self.find(eid)
+        if e is None:
+            raise KeyError(eid)
+        e.pop("reacted", None)
+        if used:
+            e["reacted"] = True
+        return e
 
     def current(self) -> dict | None:
         return self.find(self.cur) if self.cur else None

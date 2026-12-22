@@ -1842,3 +1842,17 @@ The owner asked for every Phase 5 item, in the order the DESIGN lists them (2026
   Re-basing timers on the edited calendar needs the old calendar kept somewhere, and resetting them on an
   edit throws away running timers. Keeping the clock as a count of days would move the date the GM and
   the players see whenever a month's length changed.
+
+## DM suite Phase 7 (2026-12-22)
+
+- **P7-D1. The last phase goes back to the audit.** The owner asked for the plan to be reviewed, improved and
+  finished. Slices 6.8 to 6.11 each took the leftovers of the review before, which kept finding ever smaller
+  things in combat and spells while whole P2 rows of the audit had no task. Phase 7 is those rows, and it's the
+  last one planned from a desk. No one has yet played on Phase 6, so a real session will say more than another
+  audit would.
+- **P7-D2. The 2014 encounter table is the owner's file.** The DMG's thresholds and multipliers aren't openly
+  licensed, so the code reads them from `encounter_rules.yaml` in the private campaign folder and ships none.
+  Tests use invented numbers.
+- **P7-D3. Effects are one vocabulary.** Items, feats and features that change a number use the same `effects`
+  keys, read in one place, so a new source doesn't need new code. A bonus that depends on play the server can't
+  see (a creature within 10 feet, a ring's command word) stays text on the card.

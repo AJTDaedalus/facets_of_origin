@@ -35,6 +35,7 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -197,7 +198,39 @@ def rotate(folder: Path, keep: int) -> list[Path]:
     return gone
 
 
-async def daily(settings: Settings, out: Path, keep: int, every: float = 86400, first: float = 300) -> None:
+_one_at_a_time = threading.Lock()
+
+
+def take(settings: Settings, state: dict, out: Path | None = None, keep: int | None = None) -> Path:
+    """A backup into the server's folder and the old ones cleared: what the daily task and the admin's button do
+    (T7.11). `state` keeps why the last try failed."""
+    with _one_at_a_time:
+        try:
+            out, keep = out or settings.backup_dir, settings.backup_keep if keep is None else keep
+            made = backup(settings, out)
+            if keep > 0:
+                rotate(out, keep)
+        except Exception as e:
+            state["problem"] = str(e) or type(e).__name__
+            raise
+        state["problem"] = None
+        return made
+
+
+def last(folder: Path | None) -> dict | None:
+    """The newest backup's name, time and size."""
+    try:
+        arcs = _archives(folder) if folder is not None and Path(folder).is_dir() else []
+        if not arcs:
+            return None
+        st = arcs[-1].stat()
+        return {"name": arcs[-1].name, "at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(), "size": st.st_size}
+    except OSError:
+        return None
+
+
+async def daily(settings: Settings, out: Path, keep: int, every: float = 86400, first: float = 300,
+                state: dict | None = None) -> None:
     """The server's own backups, every `every` seconds, keeping `keep`. A restart doesn't take an extra one
     while the newest is still younger than `every` (review B8)."""
     import logging
@@ -212,8 +245,7 @@ async def daily(settings: Settings, out: Path, keep: int, every: float = 86400, 
     await asyncio.sleep(wait)
     while True:
         try:
-            await asyncio.to_thread(backup, settings, out)
-            await asyncio.to_thread(rotate, out, keep)
+            await asyncio.to_thread(take, settings, state if state is not None else {}, out, keep)
         except Exception:
             log.warning("the daily backup failed", exc_info=True)
         await asyncio.sleep(every)

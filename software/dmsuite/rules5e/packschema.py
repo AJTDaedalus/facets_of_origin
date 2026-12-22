@@ -11,6 +11,7 @@ import json
 from functools import lru_cache
 
 from dmsuite.rules5e.core import ABILITIES, SKILLS, feet
+from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
 
 CASTER_TYPES = ("full", "half", "half_round_up", "third", "pact")
 REFILLS = ("short", "long", "long_part_short")
@@ -165,6 +166,57 @@ def _effect(at: str, e) -> list[str]:
     return out
 
 
+# What an item, a feature or a feat does to the sheet's numbers (T7.2, P7-D3). rules5e.effects says what each key
+# means. A bonus is a whole number, a table by level, or {ability: cha, min: 1}.
+WHENS = ("armored", "unarmored", "shield", "no_shield", "no_heavy", "conscious")
+BONUS_KEYS = {"ac": 10, "saves": 10, "checks": 10, "initiative": 20, "speed": 120, "spell_attack": 10, "spell_dc": 10,
+              "pb": 5}
+EFFECTS_KEYS = frozenset({*BONUS_KEYS, "speed_min", "ability_set", "ability_add", "ability_max", "unarmored_ac",
+                          "resist", "save_prof", "half_prof_checks", "when"})
+FEATURE_EFFECTS_KEYS = EFFECTS_KEYS | {"hp_per_level"}
+
+
+def _bonus(v, most: int) -> bool:
+    fits = lambda x: _int(x) and -most <= x <= most
+    if isinstance(v, dict) and "ability" in v:
+        return v["ability"] in ABILITIES and set(v) <= {"ability", "min"} and fits(v.get("min", 0))
+    return fits(v) or by_level_table(v, fits)
+
+
+def effects_problems(at: str, e, feature: bool = False) -> list[str]:
+    """Readable problems with an `effects` mapping. `feature` allows hp_per_level, which counts class levels."""
+    if not isinstance(e, dict):
+        return [f"{at} must be a mapping, such as {{ac: 1, saves: 1}}"]
+    out = [f"{at}.{k} must be a whole number up to {most}, a table by level, or {{ability: cha, min: 1}}"
+           for k, most in BONUS_KEYS.items() if k in e and not _bonus(e[k], most)]
+    if "hp_per_level" in e and not (feature and _int(e["hp_per_level"]) and 0 <= e["hp_per_level"] <= 10):
+        out.append(f"{at}.hp_per_level is for class and subclass features, a whole number from 0 to 10")
+    for k, lo, hi in (("ability_set", 1, 30), ("ability_add", 1, 10)):
+        if k in e and not (isinstance(e[k], dict) and e[k] and ability_map(e[k], lo, hi)):
+            out.append(f"{at}.{k} must map abilities to numbers from {lo} to {hi} ({ABILITY_LIST})")
+    for k, lo, hi in (("ability_max", 1, 30), ("speed_min", 0, 300)):
+        if k in e and not (_int(e[k]) and lo <= e[k] <= hi):
+            out.append(f"{at}.{k} must be a whole number from {lo} to {hi}")
+    u = e.get("unarmored_ac")
+    if "unarmored_ac" in e and not (isinstance(u, dict) and _int(u.get("base")) and 1 <= u["base"] <= 30
+                                    and set(u) <= {"base", "add"} and isinstance(u.get("add", []), list)
+                                    and all(a in ABILITIES for a in u.get("add", []))):
+        out.append(f"{at}.unarmored_ac must be {{base: 13, add: [dex]}}")
+    if "resist" in e and not (isinstance(e["resist"], list) and all(t in DAMAGE_TYPES for t in e["resist"])):
+        out.append(f"{at}.resist must be a list of damage types ({', '.join(DAMAGE_TYPES)})")
+    for k in ("save_prof", "half_prof_checks"):
+        if k in e and not (isinstance(e[k], list) and all(a in ABILITIES for a in e[k])):
+            out.append(f"{at}.{k} must be a list of abilities ({ABILITY_LIST})")
+    w = [e["when"]] if isinstance(e.get("when"), str) else e.get("when", [])
+    if not (isinstance(w, list) and all(x in WHENS for x in w)):
+        out.append(f"{at}.when must be one or more of {', '.join(WHENS)}")
+    return out
+
+
+def _magic_item(data: dict) -> list[str]:
+    return effects_problems("effects", data["effects"]) if "effects" in data else []
+
+
 def _feature(i: int, f) -> list[str]:
     at = f"features[{i}]"
     if not isinstance(f, dict):
@@ -181,6 +233,8 @@ def _feature(i: int, f) -> list[str]:
     for k in FEATURE_FLAGS:
         if k in f and not isinstance(f[k], bool):
             out.append(f"{at}.{k} must be true or false")
+    if "effects" in f:
+        out += effects_problems(f"{at}.effects", f["effects"], feature=True)
     if "choose" in f:
         ch = f["choose"]
         if not isinstance(ch, dict):
@@ -251,6 +305,12 @@ def _class(data: dict) -> list[str]:
         if not isinstance(m, dict) or not (_prereqs({k: v for k, v in m.items() if k != "any"})
                                            and (any_of is None or _prereqs(any_of))):
             out.append("multiclass must map abilities to minimum scores ({wis: 13}), with `any:` for either-or")
+    if "skill_choices" in data:
+        sc = data["skill_choices"]
+        if not (isinstance(sc, dict) and isinstance(sc.get("count"), int) and not isinstance(sc["count"], bool)
+                and 0 <= sc["count"] <= len(SKILLS)
+                and ("from" not in sc or isinstance(sc["from"], list) and all(x in SKILLS for x in sc["from"]))):
+            out.append("skill_choices must be {count: 2, from: [athletics, stealth]}, without `from` for any skill")
     _spell_tables(data, out)
     _caster(data, out)
     _features_and_resources(data, out)
@@ -289,6 +349,8 @@ def _feat(data: dict) -> list[str]:
             out.append(f"ability_increase must be {{str: 1}} or {{from: [str, dex], amount: 1}} ({ABILITY_LIST})")
     if "prerequisites" in data and not _prereqs(data["prerequisites"]):
         out.append("prerequisites must map abilities to minimum scores ({str: 13})")
+    if "effects" in data:
+        out += effects_problems("effects", data["effects"])
     for k in FEAT_FLAGS:
         if k in data and not isinstance(data[k], bool):
             out.append(f"{k} must be true or false")
@@ -341,7 +403,7 @@ def _background(data: dict) -> list[str]:
 
 
 CHECKS = {"class": _class, "subclass": _subclass, "feat": _feat, "race": _race, "subrace": _race,
-          "background": _background}
+          "background": _background, "magic-item": _magic_item}
 
 
 def problems(kind: str, data: dict) -> list[str]:
@@ -359,14 +421,16 @@ def problems(kind: str, data: dict) -> list[str]:
 # extension keys other parts of the suite write.
 SCHEMA_KEYS = {
     "class": {"desc", "hit_die", "saves", "subclass_level", "asi_levels", "multiclass", "cantrips_known",
-              "spells_known", "prepares", "spellcasting_type", "spellcasting_ability", "features", "resources"},
+              "spells_known", "prepares", "spellcasting_type", "spellcasting_ability", "features", "resources",
+              "skill_choices"},
     "subclass": {"class", "spell_list", "cantrips_known", "spells_known", "prepares", "desc", "spellcasting_type",
                  "spellcasting_ability", "features", "resources"},
     "feat": {"desc", "hp_per_level", "initiative", "speed", "passive", "ability_increase", "prerequisites",
-             *FEAT_FLAGS},
+             "effects", *FEAT_FLAGS},
     "race": {"desc", "ability_bonuses", "ability_bonus_options", "hp_per_level", "size", "speed", "darkvision",
              "languages", "traits", "racial_traits", "tools", "starting_proficiencies", "skills"},
     "background": {"desc", "skills", "languages", "tools", "starting_proficiencies"},
+    "magic-item": {"effects"},
 }
 SCHEMA_KEYS["subrace"] = SCHEMA_KEYS["race"] | {"race"}
 # written by the importer (dmsuite/importer) beside the SRD's shape, for the GM to read: a subclass's spell
@@ -374,7 +438,7 @@ SCHEMA_KEYS["subrace"] = SCHEMA_KEYS["race"] | {"race"}
 # background's language choices
 EXTENSION_KEYS = {"subclass": {"spells_by_level"}, "magic-item": {"attunement", "charges", "recharge"},
                   "feat": {"prerequisite"}, "background": {"language_choices"}}
-FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose", *FEATURE_FLAGS})
+FEATURE_KEYS = frozenset({"level", "name", "slug", "desc", "choose", "effects", *FEATURE_FLAGS})
 CHOOSE_KEYS = frozenset({"count", "options", "type"})
 OPTION_KEYS = frozenset({"name", "slug", "requires", "effect", "desc"})
 RESOURCE_KEYS = frozenset({"id", "name", "max", "refill", "level", "die", "short_regain", "unit", "detail"})
@@ -439,11 +503,15 @@ def unknown_keys(kind: str, data: dict) -> list[str]:
     if not isinstance(data, dict):
         return []
     out = unknown(data, known_keys(kind))
+    if kind in ("magic-item", "feat") and isinstance(data.get("effects"), dict):
+        out += unknown(data["effects"], EFFECTS_KEYS, "effects: ")
     if kind in ("class", "subclass"):
         for i, f in enumerate(data.get("features") or [] if isinstance(data.get("features"), list) else [], 1):
             if not isinstance(f, dict):
                 continue
             out += unknown(f, FEATURE_KEYS, f"features[{i}]: ")
+            if isinstance(f.get("effects"), dict):
+                out += unknown(f["effects"], FEATURE_EFFECTS_KEYS, f"features[{i}].effects: ")
             ch = f.get("choose")
             if isinstance(ch, dict):
                 out += unknown(ch, CHOOSE_KEYS, f"features[{i}].choose: ")

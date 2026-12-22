@@ -59,9 +59,10 @@ def _equipment(slug: str) -> dict:
 
 
 def armor_class(scores: dict, armor: str | None = None, shield: bool = False, unarmored=None,
-                bonus: int = 0, armor_data: dict | None = None) -> int:
+                bonus: int = 0, armor_data: dict | None = None, bases: list[int] | tuple = ()) -> int:
     """Worn armour sets the base; without it, the best of 10 + Dex and each class's unarmoured defence.
-    `unarmored` is a class name or a list of them; `armor_data` supplies a pack armour's data."""
+    `unarmored` is a class name or a list of them; `armor_data` supplies a pack armour's data, and `bases`
+    other unarmoured bases with their modifiers in (Draconic Resilience, Mage Armor: T7.3)."""
     dex = ability_mod(scores["dex"])
     kinds = [unarmored] if isinstance(unarmored, str) else list(unarmored or [])
     if armor:
@@ -72,7 +73,7 @@ def armor_class(scores: dict, armor: str | None = None, shield: bool = False, un
         base = ac["base"] + (min(dex, ac["max_bonus"]) if ac.get("dex_bonus") and ac.get("max_bonus") else
                              dex if ac.get("dex_bonus") else 0)
     else:
-        options = [10 + dex]
+        options = [10 + dex, *bases]
         if "barbarian" in kinds:
             options.append(10 + dex + ability_mod(scores["con"]))
         if "monk" in kinds and not shield:

@@ -384,3 +384,60 @@ keyed by SRD slug); nothing reads a spell's prose at runtime. Tests use SRD data
 | T6.76 | The 6.11 browser flow | `test_phase6_spell_tail`: a wizard casts at two goblins and the player sees hits without AC; a save spell asks the goblins' saves; Moonbeam's later damage is rolled from its log line; a fighter's Dueling, Great Weapon Fighting and a fixture maneuver show and roll; the nits' keyboard and resize cases. Screenshots in the scratch folder, looked at for layout and palette |
 
 - T6.70–T6.76 merged as #85 after review R1–R18.
+
+# TASKS: DM suite, Phase 7 (closing the audit)
+
+Phase 6 was chosen from an audit, but its last slices followed review leftovers and no one went back to the
+audit's own list. This phase does (P7-D1). Every P2 in the five reports was checked against the code on
+2026-12-22; most are done, and the rows below are what was still open. P3 rows are included only where they sit
+on the same code. Three PRs, then a rehearsal. The phase ends the build. What comes after it should come from
+playing.
+
+## 7.1 Gear and features that move numbers
+
+Items on the sheet are lines of text, and several features are shown but not counted. A player with a Cloak of
+Protection, a fast monk or a paladin's aura has wrong numbers today unless they fudge a bonus field.
+
+**Status: done** (2026-12-22). Notes in `LOG_dm_suite.md`.
+
+| # | Task | Done when |
+|---|---|---|
+| T7.1 | Items know what they are | An inventory item can carry the `slug` of a compendium entry. Awarding a found magic item sets it, the sheet can link one by name, and the item's card opens from the sheet. An item stored before this is stored and sent as it was (test). An item whose data says it needs attunement does nothing until attuned, and says so |
+| T7.2 | Items that change numbers | An item can be worn or put away. A worn (and, where needed, attuned) item applies its `effects`: `ac`, `saves`, `checks`, `speed`, `initiative`, `ability_set`, `ability_add`, `unarmored_ac` and `resist`. A pack's magic item can carry them, checked by the pack schema and known to the unknown-key check. SRD items get theirs from a table by slug (P6-D8: no text is read at runtime). `ability_set` never lowers a score. Two copies of one item count once. The sheet lists where each change came from. Tests per key, with property tests that putting an item away restores every number |
+| T7.3 | Features that change numbers | SRD Fast Movement, Unarmored Movement, Draconic Resilience, Aura of Protection and Remarkable Athlete count, with their conditions (no heavy armour, no armour or shield). A feat's `speed`, which the schema accepts and nothing reads, counts. A pack class or subclass feature can carry the same `effects` keys as an item, plus `hp_per_level`. Tests against the SRD's level tables |
+| T7.4 | Mage Armor | Casting it with no target, or a toggle on the sheet, sets an unarmoured base of 13 + Dex until a long rest, armour goes on or it's switched off |
+| T7.5 | Charges | An item with charges shows a counter. The use and give-back route refuses to go past either end. Charges come back at dawn, when the clock passes 6:00 by an advance or a rest, by the item's own dice, once for each dawn passed. SRD items' charges come from the table; a pack item's from `charges` and `recharge` |
+
+## 7.2 The DM's desk
+
+**Status: done** (2026-12-22). Notes in `LOG_dm_suite.md`.
+
+| # | Task | Done when |
+|---|---|---|
+| T7.6 | 2014 encounter difficulty | A private campaign folder can hold `encounter_rules.yaml` (thresholds by level, group multipliers, party-size steps). With it, encounters are rated easy, medium, hard or deadly on the multiplied XP, and awarded XP stays unmultiplied. Without it the 2024 budget stays. The public code and tests hold no DMG numbers (P7-D2) |
+| T7.7 | Pack rules in the Rules pane | `rule` entries in the campaign's packs show beside the SRD's, marked with their pack. Players see only packs shared with all (test) |
+| T7.8 | Quest status from the app | The DM sets a quest open, done or failed from the quest list. It's stored as game state and never written to the book (D-S12). Players see it for quests they can see |
+| T7.9 | A roll becomes a fight | A rolled table result that names monsters ("2d4 bandits", with its dice already rolled) offers to open them in the encounter builder. Names are matched against the compendium and what didn't match is said |
+| T7.10 | Travel | A travel panel takes a distance or a time, and a pace, from the SRD's table. It moves the clock, says what the pace does to stealth and passive Perception, and warns past 8 hours with the forced march DCs. It can roll an encounter table once per chosen interval, for the GM only |
+| T7.11 | Backups without setting them up | Daily backups are on by default beside the data folder, an empty `DMSUITE_BACKUP_DIR` turns them off, and an admin sees the last one's time and a "Back up now" button |
+| T7.12 | Party at a glance, reactions | The Party tab shows each PC's AC, passive Perception, Insight and Investigation. A combatant can be marked as having used its reaction, and the mark clears when its turn starts |
+
+## 7.3 The first night
+
+**Status: done** (2026-12-22). Notes in `LOG_dm_suite.md`.
+
+| # | Task | Done when |
+|---|---|---|
+| T7.13 | A builder that helps | Standard array and point buy (27 points) with the count shown, the class's own skill list and how many to pick, weapons as a checklist, and AC, HP and attacks shown before Create, worked out by the server |
+| T7.14 | A sheet as a file | Export a sheet as JSON and import one, with a readable reason when it's refused. XP and granted levels from a player's file are dropped |
+| T7.15 | Keys and fingers | Tokens take focus and move with the arrow keys under the same rules as a drag. N is next turn for the GM, and keys do nothing while someone types. Two fingers zoom the map |
+| T7.16 | Several damage types, one hit | An attack with two damage types is applied as one hit, so it asks one concentration save. The spell importer keeps every damage type a sentence deals together |
+| T7.17 | Who's here | The member list shows who's connected |
+
+## 7.4 Rehearsal
+
+**Status: done** (2026-12-22). Notes in `LOG_dm_suite.md`, with what's left for the owner.
+
+| # | Task | Done when |
+|---|---|---|
+| T7.18 | A whole evening | One browser flow from an empty database to a recap: build characters, award and wear an item, travel, roll an encounter into a fight, play it, rest past dawn, back up and restore. The same run is tried by hand on a copy of the owner's private packs, and problems are fixed or listed. The owner's own table is the test after that, and isn't a task here |

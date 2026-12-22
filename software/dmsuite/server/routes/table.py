@@ -327,6 +327,11 @@ class InitEntry(BaseModel):
     entry: str = Field(max_length=40)
 
 
+class InitReaction(BaseModel):
+    entry: str = Field(max_length=40)
+    used: bool = True
+
+
 class InitSurprise(BaseModel):
     """Mark a side surprised before combat starts (T6.31): `party` is the PC entries, `monsters` the monster
     tokens' entries (an allied NPC or a row with no token isn't marked; review N9)."""
@@ -752,7 +757,8 @@ def build(app) -> APIRouter:
             # players see the party's numbers and everyone's place in the order, not monsters' rolls (N4)
             shown.append({"id": e["id"], "name": e["name"], "init": e.get("init") if pc else None,
                           "rolled": e.get("init") is not None, "pc": pc, "token": e.get("token"),
-                          "death_rolled": pc and e.get("death_round") == tr.round})
+                          "death_rolled": pc and e.get("death_round") == tr.round,
+                          "reacted": bool(e.get("reacted"))})          # everyone saw it used (T7.12)
             # surprise marks stay the GM's until the lost turn is announced, when the mark goes (review N3)
         cur = tr.cur if any(e["id"] == tr.cur for e in shown) else None
         shown_ids = {e["id"] for e in shown}
@@ -880,8 +886,8 @@ def build(app) -> APIRouter:
         if tok.kind == "pc" and tok.character_id is not None:
             ch = s.get(Character, tok.character_id)
             try:
-                sh = Sheet.model_validate(ch.sheet)
-                return DMG.of_types(sh.resistances, sh.immunities, sh.vulnerabilities), []
+                sh, d = looks.derived(ch)                       # with what worn items resist (T7.2)
+                return DMG.of_types(d["resistances"], sh.immunities, sh.vulnerabilities), []
             except Exception:
                 return DMG.Defences(), []
         if tok.kind == "monster":
@@ -900,7 +906,9 @@ def build(app) -> APIRouter:
         mult: float = 1
         if amount > 0:
             d, notes = defences(s, tok, looks)
-            if parts:
+            if parts and multiplier is not None:                 # the GM's call is on the hit, so it's rounded once
+                amount, mult = DMG.adjust(sum(n for n, _, _ in parts if n > 0), None, d, magical, multiplier)
+            elif parts:
                 amount = sum(DMG.adjust(n, k, d, m, multiplier)[0] for n, k, m in parts if n > 0)
             else:
                 amount, mult = DMG.adjust(amount, kind, d, magical, multiplier)
@@ -2060,7 +2068,7 @@ def build(app) -> APIRouter:
         if body.multiplier is not None and body.multiplier not in DMG.MULTIPLIERS:
             raise HTTPException(422, "the multiplier is 0, 0.5, 1 or 2")
 
-        def from_card(s) -> tuple[int, str | None, bool]:
+        def from_card(s) -> tuple[int, str | None, bool, str, list | None]:
             ev = s.scalar(select(Event).where(Event.campaign_id == cid, Event.seq == body.card))
             if ev is None or ev.type != "roll" or not can_see(ev.audience, Viewer(user.id, m.role)):
                 raise HTTPException(404, "no such card")
@@ -2078,7 +2086,8 @@ def build(app) -> APIRouter:
                             .order_by(Event.seq.desc()).limit(1))
             if done == "damage.applied":
                 raise HTTPException(409, "that card has been applied")
-            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical")), key
+            parts = [(int(p["amount"]), p.get("type"), bool(p.get("magical"))) for p in card.get("parts") or []]
+            return int(ev.payload["total"]), card.get("type"), bool(card.get("magical")), key, parts or None
 
         def save(s):
             tok = token_of(s, cid, tid)
@@ -2089,13 +2098,13 @@ def build(app) -> APIRouter:
                     raise HTTPException(403, "players can only change their own character's HP")
             if before["hp"] is None:
                 raise HTTPException(422, "this token has no hit points")
-            amount, kind, magical, key = from_card(s) if body.card is not None else \
-                (body.amount, body.type, body.magical, None)
+            amount, kind, magical, key, parts = from_card(s) if body.card is not None else \
+                (body.amount, body.type, body.magical, None, None)
             if amount < 0 and not gm and (before.get("death") or {}).get("dead"):
                 raise HTTPException(409, "that character is dead; bringing them back is the GM's call")
             was, had = hp_state(s, tok), {x.get("id") for x in (state(s, cid).saves or [])}
             after, amount, mult, notes, evs = hurt(s, cid, user.id, tok, before, amount, kind, magical, body.multiplier,
-                                                   looks, crit=body.crit, ko=body.ko)
+                                                   looks, crit=body.crit, ko=body.ko, parts=parts)
             asked = [x["id"] for x in (state(s, cid).saves or []) if x.get("id") not in had
                      and (x.get("link") or {}).get("concentration") == tok.id]
             now = hp_state(s, tok)
@@ -2553,6 +2562,20 @@ def build(app) -> APIRouter:
             return [as_dict(append(s, cid, user.id, "note", {"text": text}, "all" if public else "gm"))]
         return await change_initiative(cid, user, gm, fn)
 
+    @r.post("/initiative/reaction")
+    async def init_reaction(cid: int, body: InitReaction, user: User = Depends(current_user)):
+        """Mark a combatant's reaction used or not (T7.12): the GM for anyone, a player for their own character."""
+        m = require_role(app, user, cid, ("dm", "codm", "player"))
+        gm = m.role in GM
+        looks = Looks(cid)
+
+        def fn(s, tr):
+            e = entry_or_404(tr, body.entry)
+            if not gm and not controls(s, e, user.id, looks):
+                raise HTTPException(403, "you mark only your own character's reaction")
+            tr.react(e["id"], body.used)
+        return await change_initiative(cid, user, gm, fn)
+
     @r.post("/initiative/surprise")
     async def init_surprise(cid: int, body: InitSurprise, user: User = Depends(current_user)):
         """Mark a side surprised, or not, before the fight starts (T6.31): each loses its first turn."""
@@ -2919,7 +2942,11 @@ def build(app) -> APIRouter:
                 p_before, g_before = player_views(s, cid, tr, looks), tr.to_dict()
                 cur["death_round"] = tr.round
                 st.initiative = tr.to_dict()
-            r = roll_dice("d20")
+            try:
+                plus = looks.derived(ch)[1]["death_save"]       # a Cloak of Protection counts here too
+            except Exception:                                   # a sheet the rules can't read still gets its save
+                plus = 0
+            r = roll_dice(f"d20{plus:+d}" if plus else "d20")
             nat = r.parts[0]["dice"][0]["v"]
             conds, hp = set(sheet.conditions), 0
             if nat == 20:

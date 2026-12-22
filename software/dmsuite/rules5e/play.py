@@ -413,7 +413,7 @@ def check_targets(name: str, slug: str, data: dict, cast_level: int, char_level:
 
 
 def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = False, ritual: bool = False,
-              targets: list[int] | None = None, grows: str | None = None):
+              targets: list[int] | None = None, grows: str | None = None, on_self: bool = True):
     """What casting a spell does: the sheet after (slot spent, concentration set), the rolls to make (none,
     one, or one per beam, ray or target), the words for the log, the spell whose concentration it ends, if
     any, and the save to ask of the targets (T6.70), if any. `grows` is the type of damage a higher slot raises,
@@ -483,6 +483,8 @@ def plan_cast(sheet, derived: dict, look, slug: str, level=None, pact: bool = Fa
     if data.get("concentration"):
         stopped = sheet.concentration if sheet.concentration and sheet.concentration != name else None
         update["concentration"] = name
+    if slug == "mage-armor" and on_self and not targets and not sheet.armor:       # (T7.4)
+        update["mage_armor"] = True
     after = Sheet.model_validate({**sheet.model_dump(), **update})
 
     sc = stats(entry, derived)

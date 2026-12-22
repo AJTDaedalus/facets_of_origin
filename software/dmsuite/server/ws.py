@@ -3,7 +3,9 @@
 A client opens /ws and sends {"type": "hello", "token", "campaign", "since"}. The server answers
 {"type": "welcome", "role", "user_id", "username", "last_seq", "events", "more"}. When "more" is true,
 {"type": "backlog", "events", "more"} pages follow until it's false. After that the server pushes
-{"type": "event", "event"} for each new event this viewer may see (DESIGN D-S3, D-S4).
+{"type": "event", "event"} for each new event this viewer may see (DESIGN D-S3, D-S4). A hello with
+"presence": true also gets {"type": "presence", "users"}, the ids of the members with the table open, at once and
+whenever that changes (T7.17).
 
 Commands carry an optional client id `cid` (a short string), answered with {"type": "ack", "cid", "seq"}
 or {"type": "error", "cid", "message"}:
@@ -17,12 +19,14 @@ or {"type": "error", "cid", "message"}:
       without (P3-D6).
       "mode": "adv" | "dis" puts advantage or disadvantage on the roll's one d20 (P6-D3). A damage card's
       "crit": true doubles its dice; an attack card's "damage": [{expr, type?, magical?}, ...] rides along for the
-      log's Damage button (P6-D4).
+      log's Damage button (P6-D4). A damage card with its own "damage" list is one hit of several types (T7.16):
+      the server rolls each part, the total is theirs together, the card's "parts" say what each came to, and
+      it's applied once. "expr" isn't used then.
       "by": a monster token's id, from a GM (T6.26): players' copies drop the expression, dice and text, and a
       d20 card's total, so the monster's bonus doesn't show. With "action", the stat block's action the attack
       comes from, the server spends it first (T6.46): a recharge action is marked spent, a counted one uses one,
       and one that can't be used is refused. The action isn't kept on the card.
-  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?, "own"?, "targets"?}   a spell
+  {"type": "cast", "char", "spell", "level"?, "pact"?, "ritual"?, "mode"?, "own"?, "targets"?, "other"?}   a spell
       from a sheet
       (T6.17): the server spends the slot (or pact slot; none for a cantrip or a ritual), sets concentration, saves
       the sheet, and rolls the spell's attack, damage or healing as one card carrying "spell" and any "dc".
@@ -56,7 +60,7 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from dmsuite.rules5e import attacks as A
 from dmsuite.rules5e.damage import TYPES as DAMAGE_TYPES
-from dmsuite.rules5e.dice import DiceError, crit as crit_dice, parse as parse_dice, roll, with_mode
+from dmsuite.rules5e.dice import DiceError, Roll, crit as crit_dice, parse as parse_dice, roll, with_mode
 from dmsuite.server.auth import token_claims, user_from_token
 from dmsuite.server.routes.campaigns import membership
 from dmsuite.storage.models import TableState
@@ -126,6 +130,15 @@ def roll_card(card, parts: list, expr: str = "", target: dict | None = None, tot
             out["hit"] = nat == 20 or (nat != 1 and total >= target["ac"])
             out["ac"] = target["ac"]
     return out
+
+
+def roll_together(ds: list[dict], crit: bool) -> tuple[Roll, list[dict]]:
+    """One hit of several damage types (T7.16): each part rolled, the whole as one Roll, and what each part came to."""
+    rolls = [roll(crit_dice(d["expr"]) if crit else d["expr"]) for d in ds]
+    amounts = [max(0, r.total) for r in rolls]
+    text = "; ".join(f"{r.text}{' ' + d['type'] if d.get('type') else ''}" for r, d in zip(rolls, ds))
+    return (Roll(" + ".join(r.expr for r in rolls), sum(amounts), [p for r in rolls for p in r.parts], text),
+            [{"amount": n, **{k: v for k, v in d.items() if k != "expr"}} for n, d in zip(amounts, ds)])
 
 
 def wants_crit(card) -> bool:
@@ -198,6 +211,7 @@ class Conn:
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(QUEUE_MAX))
     task: asyncio.Task | None = None
     dead: bool = False
+    presence: bool = False               # asked in its hello to be told who's here (T7.17)
 
 
 class CommandError(Exception):
@@ -209,11 +223,28 @@ class Hub:
         self.app = app
         self.rooms: dict[int, set[Conn]] = defaultdict(set)
         self.rate: dict[tuple[int, int], deque] = defaultdict(deque)
+        self.present: dict[int, list[int]] = {}                # who was here at the last telling
 
     # --- connections ------------------------------------------------------------------------
     def add(self, conn: Conn) -> None:
         self.rooms[conn.campaign_id].add(conn)
         conn.task = asyncio.get_running_loop().create_task(self._sender(conn))
+
+    def here(self, campaign_id: int) -> list[int]:
+        """The members with the table open, by user id (T7.17)."""
+        return sorted({c.viewer.user_id for c in self.rooms.get(campaign_id, ())})
+
+    def tell_presence(self, campaign_id: int) -> None:
+        """Say who's here to every connection that asked, whenever that changes. It's never stored."""
+        now = self.here(campaign_id)
+        if self.present.get(campaign_id) == now:
+            return
+        self.present[campaign_id] = now
+        for conn in list(self.rooms.get(campaign_id, ())):
+            if self.present.get(campaign_id) is not now:      # a push dropped someone, and the new list has gone out
+                return
+            if conn.presence:
+                self.push(conn, {"type": "presence", "users": now})
 
     def push(self, conn: Conn, msg: dict) -> None:
         if conn.dead:
@@ -252,6 +283,7 @@ class Hub:
         except asyncio.QueueFull:
             if conn.task:
                 conn.task.cancel()
+        self.tell_presence(conn.campaign_id)
 
     def close_with(self, conn: Conn, reason: str) -> None:
         """Tell the client why, then close."""
@@ -263,6 +295,7 @@ class Hub:
             pass
         conn.dead = True
         self.rooms[conn.campaign_id].discard(conn)
+        self.tell_presence(conn.campaign_id)
 
     async def close(self) -> None:
         for room in list(self.rooms.values()):
@@ -385,22 +418,30 @@ class Hub:
             mode = mine = A.net([mode, own])
         try:
             raw = str(msg.get("expr", ""))[:300]
-            try:
-                expr = with_mode(raw, mode)
-            except DiceError:
-                if msg.get("mode") or not (effects or own):
-                    raise
-                mode = mine = None                       # a mode the roller didn't pick, on a roll with no single d20
-                expr = raw
-            if wants_crit(raw_card):
-                expr = crit_dice(expr)
-            result = shared[0] if shared else roll(expr)
+            together = None
+            if isinstance(raw_card, dict) and raw_card.get("kind") == "damage" and raw_card.get("damage") is not None:
+                if mode:
+                    raise CommandError("damage has no advantage or disadvantage")
+                result, together = roll_together(attack_damage(raw_card["damage"]), wants_crit(raw_card))
+            else:
+                try:
+                    expr = with_mode(raw, mode)
+                except DiceError:
+                    if msg.get("mode") or not (effects or own):
+                        raise
+                    mode = mine = None                   # a mode the roller didn't pick, on a roll with no single d20
+                    expr = raw
+                if wants_crit(raw_card):
+                    expr = crit_dice(expr)
+                result = shared[0] if shared else roll(expr)
             if shared is not None and not shared:
                 shared.append(result)
         except DiceError as e:
             raise CommandError(str(e)) from None
         judged = {**target, "ac": target["ac"] + A.COVER.get(cover, 0)} if target and target["ac"] is not None else target
         card = roll_card(raw_card, result.parts, result.expr, judged, result.total)
+        if card and together:
+            card["parts"] = together
         if card and extra_card:                       # a cast's own fields (T6.17), from the server
             card.update(extra_card)
         if card and by is not None:
@@ -641,7 +682,8 @@ def mount(app) -> None:
             await refuse(ws, "not logged in, or not a member of that campaign", 4403)
             return
         claims = token_claims(app, token) or {}
-        conn = Conn(ws, cid, Viewer(user.id, m.role), expires=float(claims.get("exp", 0)) or float("inf"))
+        conn = Conn(ws, cid, Viewer(user.id, m.role), expires=float(claims.get("exp", 0)) or float("inf"),
+                    presence=hello.get("presence") is True)
         # Join the room and read the backlog with no await in between: no broadcast can slip into the gap,
         # and an event read here and also broadcast later is dropped by the client by its sequence number.
         hub.add(conn)
@@ -652,6 +694,9 @@ def mount(app) -> None:
                         "last_seq": last, "events": first, "more": len(pages) > 1})
         for i, page in enumerate(pages[1:], 2):
             hub.push(conn, {"type": "backlog", "events": page, "more": i < len(pages)})
+        hub.tell_presence(cid)
+        if conn.presence:                        # a second tab changes nobody's list, but still needs it
+            hub.push(conn, {"type": "presence", "users": hub.here(cid)})
         try:
             while not conn.dead:
                 raw = await ws.receive_text()

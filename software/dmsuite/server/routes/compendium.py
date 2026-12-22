@@ -69,10 +69,11 @@ def build_campaign(app) -> APIRouter:
                cr_min: float | None = None, cr_max: float | None = None, type: str | None = None,
                level: int | None = None, school: str | None = None, cls: str | None = Query(None, alias="class"),
                rarity: str | None = None, category: str | None = None, level_max: int | None = None,
-               user: User = Depends(current_user)):
+               shared: bool = False, user: User = Depends(current_user)):
         m = require_role(app, user, cid, ANY)
         ready(cid)
-        return search_merged(app.state.compendium, store, cid, q, limit=limit, gm=m.role in ("dm", "codm"),
+        # `shared` leaves out packs only GMs read, for a GM picking something for a sheet, which can't use them (T7.18)
+        return search_merged(app.state.compendium, store, cid, q, limit=limit, gm=m.role in ("dm", "codm") and not shared,
                              kind=kind, cr_min=cr_min,
                              cr_max=cr_max, type=type, level=level, school=school, cls=cls, rarity=rarity,
                              category=category, level_max=level_max)

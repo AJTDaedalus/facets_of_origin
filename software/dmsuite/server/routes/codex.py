@@ -1,8 +1,10 @@
 """Codex routes (TASKS T1.9, T1.10). The book is read in place; reveals are live state. Players get only
 revealed entries, with unrevealed secret blocks cut out on the server (DESIGN D-S4, D-S12)."""
+import json
 import re
 import threading
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,6 +13,8 @@ from sqlalchemy import delete, select
 
 from fastapi.responses import FileResponse
 
+from dmsuite.rules5e import travel as TR
+from dmsuite.rules5e.item_rules import DAY, dawns_between
 from dmsuite.codex.book import Book
 from dmsuite.codex.calendar import Calendar, clock_moved, now_of, pin_clock, set_clock_minutes
 from starlette.concurrency import run_in_threadpool
@@ -22,6 +26,21 @@ from dmsuite.storage.models import Campaign, Membership, PlayerReveal, Reveal, U
 from dmsuite.table.events import append, as_dict
 
 GM = ("dm", "codm")
+
+
+class QuestBody(BaseModel):
+    path: str = Field(min_length=1, max_length=400)
+    status: Literal["open", "done", "failed"] | None          # None goes back to the book's
+
+
+class TravelBody(BaseModel):
+    pace: Literal["fast", "normal", "slow"]
+    hours: float | None = Field(None, gt=0, le=24)
+    miles: float | None = Field(None, gt=0, le=200)
+    difficult: bool = False
+    table: str | None = Field(None, min_length=1, max_length=400)
+    every: float | None = Field(None, ge=0.25, le=24)       # hours between rolls on the table
+    dry: bool = False                                       # work it out and change nothing
 
 
 class RevealBody(BaseModel):
@@ -81,7 +100,7 @@ def build(app) -> APIRouter:
             b = books.get(cid)
             if b is None or b.root != (root or folder / "__no_book__"):
                 b = books[cid] = Book(root if root else folder / "__no_book__")
-        if b.refresh(force=force):
+        if b.refresh(force=force) and b.root.is_dir():       # a folder that's away for a moment hasn't lost its entries
             forget_vanished(cid, b)
         return b
 
@@ -92,6 +111,24 @@ def build(app) -> APIRouter:
             books.pop(cid, None)
             cleared.pop(cid, None)          # paths can be spoilers in themselves (review Q2 of 6.10)
     app.state.forget_campaign.append(forget)
+
+    def get_json(s, key: str) -> dict:
+        kv = s.get(KeyValue, key)
+        try:
+            got = json.loads(kv.value) if kv is not None and kv.value else {}
+        except ValueError:
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def put_json(s, key: str, value: dict) -> None:
+        kv, text = s.get(KeyValue, key), json.dumps(value)
+        if kv is None:
+            s.add(KeyValue(key=key, value=text))
+        else:
+            kv.value = text
+
+    def quest_status(s, cid: int) -> dict[str, str]:
+        return get_json(s, f"quests:{cid}")
 
     def forget_vanished(cid: int, b: Book) -> None:
         """A reveal whose entry has left the book is cleared, so a different file later created at that path
@@ -107,6 +144,9 @@ def build(app) -> APIRouter:
                             if p not in present})
             if alone:                                   # listed with the table's on the status page (review G6)
                 s.execute(delete(PlayerReveal).where(PlayerReveal.campaign_id == cid, PlayerReveal.path.in_(alone)))
+            status = quest_status(s, cid)
+            if status.keys() - present:                 # and a quest's status (T7.8)
+                put_json(s, f"quests:{cid}", {p: v for p, v in status.items() if p in present})
             return sorted(set(gone) | set(alone))
         gone = db.write_sync(clear)
         if gone:
@@ -303,6 +343,8 @@ def build(app) -> APIRouter:
         gm = m.role in GM
         b, vis = book(cid), reveals(cid, None if gm else user.id)
         snap = b.snap
+        with db.session() as s:
+            chosen = quest_status(s, cid)
         out = []
         for path, e in sorted(snap.entries.items()):
             if e.kind != "quest" or not (gm or path in vis):
@@ -312,12 +354,45 @@ def build(app) -> APIRouter:
                 q = ce.front.get("quest")
                 if ce.kind == "clue" and isinstance(q, str) and b.resolve(q, snap) == path and (gm or cp in vis):
                     clues.append({"path": cp, "title": ce.title, **({"revealed": cp in vis} if gm else {})})
-            status = e.front.get("status", "open")
+            status = chosen.get(path) or e.front.get("status", "open")
             row = {"path": path, "title": e.title, "status": status if isinstance(status, str) and status else "open"}
             if gm:
                 row["revealed"] = path in vis
+                if path in chosen:
+                    row["set"] = True                       # set here, over the book's own status (T7.8)
             out.append({**row, "clues": clues})
         return out
+
+    @r.put("/quests")
+    async def set_quest(cid: int, body: QuestBody, user: User = Depends(current_user)):
+        """A quest's status as game state (T7.8): the book's file is never written (D-S12). Those who can see the
+        quest are told."""
+        require_role(app, user, cid, GM)
+        e = entry_or_404(book(cid), body.path)
+        if e.kind != "quest":
+            raise HTTPException(404, "that entry isn't a quest")
+
+        def save(s):
+            cur = quest_status(s, cid)
+            if cur.get(body.path) == body.status:
+                return []
+            cur.pop(body.path, None)
+            if body.status:
+                cur[body.path] = body.status
+            put_json(s, f"quests:{cid}", cur)
+            book_says = e.front.get("status")
+            payload = {"path": body.path, "title": e.title,
+                       "status": body.status or (book_says if isinstance(book_says, str) and book_says else "open")}
+            if s.scalar(select(Reveal).where(Reveal.campaign_id == cid, Reveal.path == body.path,
+                                             Reveal.secret.is_(None))) is not None:
+                return [as_dict(append(s, cid, user.id, "codex.quest", payload, "all"))]
+            alone = s.scalars(select(PlayerReveal.user_id).where(PlayerReveal.campaign_id == cid, PlayerReveal.secret == "",
+                                                                 PlayerReveal.path == body.path).distinct())
+            return [as_dict(append(s, cid, user.id, "codex.quest", payload, "gm"))] + \
+                   [as_dict(append(s, cid, user.id, "codex.quest", payload, f"u:{u}")) for u in sorted(alone)]
+        for ev in await db.write(save):
+            await app.state.hub.broadcast(cid, ev)
+        return {"ok": True}
 
     # --- handout images -----------------------------------------------------------------------------------
     IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
@@ -414,6 +489,18 @@ def build(app) -> APIRouter:
             await app.state.hub.broadcast(cid, ev)
         return {"today": desc}
 
+    def new_dawns(s, cid: int, start: int, end: int) -> int:
+        """The dawns passed that weren't counted before. Putting the clock back a few hours and on again passes
+        one twice, and it recharges items once. Going back more than a day is a new date, and counting starts there."""
+        seen = get_json(s, f"dawn:{cid}").get("upto")
+        if end < start:
+            seen = max(seen, start) if isinstance(seen, int) else start
+            put_json(s, f"dawn:{cid}", {"upto": end if seen - end > DAY else seen})
+            return 0
+        if isinstance(seen, int) and seen > start:
+            start = min(seen, end)
+        return dawns_between(start, end)
+
     def advance_in(s, cid: int, actor: int, cal: Calendar, delta: int, why: str | None = None) -> tuple[list, dict]:
         """Inside a write: move the clock by `delta` minutes and record `time.advanced`, then end the timers it
         passed (T6.41). Rests use it too (T4.8). Returns the events and the new moment."""
@@ -437,7 +524,101 @@ def build(app) -> APIRouter:
             payload["why"] = why
         ev = as_dict(append(s, cid, actor, "time.advanced", payload, "all"))
         s.flush()
-        return [ev] + app.state.clock_tick(s, cid, actor), desc
+        start = cal.ordinal(date0) * 24 * 60 + minute0
+        dawns = new_dawns(s, cid, start, start + applied)                   # charges come back (T7.5)
+        return [ev] + app.state.clock_tick(s, cid, actor) + (app.state.dawn(s, cid, actor, dawns) if dawns else []), desc
+
+    # --- travel (T7.10) -----------------------------------------------------------------------------------------
+    def travelled(s, cid: int, cal: Calendar) -> float:
+        """Hours on the road today: a new date or a long rest starts the count again."""
+        got = get_json(s, f"travel:{cid}")
+        date, _ = now_of(s, cid, cal)
+        h = got.get("hours")
+        return float(h) if got.get("day") == cal.ordinal(date) and isinstance(h, (int, float)) else 0.0
+
+    def rested(s, cid: int) -> None:
+        if s.get(KeyValue, f"travel:{cid}") is not None:
+            put_json(s, f"travel:{cid}", {})
+    app.state.travel_rested = rested
+
+    def neat(x: float) -> float | int:
+        x = round(x, 2)
+        return int(x) if x == int(x) else x
+
+    @r.get("/travel")
+    def travel_today(cid: int, user: User = Depends(current_user)):
+        require_role(app, user, cid, GM)
+        cal = calendar_of(cid)
+        with db.session() as s:
+            return {"today_hours": neat(travelled(s, cid, cal)), "paces": {k: p["effect"] for k, p in TR.PACES.items()}}
+
+    @r.post("/travel")
+    async def travel(cid: int, body: TravelBody, user: User = Depends(current_user)):
+        """One leg of a day's travel: the clock moves, the table hears how far and which forced march saves are
+        due, and the GMs alone get the rolls on an encounter table, one for each interval that ends in the leg."""
+        require_role(app, user, cid, GM)
+        if (body.hours is None) == (body.miles is None):
+            raise HTTPException(422, "give the hours or the miles, one of them")
+        if (body.table is None) != (body.every is None):
+            raise HTTPException(422, "a table to roll needs how often to roll it")
+        cal = calendar_of(cid)
+
+        def plan(s) -> dict:
+            before = travelled(s, cid, cal)
+            h = body.hours if body.hours is not None else TR.hours(body.miles, body.pace, body.difficult, before)
+            h = round(h * 60) / 60                                  # the clock keeps whole minutes
+            if before + h > 24:
+                raise HTTPException(422, f"that's {neat(before + h)} hours on the road in one day; travel a day at a time")
+            if h <= 0:
+                raise HTTPException(422, "that's less than a minute on the road")
+            far = TR.miles(h, body.pace, body.difficult, before) if body.hours is not None else body.miles
+            return {"pace": body.pace, "hours": neat(h), "miles": neat(far), "today_hours": neat(before + h),
+                    "minutes": round(h * 60), "saves": TR.forced_march(before, h), "effect": TR.PACES[body.pace]["effect"],
+                    "difficult": body.difficult, "dry": body.dry, "rolls": []}
+        if body.dry:
+            with db.session() as s:
+                return plan(s)
+        # rolled before the write, so a table that can't roll moves nothing
+        with db.session() as s:
+            first = plan(s)
+            start = now_of(s, cid, cal)
+        times = []
+        if body.table:
+            step = round(body.every * 60)
+            times = list(range(step, first["minutes"] + 1, step))
+            if len(times) > 24:
+                raise HTTPException(422, "that's more than 24 rolls; roll less often")
+            await run_in_threadpool(lambda: app.state.rolltables(cid))
+            for m in times:
+                res = await app.state.roll_table(cid, body.table)
+                date, minute = cal.add_minutes(*start, m)
+                first["rolls"].append({**{k: res[k] for k in ("table", "die", "roll", "text", "problems")},
+                                       "id": res["id"], "source": res["source"], "nested": res["nested"],
+                                       "at": cal.describe(date, minute)["time"]})
+
+        def save(s):
+            out = {**plan(s), "rolls": first["rolls"]}
+            how = f"{out['miles']} miles at a {body.pace} pace" + (" over difficult terrain" if body.difficult else "")
+            evs = [as_dict(append(s, cid, user.id, "note", {"text": f"The party travels {how}, {out['hours']} hours. {out['effect']}."}, "all"))]
+            moved, _ = advance_in(s, cid, user.id, cal, out["minutes"], why="travel")
+            evs += moved
+            date, _ = now_of(s, cid, cal)
+            # past midnight the count goes on with the march it belongs to, until the date turns again or they rest
+            put_json(s, f"travel:{cid}", {"day": cal.ordinal(date), "hours": out["today_hours"]})
+            if out["saves"]:
+                dcs = ", ".join(f"DC {d}" for d in out["saves"])
+                evs.append(as_dict(append(s, cid, user.id, "note", {
+                    "text": f"Forced march: each character makes a Constitution save for each hour past 8 ({dcs}). "
+                            "A failure is one level of exhaustion."}, "all")))
+            for roll in out["rolls"]:
+                payload = {k: v for k, v in roll.items() if k != "at"}
+                evs.append(as_dict(append(s, cid, user.id, "rolltable.rolled",
+                                          {**payload, "table": f"{roll['table']}, {roll['at']}", "shown": False}, "gm")))
+            return out, evs
+        out, evs = await db.write(save)
+        for ev in evs:
+            await app.state.hub.broadcast(cid, ev)
+        return out
 
     app.state.calendar_of = calendar_of
     app.state.advance_in = advance_in

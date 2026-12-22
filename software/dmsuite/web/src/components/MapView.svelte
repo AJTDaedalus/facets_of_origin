@@ -405,8 +405,95 @@
     untrack(() => { if (ids.join() !== ownPcs.join()) ownPcs = ids; });
   });
 
+  // two fingers zoom and pan the map (T7.15). The second finger drops whatever the first had begun, and what's
+  // left of the gesture does nothing until every finger is up.
+  const fingers = new Map<number, { clientX: number; clientY: number }>();
+  let pinch: { d: number; x: number; y: number } | null = null;
+  let pinched = false;
+  let tap: (() => void) | null = null;          // a ping or a spawn by touch waits for the finger to lift
+  function spread() {
+    const [a, b] = [...fingers.values()];
+    return { d: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+             x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+  }
+  function finger(ev: PointerEvent): boolean {
+    if (ev.pointerType !== "touch") return false;
+    if (!fingers.size) pinched = false;
+    fingers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+    if (fingers.size < 2) return false;
+    drag = null; dragTok = null; ruler = null; pen = null; fogBox = null; tplDraft = null; dragEnd = null; tap = null;
+    pinch = fingers.size === 2 ? spread() : null;
+    pinched = true;
+    return true;
+  }
+  function pinchMove(ev: PointerEvent): boolean {
+    if (!fingers.has(ev.pointerId)) return false;
+    fingers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+    if (!pinched) return false;
+    if (pinch && fingers.size === 2) {
+      const now = spread(), was = toMap({ clientX: pinch.x, clientY: pinch.y });
+      zoomAt(was.x, was.y, pinch.d / now.d);
+      const at = toMap({ clientX: now.x, clientY: now.y });
+      vx += was.x - at.x; vy += was.y - at.y;               // the point under the fingers stays under them
+      pinch = now;
+    }
+    return true;
+  }
+  function lift(ev: PointerEvent): boolean {
+    if (!fingers.delete(ev.pointerId)) return false;
+    pinch = null;
+    const act = tap; tap = null;
+    if (pinched) return true;
+    if (act && ev.type === "pointerup") act();
+    return false;
+  }
+
+  // the focused token moves with the arrow keys (T7.15), through the same request as a drag. Presses close
+  // together are one move, so five squares is one line in the log and one check by the server.
+  let keyed = $state<{ id: number; x: number; y: number } | null>(null);
+  let keyTimer: ReturnType<typeof setTimeout> | undefined;
+  const STEP: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  async function settleKeys() {
+    clearTimeout(keyTimer);
+    const k = keyed;
+    if (!k) return;
+    const was = tokens.find((t) => t.id === k.id);
+    if (was && (was.x !== k.x || was.y !== k.y)) {
+      tokens = tokens.map((t) => (t.id === k.id ? { ...t, x: k.x, y: k.y } : t));
+      keyed = null;
+      try { await api("PATCH", `/api/campaigns/${campaign}/tokens/${k.id}`, { x: k.x, y: k.y }); }
+      catch (e) { error = (e as Error).message; load(); }
+    } else keyed = null;
+  }
+  $effect(() => () => clearTimeout(keyTimer));
+  function tokenKey(ev: KeyboardEvent, t: any) {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selected = t.id; return; }
+    const step = STEP[ev.key];
+    if (!step || !scene || !canMove(t) || dragTok) return;
+    ev.preventDefault();
+    if (keyed && keyed.id !== t.id) settleKeys();
+    const from = keyed ?? t, by = t.size < 1 ? 0.5 : 1;
+    const to = snap(from.x + step[0] * by + t.size / 2, from.y + step[1] * by + t.size / 2, t.size, false, scene.cols, scene.rows);
+    keyed = { id: t.id, x: to.x, y: to.y };
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(settleKeys, 350);
+  }
+  // N is Next turn for the GM, unless someone is typing or a dialog is open
+  function nextKey(ev: KeyboardEvent) {
+    if (ev.key.toLowerCase() !== "n" || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || !isGm || viewAs) return;
+    const t = ev.target as HTMLElement | null;
+    if ((t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) || document.querySelector("dialog[open]")) return;
+    if (!initiative?.current || !svg?.getClientRects().length) return;            // no fight, or another tab is showing
+    ev.preventDefault();
+    api("POST", `/api/campaigns/${campaign}/initiative/next`, { from: initiative.current }).then(load)
+      .catch((e) => { error = (e as Error).message; });
+  }
+
   function down(ev: PointerEvent) {
     if (!scene || ev.button !== 0) return;
+    if (finger(ev)) return;
+    if (keyed) settleKeys();
     const at = sq(ev);
     (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
     if (tool === "ruler") { ruler = { x1: at.x, y1: at.y, x2: at.x, y2: at.y }; return; }
@@ -419,9 +506,19 @@
                    size: Math.max(5, Number(tplSize) || 5), angle: 0, width: Math.max(5, Number(tplWidth) || 5) };
       return;
     }
-    if (tool === "ping") { send({ type: "point", scene: scene.id, x: at.x, y: at.y }).catch(() => {}); return; }
-    if (tool === "spawn" && isGm) { spawnAt(Math.min(scene.cols, Math.max(0, at.x)), Math.min(scene.rows, Math.max(0, at.y))); return; }
-    if (tool === "walls" && isGm && !viewAs) { wallDown(at, ev.altKey); return; }
+    if (tool === "ping" || (tool === "spawn" && isGm)) {
+      const on = scene.id, act = tool === "ping"
+        ? () => { send({ type: "point", scene: on, x: at.x, y: at.y }).catch(() => {}); }
+        : () => { spawnAt(Math.min(scene!.cols, Math.max(0, at.x)), Math.min(scene!.rows, Math.max(0, at.y))); };
+      if (ev.pointerType === "touch") tap = act; else act();
+      return;
+    }
+    if (tool === "walls" && isGm && !viewAs) {
+      // a finger waits for the lift like a ping, unless it's on the selected wall's end, which it drags
+      const free = ev.altKey, onEnd = seg && [seg.a, seg.b].some((e) => Math.hypot(e[0] - at.x, e[1] - at.y) < 0.3);
+      if (ev.pointerType === "touch" && !onEnd) tap = () => wallDown(at, free); else wallDown(at, free);
+      return;
+    }
     const hit = [...tokens].reverse().find((t) => at.x >= t.x && at.x <= t.x + t.size && at.y >= t.y && at.y <= t.y + t.size);
     if (hit) {
       selected = hit.id;
@@ -472,6 +569,7 @@
   }
 
   function move(ev: PointerEvent) {
+    if (pinchMove(ev)) return;
     if (tool === "walls" && scene) {
       const at = sq(ev);
       const p = onMap(at, ev.altKey);
@@ -492,6 +590,7 @@
     vy = drag.vy - (ev.clientY - drag.y) * drag.k;
   }
   async function up(ev: PointerEvent) {
+    if (lift(ev)) return;
     drag = null;
     ruler = null;
     if (dragEnd) {
@@ -612,7 +711,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => { keydown(e); railKey(e); }} />
+<svelte:window onkeydown={(e) => { keydown(e); railKey(e); nextKey(e); }} />
 <div class="tablegrid" class:gm-grid={isGm} class:folded={railFolded}>
   {#if isGm}
     <aside class="leftrail" aria-label="The DM's tools">
@@ -875,12 +974,15 @@
                            stroke={penColor} stroke-width={0.08 * scene.grid} stroke-linecap="round" />{/if}
         {#each tokens as t (t.id)}
           {@const g = scene.grid}
-          {@const pos = dragTok && dragTok.id === t.id ? { x: dragTok.cx - t.size / 2, y: dragTok.cy - t.size / 2 } : t}
+          {@const pos = dragTok && dragTok.id === t.id ? { x: dragTok.cx - t.size / 2, y: dragTok.cy - t.size / 2 } : keyed && keyed.id === t.id ? keyed : t}
           {@const r = (t.size * g) / 2}
           {@const hw = healthOf(t)}
           <g transform={`translate(${pos.x * g + r} ${pos.y * g + r})`} class="tok" class:hidden-tok={t.hidden}
              class:gm-tok={t.layer === "gm"} class:fallen={!!t.fallen} data-testid="token" data-name={t.name} data-id={t.id}
-             data-health={hw ?? undefined} data-fallen={t.fallen ?? undefined}>
+             data-health={hw ?? undefined} data-fallen={t.fallen ?? undefined}
+             role="button" tabindex="0" aria-pressed={t.id === selected} onkeydown={(e) => tokenKey(e, t)} onblur={settleKeys}
+             aria-label={`${t.name}${canMove(t) ? ", arrow keys move it" : ""}`}>
+            <circle r={r * 1.2} class="focus-ring" fill="none" stroke-width={g * 0.06} pointer-events="none" />
             {#if t.art && art[t.art]}
               <clipPath id={`clip-${t.id}`}><circle r={r * 0.92} /></clipPath>
               <image href={art[t.art]} x={-r} y={-r} width={2 * r} height={2 * r} clip-path={`url(#clip-${t.id})`} />
@@ -1133,7 +1235,9 @@
   .pick-hint { margin: var(--s2) 0; }
   .under > :global(*) { flex: 1; min-width: 200px; }
   .under > :global(.tp) { flex: 3; order: -1; min-width: 300px; }
-  .tok { cursor: pointer; }
+  .tok { cursor: pointer; outline: none; }
+  .focus-ring { stroke: none; }
+  .tok:focus-visible .focus-ring { stroke: #fff; }
   .door circle { cursor: pointer; }
   .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; }
   .hidden-tok { opacity: 0.45; }

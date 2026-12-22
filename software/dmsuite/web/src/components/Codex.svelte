@@ -122,6 +122,12 @@
 
   // Print (T5.11): a GM picks the GM version or a players' handout; players print their own view.
   let printVersion = $state<"gm" | "players">("players");
+  async function setQuest(path: string, status: string) {
+    const base = `/api/campaigns/${campaign}`;
+    error = "";
+    try { await api("PUT", `${base}/quests`, { path, status: status || null }); quests = await api("GET", `${base}/quests`); }
+    catch (err) { error = (err as Error).message; }
+  }
   function printOut(by: "paths" | "kind", value: string) {
     const v = isGm ? printVersion : "players";
     const key = by === "paths" ? "path" : "kind";
@@ -142,7 +148,13 @@
     {#if view === "quests"}
       {#each quests as qu (qu.path)}
         <div class="panel quest" data-testid="quest">
-          <button class="ghost row-btn" onclick={() => open(qu.path)}><b>{qu.title}</b><span class="muted">{qu.status}</span></button>
+          <button class="ghost row-btn" onclick={() => open(qu.path)}><b>{qu.title}</b><span class="muted" data-testid="quest-status">{qu.status}</span></button>
+          {#if isGm}
+            <!-- game state, kept by the suite: the book's file isn't written (T7.8) -->
+            <select class="small" value={qu.set ? qu.status : ""} aria-label={`Status of ${qu.title}`}
+                    onchange={(e) => setQuest(qu.path, (e.target as HTMLSelectElement).value)} data-testid="quest-set">
+              <option value="">as the book says</option><option value="open">open</option><option value="done">done</option><option value="failed">failed</option></select>
+          {/if}
           {#each qu.clues as c (c.path)}<button class="ghost clue" onclick={() => open(c.path)}>· {c.title}</button>{/each}
         </div>
       {/each}

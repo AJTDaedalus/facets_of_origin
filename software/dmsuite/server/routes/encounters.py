@@ -1,5 +1,6 @@
 """Encounter routes (TASKS T1.13). Encounters are DM prep: suite data kept as YAML files in the campaign
 folder's `encounters/` (DESIGN D-S12), GM-only, with difficulty worked out against the party."""
+import math
 import os
 import re
 import tempfile
@@ -18,6 +19,7 @@ from dmsuite.server.auth import current_user
 from dmsuite.server.config import REPO_ROOT, is_inside
 from dmsuite.server.routes.campaigns import require_role
 from dmsuite.storage.models import Campaign, Character, User
+from dmsuite.table import fights as F
 
 GM = ("dm", "codm")
 
@@ -70,6 +72,10 @@ def saved_loot(p) -> list[str]:
         return []
 
 
+class ReadBody(BaseModel):
+    text: str = Field(max_length=5000)
+
+
 class Encounter(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     monsters: list[Pick] = Field([], max_length=50)
@@ -116,6 +122,34 @@ def build(app) -> APIRouter:
                 continue
         return out
 
+    def rules(cid: int) -> tuple[E.Rules | None, str | None]:
+        """The campaign's own difficulty rules (T7.6), and what's wrong with its file if it can't be used."""
+        root = folder(cid).resolve()
+        p = root / "encounter_rules.yaml"
+        if not p.is_file():
+            return None, None
+        try:
+            if not is_inside(p.resolve(), root):
+                raise ValueError("it's a link out of the campaign folder")
+            if p.stat().st_size > 64 * 1024:
+                raise ValueError("it's over 64 KB")
+            return E.read_rules(yaml.safe_load(p.read_text(encoding="utf-8"))), None
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, RecursionError) as e:
+            return None, f"encounter_rules.yaml can't be used: {(str(e).splitlines() or [type(e).__name__])[0]}"
+
+    def difficulty(cid: int, levels: list[int], count: int, total: int) -> dict:
+        own, problem = rules(cid)
+        if own is not None:
+            try:
+                b, m = own.budget(levels), own.multiplier(count, len(levels))
+                return {"method": {"kind": "thresholds", "name": own.name, "problem": None}, "budget": b, "multiplier": m,
+                        "adjusted_xp": math.floor(total * m), "rating": own.rating(total * m, b)}
+            except ValueError as e:
+                problem = f"encounter_rules.yaml can't be used: {e}"
+        b = E.budget(levels)
+        return {"method": {"kind": "budget", "name": "SRD 5.2.1", "problem": problem}, "budget": b, "multiplier": 1,
+                "adjusted_xp": total, "rating": E.rating(total, b)}
+
     def evaluate(cid: int, enc: Encounter) -> dict:
         if not xp_table:
             xp_table.update(_xp_by_cr(app.state.compendium))
@@ -128,11 +162,11 @@ def build(app) -> APIRouter:
                              "cr": d.get("challenge_rating"), "xp": xp, "xp_unknown": unknown, "missing": not d})
         levels = enc.party_levels if enc.party_levels is not None else party(cid)
         try:
-            b = E.budget(levels)
+            d = difficulty(cid, levels, sum(p.count for p in enc.monsters), total)
         except ValueError as e:
             raise HTTPException(409, f"party levels: {e}")
         return {**enc.model_dump(), "party_override": enc.party_levels, "monsters": monsters, "total_xp": total,
-                "party_levels": levels, "budget": b, "rating": E.rating(total, b) if levels else "no party"}
+                "party_levels": levels, **d, **({} if levels else {"rating": "no party"})}
 
     def path(cid: int, slug: str) -> Path:
         if not SLUG.fullmatch(slug):
@@ -172,6 +206,20 @@ def build(app) -> APIRouter:
             except HTTPException as e:
                 out.append({"slug": p.stem, "name": p.stem, "error": e.detail})
         return out
+
+    @r.post("/read")
+    def read_text(cid: int, body: ReadBody, user: User = Depends(current_user)):
+        """The monsters a line of text names, with their counts, for the builder (T7.9)."""
+        require_role(app, user, cid, GM)
+        app.state.packs.ensure(cid, folder(cid))
+        known: dict[str, str] = {}
+        for comp, where, args in ((app.state.compendium, "campaign_id IS NULL", ()),
+                                  (app.state.packs.index, "campaign_id = ?", (cid,))):
+            with comp.lock:
+                known.update(comp.db.execute(f"SELECT slug, name FROM entry WHERE kind = 'monster' AND {where}", args))
+        got = F.read(body.text, F.names(known))
+        got["monsters"] = [{**m, "name": known[m["slug"]]} for m in got["monsters"][:50]]
+        return got
 
     @r.get("/{slug}")
     def get_one(cid: int, slug: str, user: User = Depends(current_user)):

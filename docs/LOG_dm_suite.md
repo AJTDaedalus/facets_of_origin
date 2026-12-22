@@ -1895,3 +1895,85 @@ Starting both apps from the new folder showed the reverse: the suite took the Fa
 own, even over `DMSUITE_PORT`, so both wanted port 8010. It reads only its own lines now and starts on 8100.
 
 The gate for the merged commit, and what ran on Windows, are in the pull request.
+
+## Phase 7.1: gear and features that move numbers, 2026-12-22
+
+- `rules5e/effects.py` finds every effect in force (items in use, features, feats, Mage Armor) and `derive` adds them up.
+  `rules5e/item_rules.py` has the SRD's magic items by slug: 70 with effects, 176 that need attunement and 49 with
+  charges. The tests read the SRD text and compare it with the tables, so a wrong row fails.
+- The vocabulary grew past the plan's list where a common SRD item or feature needed it: `spell_attack`, `spell_dc`, `pb`,
+  `speed_min`, `save_prof`, `half_prof_checks`, `ability_max`, and `when` for a condition on the sheet (armour, a shield,
+  conscious). Diamond Soul, Slippery Mind and Primal Champion came with them.
+- What an item lends doesn't count when a level is taken. Feat and multiclass requirements and the limit of 20 on an
+  increase go by the character's own score (`own_abilities`), because the item can come off again.
+- An item in a pack only the GM reads can still be awarded. The sheet shows its name and says its text isn't shared.
+- Loot typed into the parcel is matched to a magic item by its exact name, and the row says "linked".
+- A character who raised the AC bonus field to stand in for an item or feature now counts it twice. The sheet lists
+  what's counted and where it's from, so that shows, but nothing corrects it.
+- Left on the card, because it hangs on something the server can't see: ranged-only AC, the helm's ruby, a rod's light,
+  and the d20 for a wand's last charge.
+
+Tests: `tests/dmsuite/test_p7_gear.py`, 84 written before the code, with property tests that putting items away restores
+every number, that a second copy adds nothing and that dawns never overfill an item. `test_phase7_gear` drives a DM and
+two players through all five tasks.
+
+## Phase 7.2: the DM's desk, 2026-12-22
+
+- Encounter difficulty reads `encounter_rules.yaml` from the campaign folder when it's there. The awarded XP stays
+  unmultiplied. The owner's file isn't written: the DMG isn't among the books on this machine, and its numbers can't come
+  from memory into a file that would be trusted.
+- Travel takes seven hours or fewer as hours and eight as the SRD's day, so the pace table's own rounding is kept.
+- A quest's status is game state and never touches the book. It goes when the entry does.
+- A rolled result is matched on whole names, commas included. A shapechanger's bare name means its hybrid or own form.
+- Backups are on from the next start, in `dmsuite-backups` beside the data folder, unless that's inside the repo.
+- A spent reaction shows to players as well. Nothing enforces it, because the server can't see what a reaction was for.
+
+Tests: `test_p7_desk.py`, and `test_phase7_desk` in the browser. The full gate passed on that commit: 2116 passed, 23
+skipped.
+
+## Phase 7.3 and 7.4: the first night and the rehearsal, 2026-12-22
+
+- The builder's numbers come from `derive` through `POST /characters/preview`, so they can't differ from the saved
+  sheet. Its notes advise and refuse nothing, since a table may roll scores or bend a rule. A weapon the class and race
+  don't know is still offered, marked, and saved as not proficient.
+- An exported file holds the sheet's choices only. Import goes through the same checks as a new sheet. In a player's
+  file XP and granted levels are dropped and the page says so. A class level can still be anything, as in the builder.
+- Arrow-key steps close together are sent as one move. The player's walls and turns are judged as for a drag, because
+  it's the same request.
+- A ping or a spawn by touch waits for the finger to lift, so the first finger of a pinch doesn't place monsters.
+- Who's here is told only to clients that ask in their hello, and it's never stored.
+- An attack of several damage types is one card with its parts. Older cards still apply as they did. The importer
+  reads a second type only where the text joins it to the first ("and", "plus"). Over the SRD it finds the three spells
+  the SRD's data gives two types to. Packs already imported keep what they have until they're imported again.
+
+Tests: `test_p7_first_night.py`, `test_phase7_first_night`, and `test_phase7_exit_a_whole_evening`, which goes from an
+empty database to a recap and restores the page's own backup onto another server.
+
+### The same evening on a copy of the private packs
+
+Every class at three levels, race, background and subclass in the packs went through the builder's preview, 171 sheets,
+and all 338 items were each worn and attuned on a sheet. All of them derived once the packs were shared with the
+table. The builder, a sheet, a level-up and an encounter were then done by hand in a browser. Found and fixed:
+
+- The first page of a campaign with the books imported took about 14 seconds. The packs are now read with libyaml's
+  safe loader, which gives the same result in under 2. PyYAML's own loader is used where libyaml isn't there.
+- The level-up page asked for a class's whole spell list in one search, which stops at 200. A wizard with the books has
+  over 300, so the end of the alphabet couldn't be picked. It asks a level at a time now.
+- A GM making a sheet was offered races, classes and feats from packs only GMs can read, and saving was refused. Pickers
+  for a sheet ask with `shared`, which leaves those out.
+- An imported race lists its traits by name, so its weapon training was missed. The builder finds a trait by name now,
+  and has a tick for training the data doesn't hold.
+- The attack preview kept the old answer on proficiency after the class changed. It asks again.
+
+Left for the owner:
+
+- Every imported pack is marked for GMs only. For players to use book races, subclasses, feats, spells or items on a
+  sheet, `audience: all` goes at the top of those packs. The monster pack should stay as it is.
+- About 90 monsters in the monster pack are still untitled blocks, and a few names were garbled by the scan. The pack's
+  report lists them.
+
+### The independent review
+
+`REVIEW_dmsuite_p7.md` has seven important findings and thirteen small ones, all fixed. The worst was from the rehearsal's
+own fix: libyaml's loader builds nested YAML in C, and a pack nested thousands of levels deep ended the server. Packs
+past 100 levels are refused before they're built.

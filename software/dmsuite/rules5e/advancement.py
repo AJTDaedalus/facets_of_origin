@@ -91,20 +91,24 @@ def parse_loot_line(text: str) -> dict | None:
 
 
 def add_items(inventory: list[dict], items: list[dict]) -> list[dict]:
-    """Add items to an inventory, merging with an item of the same name (case ignored)."""
+    """Add items to an inventory, merging with an item of the same name (case ignored) unless the two are linked to
+    different entries. A linked item tells an unlinked one of its name what it is (T7.1)."""
     out = [dict(x) for x in inventory]
     for it in items:
         name = str(it["name"]).strip()[:MAX_NAME]
         qty = int(it.get("qty", 1))
-        have = next((x for x in out if x["name"].strip().lower() == name.lower()), None)
+        have = next((x for x in out if x["name"].strip().lower() == name.lower()
+                     and (not x.get("slug") or not it.get("slug") or x["slug"] == it["slug"])), None)
         if have is not None:
             have["qty"] = min(MAX_QTY, have["qty"] + qty)
+            if it.get("slug"):
+                have["slug"] = it["slug"]
             note = str(it.get("notes", "")).strip()
             if note and note not in have["notes"]:                     # keep both notes (review P11)
                 have["notes"] = "; ".join(x for x in (have["notes"], note) if x)[:500]
         else:
             out.append({"name": name, "qty": min(MAX_QTY, qty), "weight": float(it.get("weight", 0)) or 0,
-                        "notes": str(it.get("notes", ""))[:500]})
+                        "notes": str(it.get("notes", ""))[:500], **({"slug": it["slug"]} if it.get("slug") else {})})
     return out
 
 

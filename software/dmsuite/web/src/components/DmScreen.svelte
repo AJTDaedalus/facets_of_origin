@@ -3,11 +3,13 @@
   import { api } from "../lib/api";
   import { renderCodex } from "../lib/markdown";
   import { tabKeys } from "../lib/tabs";
+  import { fight } from "../lib/fight.svelte";
+  import Travel from "./Travel.svelte";
 
-  let { campaign, isGm, today = null, weather = null, weatherTable = null }:
-    { campaign: number; isGm: boolean; today?: any; weather?: string | null; weatherTable?: string | null } = $props();
+  let { campaign, isGm, today = null, weather = null, weatherTable = null, showBuilder }:
+    { campaign: number; isGm: boolean; today?: any; weather?: string | null; weatherTable?: string | null; showBuilder?: () => void } = $props();
 
-  type Section = { kind: string; slug: string; name: string; parent: string | null };
+  type Section = { kind: string; slug: string; name: string; parent: string | null; source: string };
   type Tbl = { id: string; name: string; source: string; die: string; rows: number; ok: boolean; problems: string[];
                secret?: boolean };
   let pane = $state<"rules" | "tables" | "names" | "today">("rules");
@@ -24,12 +26,12 @@
 
   async function findRules() {
     try {
-      const r = await api("GET", `/api/rules?q=${encodeURIComponent(q)}`);
+      const r = await api("GET", `/api/rules?campaign=${campaign}&q=${encodeURIComponent(q)}`);
       sections = r.sections; attribution = r.attribution;
     } catch (err) { error = (err as Error).message; }
   }
   async function openRule(s: Section) {
-    try { open = await api("GET", `/api/rules/${s.kind}/${s.slug}`); } catch (err) { error = (err as Error).message; }
+    try { open = await api("GET", `/api/rules/${s.kind}/${s.slug}?campaign=${campaign}`); } catch (err) { error = (err as Error).message; }
   }
   // the Names pane keeps its own list, so a search in Tables doesn't empty it (review R8)
   let names = $state<Tbl[]>([]);
@@ -51,6 +53,16 @@
     error = "";
     try { last = await api("POST", `/api/campaigns/${campaign}/rolltables/roll`, { id, show }); }
     catch (err) { error = (err as Error).message; }
+  }
+  // a result that names monsters, opened in the encounter builder (T7.9)
+  async function openFight(name: string, text: string) {
+    error = "";
+    try {
+      const r = await api("POST", `/api/campaigns/${campaign}/encounters/read`, { text });
+      if (!r.monsters.length) { error = "no monster in the compendium is named in that result"; return; }
+      fight.next = { ...r, name, text };
+      showBuilder?.();
+    } catch (err) { error = (err as Error).message; }
   }
   async function showLast() {
     if (!last || last.shown) return;
@@ -129,7 +141,7 @@
   <div class="stack" id="screen-pane" role="tabpanel" aria-labelledby={`screen-tab-${pane}`}>
   {#if pane === "rules"}
     {#if open}
-      <div class="row"><strong>{open.name}</strong><button class="ghost small" onclick={() => (open = null)}>Back</button></div>
+      <div class="row"><strong>{open.name}</strong>{#if open.source !== "srd"}<span class="tag">{open.source}</span>{/if}<button class="ghost small" onclick={() => (open = null)}>Back</button></div>
       <!-- markdown-it with html off: SRD text is escaped, never run -->
       <div class="md scroll" data-testid="rule-text">{@html html}</div>
       {#if isGm}{#each open.tables as t}
@@ -140,11 +152,11 @@
       <div class="scroll">
         {#each sections.slice(0, 80) as s (s.kind + s.slug)}
           <button class="ghost item" onclick={() => openRule(s)} data-testid="rule-row">
-            {s.name}{#if s.kind === "condition"}<span class="tag">condition</span>{/if}
+            {s.name}{#if s.kind === "condition"}<span class="tag">condition</span>{/if}{#if s.source !== "srd"}<span class="tag" data-testid="rule-pack">{s.source}</span>{/if}
           </button>
         {/each}
       </div>
-      <p class="muted tiny">SRD 5.1, CC BY 4.0</p>
+      <p class="muted tiny">SRD 5.1, CC BY 4.0{sections.some((s) => s.source !== "srd") ? ", with this campaign's own" : ""}</p>
     {/if}
   {:else if pane === "tables"}
     <input placeholder="Find a table" aria-label="Find a table" bind:value={tq} data-testid="tables-search" />
@@ -180,6 +192,7 @@
         <option value="min">minutes</option><option value="h">hours</option><option value="days">days</option></select>
       <button class="small" data-testid="time-by">Advance</button>
     </form>
+    <Travel {campaign} {today} {openFight} />
     <section class="timers stack" aria-labelledby="timers-h" data-testid="timers">
       <h4 id="timers-h">Timers</h4>
       {#each timers as t (t.id)}
@@ -219,6 +232,7 @@
       <strong>{last.table}</strong>{#if last.roll !== null} ({last.roll}){/if}: <span data-testid="table-result-text">{last.text}</span>
       {#if !last.shown}<span class="tag">secret</span>
         <button class="small" onclick={showLast} data-testid="table-show-last">Show to the table</button>{/if}
+      <button class="small ghost" onclick={() => openFight(last.table, last.text)} data-testid="table-fight">Open as a fight</button>
       {#each last.problems as p}<p class="error tiny">{p}</p>{/each}
     </div>
   {/if}

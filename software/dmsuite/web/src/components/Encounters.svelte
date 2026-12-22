@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../lib/api";
+  import { fight, type Fight } from "../lib/fight.svelte";
 
   let { campaign }: { campaign: number } = $props();
   type Row = { slug: string; name: string; total_xp?: number; rating?: string; error?: string };
@@ -17,6 +19,9 @@
   let codex = $state<{ path: string; title: string }[]>([]);
   let result = $state<any>(null);
   let error = $state("");
+  const now = () => JSON.stringify([slug, name, picks.map((p) => [p.slug, p.count]), links, notes, lootText, partyText]);
+  let kept = $state("");                        // the builder as it was opened, saved or cleared, to tell what isn't saved
+  const unsaved = () => now() !== kept;
 
   let loading = $state(true);
   async function load() {
@@ -26,6 +31,7 @@
     } finally { loading = false; }
   }
   load();
+  kept = untrack(now);
 
   const slugify = (s: string) =>
     s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || `encounter-${Date.now()}`;
@@ -44,7 +50,7 @@
       slug = s; name = e.name; notes = e.notes; links = e.links; lootText = (e.loot ?? []).join("\n");
       picks = e.monsters.map((m: any) => ({ slug: m.slug, count: m.count, name: m.name }));
       partyText = e.party_override ? e.party_override.join(", ") : "";     // keep a saved override (review N4)
-      result = e;
+      result = e; kept = now();
     } catch (err) { error = (err as Error).message; }
   }
   async function save() {
@@ -57,12 +63,23 @@
       await api("PUT", `/api/campaigns/${campaign}/encounters/${s}${creating ? "?create=true" : ""}`,
                 { name, monsters: picks.map(({ slug, count }) => ({ slug, count })), party_levels: party, links, notes,
                   loot: lootText.split("\n").map((x) => x.trim()).filter(Boolean) });
-      slug = s;
+      slug = s; kept = now();
       result = await api("GET", `/api/campaigns/${campaign}/encounters/${s}`);
       await load();
     } catch (err) { error = (err as Error).message; }
   }
-  function fresh() { slug = ""; name = ""; picks = []; links = []; notes = ""; lootText = ""; partyText = ""; result = null; }
+  // a rolled result opened as a fight (T7.9): a new encounter, with what it couldn't read said
+  let from = $state<Fight | null>(null);
+  $effect(() => {
+    const f = fight.next;
+    if (!f) return;
+    fight.next = null;
+    if (untrack(unsaved) && !confirm("The encounter being built isn't saved. Replace it with this roll?")) return;
+    fresh();
+    name = f.name; notes = f.text; from = f;
+    picks = f.monsters.map((m) => ({ ...m }));
+  });
+  function fresh() { from = null; slug = ""; name = ""; picks = []; links = []; notes = ""; lootText = ""; partyText = ""; result = null; kept = now(); }
 </script>
 
 <div class="enc">
@@ -76,6 +93,13 @@
     <button onclick={fresh} data-testid="enc-new">New encounter</button>
   </aside>
   <section class="stack">
+    {#if from}
+      <div class="panel small-text" data-testid="enc-from">
+        <p>From the roll: {from.text}</p>
+        {#if from.rolled.length}<p class="muted">Rolled {from.rolled.map((r) => `${r.dice}: ${r.total}`).join(", ")}.</p>{/if}
+        {#if from.unmatched.length}<p class="warn" data-testid="enc-unmatched">Check these by hand: {from.unmatched.join(", ")}.</p>{/if}
+      </div>
+    {/if}
     <div class="row">
       <label class="field">Name <input bind:value={name} data-testid="enc-name" /></label>
       <label class="field">Party levels <input placeholder="e.g. 3, 3, 4" bind:value={partyText} aria-describedby="enc-party-hint" data-testid="enc-party" />
@@ -110,15 +134,21 @@
       <div class="panel" data-testid="enc-result">
         <b>{result.total_xp} XP</b> against a party of {result.party_levels.length}
         (levels {result.party_levels.join(", ") || "—"}): <b>{result.rating}</b>
-        <span class="muted">· low {result.budget.low}, moderate {result.budget.moderate}, high {result.budget.high}</span>
+        <span class="muted">· {Object.entries(result.budget).map(([k, v]) => `${k} ${v}`).join(", ")}</span>
+        {#if result.multiplier !== 1}<div class="muted small-text" data-testid="enc-adjusted">Rated as {result.adjusted_xp} XP (× {result.multiplier} for the
+          number of monsters). The party still earns {result.total_xp}.</div>{/if}
       </div>
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
-    <p class="muted small-print">Difficulty uses the XP budget per character from the 2024 rules (SRD 5.2.1, CC BY 4.0).</p>
+    {#if result?.method?.problem}<p class="warn small-text" data-testid="enc-rules-problem">{result.method.problem}</p>{/if}
+    <p class="muted small-print" data-testid="enc-method">{#if result?.method?.kind === "thresholds"}Difficulty uses {result.method.name}, from this campaign's encounter_rules.yaml.
+      {:else}Difficulty uses the XP budget per character from the 2024 rules (SRD 5.2.1, CC BY 4.0).{/if}</p>
   </section>
 </div>
 
 <style>
+  .warn { color: var(--brass); margin: 0; }
+  .panel p { margin: 0; }
   .enc { display: grid; grid-template-columns: 240px 1fr; gap: 1rem; }
   @media (max-width: 760px) { .enc { grid-template-columns: 1fr; } }
   .row-btn { display: flex; justify-content: space-between; text-align: left; }
