@@ -3,7 +3,7 @@ import pytest
 import yaml
 
 from dmsuite.rules5e import encounters as E
-from tests.dmsuite.conftest import DEMO_ROOT, auth, bootstrap
+from tests.dmsuite.conftest import DEMO_ROOT, auth, being_read, bootstrap
 from tests.dmsuite.test_characters import FIGHTER, create
 
 
@@ -87,3 +87,15 @@ def test_broken_encounter_file_is_reported(world, client, campaigns_root):
     (d / "bad.yaml").write_text("monsters: [\n", encoding="utf-8", newline="\n")
     rows = client.get(f"/api/campaigns/{cid}/encounters", headers=auth(t["dm"])).json()
     assert rows[0]["slug"] == "bad" and rows[0]["error"]
+
+
+def test_a_save_waits_for_someone_reading_the_encounter(world, client, campaigns_root):
+    t, cid = world["tokens"], world["cid"]
+    url = f"/api/campaigns/{cid}/encounters/ford"
+    assert client.put(url, json={"name": "Old", "monsters": []}, headers=auth(t["dm"])).status_code == 200
+    path = campaigns_root / "vale" / "encounters" / "ford.yaml"
+    with being_read(path):
+        r = client.put(url, json={"name": "New", "monsters": []}, headers=auth(t["dm"]))
+    assert r.status_code == 200
+    assert client.get(url, headers=auth(t["dm"])).json()["name"] == "New"
+    assert [p.name for p in path.parent.iterdir()] == ["ford.yaml"]              # no temp file left behind

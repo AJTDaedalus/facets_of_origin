@@ -5,8 +5,8 @@ import threading
 import yaml
 
 from dmsuite.compendium.index import Compendium
-from dmsuite.compendium.packs import PackStore, search_merged
-from tests.dmsuite.conftest import auth, bootstrap, make_campaign
+from dmsuite.compendium.packs import PackStore, search_merged, write_entry
+from tests.dmsuite.conftest import auth, being_read, bootstrap, make_campaign
 from tests.dmsuite.test_packs import WRAITH
 
 
@@ -83,6 +83,19 @@ def test_c4_concurrent_writes_keep_every_entry(world, client, campaigns_root):
     [th.join() for th in threads]
     saved = yaml.safe_load((campaigns_root / "vale" / "packs" / "homebrew.yaml").read_text(encoding="utf-8"))
     assert errors == [] and len(saved["entries"]) == 20
+
+
+def test_c4_a_save_waits_for_someone_reading_the_pack(tmp_path):
+    """Another request reads the pack file while one saves it. Windows refuses to replace a file that's open, so
+    the save has to wait for the reader instead of losing the entry."""
+    store = PackStore()
+    write_entry(store, tmp_path, "homebrew", {"kind": "monster", "slug": "a", "name": "A", "data": {}}, "monster", "a")
+    path = tmp_path / "packs" / "homebrew.yaml"
+    with being_read(path):
+        write_entry(store, tmp_path, "homebrew", {"kind": "monster", "slug": "b", "name": "B", "data": {}}, "monster", "b")
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert [e["slug"] for e in saved["entries"]] == ["a", "b"]
+    assert [p.name for p in path.parent.iterdir()] == ["homebrew.yaml"]          # no temp file left behind
 
 
 def test_c5_packs_are_gm_only_unless_marked_for_all(world, client, campaigns_root):

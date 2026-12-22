@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from dmsuite.storage.models import Scene
-from tests.dmsuite.conftest import DEMO_ROOT, auth, bootstrap, unix_modes
+from tests.dmsuite.conftest import DEMO_ROOT, auth, being_read, bootstrap, unix_modes
 
 PLAN = """---
 title: The Road North
@@ -296,3 +296,16 @@ def test_s11_players_see_a_planned_sessions_title_only_once_it_starts(plan_world
     client.post(f"/api/campaigns/{cid}/sessions/1/start", headers=auth(t["dm"]))
     rows = client.get(f"/api/campaigns/{cid}/sessions", headers=auth(t["player"])).json()
     assert rows[0]["title"] == "The Road North"
+
+
+@pytest.mark.parametrize("what, file", [("plan", "1.md"), ("recap", "1.recap.md")])
+def test_a_save_waits_for_someone_reading_the_file(plan_world, client, what, file):
+    t, cid = plan_world["tokens"], plan_world["cid"]
+    url = f"/api/campaigns/{cid}/sessions/1/{what}"
+    assert client.put(url, json={"text": "Old text."}, headers=auth(t["dm"])).status_code == 200
+    path = plan_world["folder"] / "sessions" / file
+    with being_read(path):
+        r = client.put(url, json={"text": "New text."}, headers=auth(t["dm"]))
+    assert r.status_code == 200, r.text
+    assert client.get(url, headers=auth(t["dm"])).json()["text"] == "New text."
+    assert [p.name for p in path.parent.iterdir()] == [file]                     # no temp file left behind

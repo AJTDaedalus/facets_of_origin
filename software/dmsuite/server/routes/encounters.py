@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
+from dmsuite import osdep
 from dmsuite.rules5e import encounters as E
 from dmsuite.rules5e.sheet import Sheet
 from dmsuite.server.auth import current_user
@@ -200,7 +201,7 @@ def build(app) -> APIRouter:
             fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{slug}.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write(yaml.safe_dump(out, sort_keys=False, allow_unicode=True))
-            os.replace(tmp, p)
+            osdep.replace(tmp, p)
         return {"ok": True}
 
     @r.delete("/{slug}")
