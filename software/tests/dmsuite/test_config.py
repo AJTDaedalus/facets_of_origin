@@ -41,3 +41,15 @@ def test_symlink_into_repo_is_refused(tmp_path):
 def test_database_lives_in_data_dir(tmp_path):
     s = Settings(data_dir=tmp_path, _env_file=None)
     assert s.db_path == tmp_path / "dmsuite.db"
+
+
+def test_the_other_apps_settings_in_the_same_env_file_are_left_alone(tmp_path, monkeypatch):
+    """The Facets app keeps PORT and SECRET_KEY in the .env both apps read; PORT used to win over DMSUITE_PORT."""
+    monkeypatch.chdir(tmp_path)
+    for k in ("DMSUITE_PORT", "DMSUITE_DATA_DIR", "PORT"):
+        monkeypatch.delenv(k, raising=False)
+    (tmp_path / ".env").write_text("PORT=8010\nDATA_DIR=elsewhere\n", encoding="utf-8", newline="\n")
+    s = Settings()
+    assert s.port == 8100 and s.data_dir != Path("elsewhere")
+    (tmp_path / ".env").write_text("PORT=8010\nDMSUITE_PORT=8123\n", encoding="utf-8", newline="\n")
+    assert Settings().port == 8123

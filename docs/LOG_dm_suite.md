@@ -1891,4 +1891,7 @@ junctions, a data folder at the top of a drive keeps its lock in the temp folder
 changed file, and scripts are served as scripts whatever the registry says. The Facets app stopped at startup when the
 `.env` it shares with the suite held the suite's settings; it ignores them now.
 
+Starting both apps from the new folder showed the reverse: the suite took the Facets app's `PORT` from that file for its
+own, even over `DMSUITE_PORT`, so both wanted port 8010. It reads only its own lines now and starts on 8100.
+
 The gate for the merged commit, and what ran on Windows, are in the pull request.
