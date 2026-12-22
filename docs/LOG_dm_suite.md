@@ -1876,4 +1876,12 @@ On `feat/windows-port`. The owner is moving the project from WSL to Windows, so 
 Tests: `tests/dmsuite/test_osdep.py`. Tests that make links skip on Windows without Developer Mode and say so. Three
 that check Unix permissions or process groups skip there too, and one checks everything but the permissions.
 
+A browser flow failed twice on a loaded machine, with two causes. The Party page dropped a click made while it was
+still refreshing, with its buttons looking live, so a DM's Short rest could be lost; they're off until it's done. And the
+flow started combat before the players' rolls were in, which the server refuses. It holds the refresh back now, so the
+first would show every time. Its All button ticked no one if pressed before the party had loaded, and it's off until then.
+
+Two more flows failed on Windows, both from the tests. One hung a timer on whoever went first, and a downed goblin that
+won initiative took the timer with it when it left. The other looked for a tick that a quick refusal had already undone.
+
 The gate for the merged commit, and what ran on Windows, are in the pull request.
