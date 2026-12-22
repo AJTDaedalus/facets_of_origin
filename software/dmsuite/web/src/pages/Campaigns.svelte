@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
+  import Backups from "../components/Backups.svelte";
 
   let { me }: { me: { is_admin: boolean } } = $props();
   // campaign cards (T6.15): the title, your role and who plays; the folder, small, for GMs
@@ -61,6 +62,7 @@
       {/each}
     </div>
   {/if}
+  {#if me.is_admin}<Backups />{/if}
   {#if error}<p class="error">{error}</p>{/if}
 </section>
 

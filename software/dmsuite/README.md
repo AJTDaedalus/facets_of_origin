@@ -35,6 +35,7 @@ DMSUITE_DATA_DIR=/home/you/.local/share/dmsuite   # the database lives here; bac
 DMSUITE_CAMPAIGN_ROOTS=["/path/to/your/campaigns"] # folders holding campaign packs (JSON list)
 DMSUITE_EXTERNAL_URL=https://table.example.com     # the public address, used in invite links
 DMSUITE_PORT=8100
+DMSUITE_BACKUP_DIR=/path/to/backups                # daily backups; by default dmsuite-backups beside the data folder, empty for none
 DMSUITE_RENDER_TIMEOUT=600                         # seconds a map render from the app may take
 DMSUITE_RENDER_MEMORY_MB=4096                      # memory limit for a render (0 for none)
 ```

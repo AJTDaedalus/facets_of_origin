@@ -24,7 +24,7 @@ export class Table {
   private counter = 0;
   role = "";
   userId = 0;
-  /** Messages that aren't stored events: map pings, and new members for the GMs. */
+  /** Messages that aren't stored events: map pings, new members for the GMs, and who's here. */
   onTransient: ((msg: any) => void) | null = null;
 
   constructor(private campaign: number, private token: string, private onEvent: Listener,
@@ -49,7 +49,7 @@ export class Table {
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => ws.send(JSON.stringify({ type: "hello", token: this.token, campaign: this.campaign,
-                                                since: this.lastSeq }));
+                                                since: this.lastSeq, presence: true }));
     ws.onmessage = (m) => this.handle(JSON.parse(m.data));
     ws.onclose = () => {
       this.onStatus("closed");
@@ -73,7 +73,7 @@ export class Table {
       for (const e of msg.events as TableEvent[]) this.accept(e);
     } else if (msg.type === "event") {
       this.accept(msg.event, true);
-    } else if (msg.type === "point" || msg.type === "member" || msg.type === "member.gone") {
+    } else if (msg.type === "point" || msg.type === "member" || msg.type === "member.gone" || msg.type === "presence") {
       this.onTransient?.(msg);
     } else if (msg.type === "closed") {
       this.stopped = true;                        // removed, logged out or expired: don't reconnect

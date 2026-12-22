@@ -6,7 +6,7 @@ invented, generic content used by tests and the verify skill.
 """
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +43,8 @@ class Settings(BaseSettings):
     login_rate_limit: str = "5/minute"
     bcrypt_rounds: int = 12
     static_dir: Path = Path(__file__).resolve().parent / "static"
-    backup_dir: Path | None = None       # where daily backups go (T5.7); none means no daily backup
+    backup_dir: Path | None = None       # where daily backups go; unset, `dmsuite-backups` beside the data folder;
+                                         # empty, none are taken (T5.7, T7.11)
     backup_keep: int = 7                 # how many daily backups to keep
     render_timeout: float = 600          # seconds a map render may take (T5.1)
     render_memory_mb: int = 4096         # address-space limit for a render; 0 for none
@@ -59,6 +60,18 @@ class Settings(BaseSettings):
                                  "private campaigns must live outside it")
             out.append(real)
         return out
+
+    @field_validator("backup_dir", mode="before")
+    @classmethod
+    def _empty_means_none(cls, d):
+        return None if isinstance(d, str) and not d.strip() else d
+
+    @model_validator(mode="after")
+    def _backups_by_default(self):
+        if "backup_dir" not in self.model_fields_set:
+            d = (self.data_dir.parent / "dmsuite-backups").resolve()
+            self.backup_dir = None if is_inside(d, REPO_ROOT) else d
+        return self
 
     @field_validator("backup_dir")
     @classmethod

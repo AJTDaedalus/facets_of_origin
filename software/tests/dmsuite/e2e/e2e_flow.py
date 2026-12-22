@@ -141,6 +141,7 @@ def test_dm_and_two_players_play_and_survive_a_restart(server):
         p1.get_by_test_id("nc-name").fill("Aria")
         expect(p1.get_by_test_id("nc-class").locator("option[value='fighter']")).to_have_count(1)
         p1.get_by_test_id("nc-class").select_option("fighter")
+        p1.get_by_test_id("nc-method").select_option("own")
         for a, v in (("str", "16"), ("dex", "14"), ("con", "14")):
             p1.get_by_test_id(f"nc-{a}").fill(v)
         p1.get_by_test_id("nc-armor").select_option("chain-mail")
@@ -368,10 +369,11 @@ def make_fighter(page, name, race="human"):
     page.get_by_test_id("nc-name").fill(name)
     page.get_by_test_id("nc-race").select_option(race)
     page.get_by_test_id("nc-class").select_option("fighter")
+    page.get_by_test_id("nc-method").select_option("own")
     for a, v in (("str", "16"), ("dex", "14"), ("con", "14")):
         page.get_by_test_id(f"nc-{a}").fill(v)
     page.get_by_test_id("nc-armor").select_option("chain-mail")
-    page.get_by_test_id("nc-weapons").select_option("longsword")
+    page.get_by_test_id("nc-weapon-longsword").check()
     page.get_by_test_id("nc-create").click()
     expect(page.get_by_test_id("sheet-ac")).to_contain_text("16")
     page.get_by_test_id("tab-table").click()
@@ -2439,6 +2441,7 @@ def make_caster(page, name, cls="wizard", level=3):
     page.get_by_test_id("nc-class").select_option(cls)
     page.locator("label.field", has_text="Level").locator("input").fill(str(level))
     ability = {"wizard": "int", "cleric": "wis", "druid": "wis"}.get(cls, "cha")
+    page.get_by_test_id("nc-method").select_option("own")
     for a in ("str", "dex", "con", "int", "wis", "cha"):
         page.get_by_test_id(f"nc-{a}").fill("16" if a == ability else "12")
     page.get_by_test_id("nc-create").click()
@@ -2652,10 +2655,11 @@ def test_phase6_packs(server):
         expect(p1.get_by_test_id("nc-bonus-wis")).to_have_text("+1")
         p1.get_by_test_id("nc-background").select_option("acolyte")
         p1.get_by_test_id("nc-class").select_option("fighter")
+        p1.get_by_test_id("nc-method").select_option("own")
         for a, v in (("str", "15"), ("dex", "14"), ("con", "14")):
             p1.get_by_test_id(f"nc-{a}").fill(v)
         p1.get_by_test_id("nc-armor").select_option("chain-mail")
-        p1.get_by_test_id("nc-weapons").select_option("longsword")
+        p1.get_by_test_id("nc-weapon-longsword").check()
         p1.get_by_test_id("nc-create").click()
         expect(p1.get_by_test_id("score-con")).to_contain_text("16")
         expect(p1.get_by_test_id("score-wis")).to_contain_text("11")
@@ -4009,3 +4013,513 @@ def test_phase6_spell_tail(server):
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= 375.5
         shot_of(bar, "spell_tail_dm_phone_tabs")
         browser.close()
+
+
+def test_phase7_gear(server):
+    """T7.1-T7.5: a cloak from the loot parcel is linked, and it raises AC once it's attuned and worn. Its card opens
+    from the sheet. A typed belt is linked by name. A wand's charges are used, refused past the end and come back when
+    a rest passes dawn. A wizard's Mage Armor sets the AC until a long rest."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_caster(p2, "Bram", "wizard", 3)
+
+        # the DM types a cloak and a wand into the parcel, and both are recognised
+        dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-row")).to_have_count(2)
+        dm.get_by_test_id("loot-lines").fill("Cloak of Protection\nWand of Fireballs")
+        dm.get_by_test_id("loot-add").click()
+        expect(dm.get_by_test_id("loot-item").filter(has_text="linked")).to_have_count(2)
+        for i, who in enumerate(("Aria", "Bram")):
+            dm.get_by_test_id("loot-to").nth(i).select_option(label=who)
+        dm.get_by_test_id("loot-award").click()
+        expect(dm.get_by_test_id("loot-item")).to_have_count(0)
+
+        # Aria's cloak does nothing until she attunes to it, and then counts
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        expect(p1.get_by_test_id("inv-state-0")).to_have_text("+1 AC, +1 to saves: not worn")
+        p1.get_by_test_id("inv-worn-0").check()
+        expect(p1.get_by_test_id("inv-state-0")).to_contain_text("attune to it first")
+        expect(p1.get_by_test_id("sheet-ac")).to_contain_text("16")
+        p1.get_by_test_id("inv-attune-0").check()
+        expect(p1.get_by_test_id("sheet-ac")).to_contain_text("17")
+        expect(p1.get_by_test_id("sheet-changes")).to_contain_text("+1 AC Cloak of Protection")
+        p1.get_by_test_id("inv-card-0").click()
+        expect(p1.get_by_test_id("item-card-dialog")).to_contain_text("while you wear this cloak")
+        shot(p1, "p7_item_card")
+        p1.get_by_test_id("item-card-close").click()
+
+        # a belt she typed in is linked to its entry, and attuning puts it on
+        p1.get_by_test_id("inv-new").fill("Dwarf belt")
+        p1.get_by_test_id("inv-add").click()
+        p1.get_by_test_id("inv-link-1").click()
+        p1.get_by_test_id("inv-link-search").fill("belt of dwarvenkind")
+        p1.get_by_test_id("inv-hit-belt-of-dwarvenkind").click()
+        p1.get_by_test_id("inv-attune-1").check()
+        expect(p1.get_by_test_id("inv-worn-1")).to_be_checked()
+        expect(p1.get_by_test_id("score-con")).to_contain_text("17")
+        expect(p1.get_by_test_id("def-line")).to_have_text("resistant: poison")
+        shot(p1, "p7_gear_sheet")
+        p1.get_by_test_id("inv-worn-1").uncheck()
+        expect(p1.get_by_test_id("score-con")).to_contain_text("15")
+        expect(p1.get_by_test_id("def-line")).to_have_text("none")
+
+        # Bram uses the wand's charges; the count and the log agree
+        p2.get_by_test_id("tab-characters").click()
+        p2.get_by_test_id("char-row").filter(has_text="Bram").click()
+        for left in range(6, -1, -1):
+            p2.get_by_test_id("inv-use-0").click()
+            expect(p2.get_by_test_id("inv-charges-0")).to_contain_text(f"{left} of 7 charges")
+        expect(p2.get_by_test_id("inv-use-0")).to_be_disabled()
+        expect(p1.get_by_test_id("log-note").filter(has_text="uses 1 charge of Wand of Fireballs (0 of 7 left)")).to_have_count(1)
+
+        # Mage Armor from a cast
+        ac = p2.get_by_test_id("sheet-ac")
+        expect(ac).to_contain_text("11")
+        add_spell(p2, "mage armor", "mage-armor")
+        p2.get_by_test_id("spell-prep-mage-armor").check()
+        p2.get_by_test_id("spell-cast-mage-armor").click()
+        p2.get_by_test_id("cast-go").click()
+        expect(ac).to_contain_text("14")
+        expect(p2.get_by_test_id("mage-armor")).to_be_checked()
+        shot(p2, "p7_mage_armor")
+
+        # three long rests pass a dawn: some charges are back, and Mage Armor is over
+        dm.get_by_test_id("party-all").click()
+        for n in range(3):
+            dm.get_by_test_id("rest-long").click()
+            dm.get_by_test_id("confirm-ok").click()
+            expect(p1.get_by_test_id("log-rest")).to_have_count(n + 1)
+            expect(dm.get_by_test_id("rest-long")).to_be_enabled()
+        expect(p2.get_by_test_id("inv-charges-0")).not_to_contain_text("0 of 7 charges")
+        expect(p1.get_by_test_id("log-note").filter(has_text="At dawn, Bram's Wand of Fireballs regains")).to_have_count(1)
+        expect(ac).to_contain_text("11")
+        browser.close()
+
+
+def test_phase7_desk(server):
+    """T7.6-T7.12: the DM backs up, reads a house rule, travels with encounter rolls, opens one as a fight rated by
+    the campaign's own thresholds, closes a quest, reads the party's AC and passives, and marks reactions."""
+    folder = server.campaigns / "lantern_road"
+    levels = "\n".join(f"  {n}: [{40 * n}, {80 * n}, {120 * n}, {160 * n}]" for n in range(1, 21))
+    for name, text in {                                   # invented numbers and rules
+            "encounter_rules.yaml": f"name: Lantern Road rules\nthresholds:\n{levels}\nmultipliers: {{1: 1, 2: 1.2}}\n",
+            "packs/house.yaml": "pack: house\naudience: all\nentries:\n- {kind: rule, slug: lantern-oil, name: Lantern Oil, "
+                                "data: {desc: A lantern gutters at midnight.}}\n",
+            "tables/road_trouble.yaml": "name: Road trouble\ndie: d4\nentries:\n"
+                                        "- {range: 1-4, text: 2 goblins and 3 fog lanterns}\n"}.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_fighter(p2, "Bram")
+
+        # the campaigns page: no backup yet, then one
+        dm.goto(server.url)
+        expect(dm.get_by_test_id("backup-last")).to_contain_text("No backup yet")
+        dm.get_by_test_id("backup-now").click()
+        expect(dm.get_by_test_id("backup-last")).to_contain_text("Last backup")
+        shot(dm, "p7_backups")
+        p1.goto(server.url)
+        expect(p1.get_by_test_id("campaign-link")).to_be_visible()
+        expect(p1.get_by_test_id("backups")).to_have_count(0)
+        for pg in (dm, p1):
+            pg.get_by_test_id("campaign-link").click()
+            expect(pg.get_by_test_id("status")).to_have_text("open")
+
+        # a house rule beside the SRD's, for a player too
+        open_screen(p1)
+        p1.get_by_test_id("rules-search").fill("lantern oil")
+        expect(p1.get_by_test_id("rule-pack").first).to_have_text("house")
+        p1.get_by_test_id("rule-row").first.click()
+        expect(p1.get_by_test_id("rule-text")).to_contain_text("gutters at midnight")
+        close_screen(p1)
+
+        # nine hours on the road: the forced march is said before and after, and the rolls are the DM's
+        open_screen(dm)
+        dm.get_by_test_id("screen-today").click()
+        dm.get_by_test_id("travel-n").fill("9")
+        dm.get_by_test_id("travel-pace").select_option("slow")
+        expect(dm.get_by_test_id("travel-plan")).to_contain_text("20 miles in 9 hours")
+        expect(dm.get_by_test_id("travel-march")).to_contain_text("DC 11")
+        dm.get_by_test_id("travel-table").select_option(label="Road trouble")
+        shot(dm, "p7_travel")
+        dm.get_by_test_id("travel-go").click()
+        expect(dm.get_by_test_id("travel-fight")).to_have_count(2)
+        expect(dm.get_by_test_id("screen-date")).to_contain_text("17:00")
+        expect(p1.get_by_test_id("log")).to_contain_text("Forced march")
+        expect(p1.get_by_test_id("log-table")).to_have_count(0)
+
+        # one of them becomes a fight, rated by the campaign's rules
+        dm.get_by_test_id("travel-fight").first.click()
+        expect(dm.get_by_test_id("enc-unmatched")).to_contain_text("3 fog lanterns")
+        expect(dm.get_by_test_id("enc-count-goblin")).to_have_value("2")
+        close_screen(dm)
+        dm.get_by_test_id("enc-save").click()
+        expect(dm.get_by_test_id("enc-result")).to_contain_text("100 XP")
+        expect(dm.get_by_test_id("enc-result")).to_contain_text("easy 80, medium 160, hard 240, deadly 320")
+        expect(dm.get_by_test_id("enc-adjusted")).to_contain_text("120 XP")
+        expect(dm.get_by_test_id("enc-method")).to_contain_text("Lantern Road rules")
+        shot(dm, "p7_fight")
+
+        # a quest is done: Aria hears of it once it's revealed to her
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        assert call(dm, "POST", f"/api/campaigns/{cid}/codex/missing_wagon/reveal", {})[0] == 200
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("codex-view-quests").click()
+        dm.get_by_test_id("quest-set").select_option("done")
+        expect(dm.get_by_test_id("quest-status")).to_have_text("done")
+        expect(p1.get_by_test_id("log-quest")).to_contain_text("The Missing Wagon")
+        p1.get_by_test_id("tab-codex").click()
+        p1.get_by_test_id("codex-view-quests").click()
+        expect(p1.get_by_test_id("quest-status")).to_have_text("done")
+        expect(p1.get_by_test_id("quest-set")).to_have_count(0)
+        p1.get_by_test_id("tab-table").click()
+
+        dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-ac").first).to_have_text("16")
+        expect(dm.get_by_test_id("party-passives").first).to_contain_text("Per 1")
+        shot(dm, "p7_party")
+
+        # reactions: Aria marks hers, the DM the other's, and each comes back as its turn starts
+        dm.get_by_test_id("tab-table").click()
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-row").first.get_by_test_id("scene-activate").click()
+        for name in ("Aria", "Bram"):
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)
+        for name, n in (("Aria", "20"), ("Bram", "10")):
+            dm.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-num").click()
+            dm.get_by_test_id("init-set-input").fill(n)
+            dm.get_by_test_id("init-set-input").press("Enter")
+            expect(dm.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-num")).to_have_text(n)
+        dm.get_by_test_id("init-start").click()
+
+        def react(page, name):
+            return page.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-react")
+        expect(react(p1, "Bram")).to_have_count(0)                 # only her own
+        react(p1, "Aria").click()
+        expect(react(dm, "Aria")).to_have_attribute("aria-pressed", "true")
+        react(dm, "Bram").click()
+        expect(p1.get_by_test_id("init-reacted")).to_have_count(1)
+        shot(dm, "p7_reactions")
+        dm.get_by_test_id("init-next").click()
+        expect(react(dm, "Bram")).to_have_attribute("aria-pressed", "false")
+        expect(react(dm, "Aria")).to_have_attribute("aria-pressed", "true")
+        dm.get_by_test_id("init-next").click()
+        expect(react(p1, "Aria")).to_have_attribute("aria-pressed", "false")
+        browser.close()
+
+
+def test_phase7_first_night(server, tmp_path):
+    """T7.13-T7.17: a player builds a character with help, keeps it as a file and brings it back, the member list
+    shows who's here, tokens move by arrow keys, N is Next turn, a phone pinches the map, and a two-type bite is one
+    hit asking one concentration save."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+
+        # T7.13: the standard array swaps, the class's own skills are counted, and the numbers show before Create
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-new").click()
+        p1.get_by_test_id("nc-name").fill("Aria")
+        p1.get_by_test_id("nc-class").select_option("fighter")
+        expect(p1.get_by_test_id("nc-str")).to_have_value("15")
+        p1.get_by_test_id("nc-str").select_option("14")
+        expect(p1.get_by_test_id("nc-dex")).to_have_value("15")
+        p1.get_by_test_id("nc-str").select_option("15")
+        expect(p1.get_by_test_id("nc-skill-count")).to_have_text("0 of 2 picked")
+        expect(p1.get_by_test_id("nc-skill-arcana")).to_have_count(0)
+        p1.get_by_test_id("nc-skill-athletics").check()
+        expect(p1.get_by_test_id("nc-notes")).to_contain_text("picks 2 skills; 1 is picked")
+        p1.get_by_test_id("nc-skill-perception").check()
+        p1.get_by_test_id("nc-armor").select_option("chain-mail")
+        p1.get_by_test_id("nc-weapon-longsword").check()
+        expect(p1.get_by_test_id("nc-ac")).to_have_text("AC 16")
+        expect(p1.get_by_test_id("nc-hp")).to_have_text("HP 12")             # d10, and Con 13 + 1 for a human
+        expect(p1.get_by_test_id("nc-attacks")).to_contain_text("Longsword +5")
+        expect(p1.get_by_test_id("nc-notes")).to_have_count(0)
+        p1.get_by_test_id("nc-class").select_option("wizard")                # a longsword isn't a wizard's, unless a trait says so
+        expect(p1.get_by_test_id("nc-attacks")).to_contain_text("Longsword +3")
+        p1.get_by_test_id("nc-trained").check()
+        expect(p1.get_by_test_id("nc-attacks")).to_contain_text("Longsword +5")
+        p1.get_by_test_id("nc-trained").uncheck()
+        p1.get_by_test_id("nc-class").select_option("fighter")
+        p1.get_by_test_id("nc-method").select_option("points")
+        expect(p1.get_by_test_id("nc-points")).to_have_text("27 of 27 points spent")
+        p1.get_by_test_id("nc-cha").fill("9")
+        expect(p1.get_by_test_id("nc-points")).to_have_text("28 of 27 points spent")
+        p1.get_by_test_id("nc-cha").fill("8")
+        shot(p1, "p7_builder")
+        p1.get_by_test_id("nc-create").click()
+        expect(p1.get_by_test_id("sheet-ac")).to_contain_text("16")
+
+        # T7.14: out to a file and back in, and a file that isn't one says so
+        with p1.expect_download() as dl:
+            p1.get_by_test_id("sheet-export").click()
+        assert dl.value.suggested_filename == "Aria.json"
+        out = tmp_path / "Aria.json"
+        dl.value.save_as(out)
+        out.write_text(out.read_text(encoding="utf-8").replace('"name": "Aria"', '"name": "Bryn"').replace('"xp": 0', '"xp": 50'),
+                       encoding="utf-8", newline="\n")
+        p1.get_by_test_id("char-import").set_input_files(str(out))
+        expect(p1.get_by_test_id("char-import-note")).to_contain_text("without XP")
+        expect(p1.get_by_test_id("sheet").locator("h3").first).to_have_text("Bryn")
+        expect(p1.get_by_test_id("char-row")).to_have_count(2)
+        bad = tmp_path / "notes.json"
+        bad.write_text("not a sheet", encoding="utf-8", newline="\n")
+        p1.get_by_test_id("char-import").set_input_files(str(bad))
+        expect(p1.get_by_test_id("char-import-error")).to_contain_text("isn't a character file")
+        p1.get_by_test_id("tab-table").click()
+
+        # T7.17: who's here, as Bram leaves and comes back
+        open_screen(dm)
+        there = dm.locator("[data-testid=member][data-name=bram] [data-testid=member-here]")
+        expect(there).to_have_attribute("data-here", "true")
+        shot(dm, "p7_members")
+        p2.goto("about:blank")
+        expect(there).to_have_attribute("data-here", "false")
+        p2.goto(server.url)
+        p2.get_by_test_id("campaign-link").click()
+        expect(there).to_have_attribute("data-here", "true")
+        close_screen(dm)
+
+        cid = call(dm, "GET", "/api/campaigns")[1][0]["id"]
+        # T7.15: arrow keys, under a drag's rules
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-row").first.get_by_test_id("scene-activate").click()
+        dm.get_by_test_id("add-pc").filter(has_text="Aria").click()
+        expect(token(dm, "Aria")).to_have_count(1)
+        dm.get_by_test_id("add-monster-q").fill("basilisk")
+        dm.get_by_test_id("add-monster").filter(has_text="Basilisk").first.click()
+        expect(token(dm, "Basilisk")).to_have_count(1)
+        grid = float(dm.get_by_test_id("map-image").get_attribute("width")) / 20
+        x0, y0 = centres(dm)["Aria"]
+        token(p1, "Aria").focus()
+        for key in ("ArrowRight", "ArrowRight", "ArrowDown"):
+            p1.keyboard.press(key)
+        there = f"translate({x0 + 2 * grid:g} {y0 + grid:g})"
+        expect(token(p1, "Aria")).to_have_attribute("transform", there)
+        expect(token(dm, "Aria")).to_have_attribute("transform", there)
+        beast = token(p1, "Basilisk").get_attribute("transform")
+        token(p1, "Basilisk").focus()
+        p1.keyboard.press("ArrowRight")
+        expect(token(p1, "Basilisk")).to_have_attribute("transform", beast)          # not hers to move
+        shot(p1, "p7_focus")
+
+        # N: Next turn for the DM, but not while typing, and not for a player
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry")).to_have_count(2)
+        for name, n in (("Aria", "20"), ("Basilisk", "10")):
+            dm.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-num").click()
+            dm.get_by_test_id("init-set-input").fill(n)
+            dm.get_by_test_id("init-set-input").press("Enter")
+            expect(dm.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-num")).to_have_text(n)
+        dm.get_by_test_id("init-start").click()
+        turn = lambda pg, name: pg.locator("[data-testid=init-entry][aria-current]").filter(has_text=name)
+        expect(turn(dm, "Aria")).to_have_count(1)
+        dm.get_by_test_id("add-monster-q").fill("nn")
+        p1.keyboard.press("n")
+        expect(dm.get_by_test_id("add-monster-q")).to_have_value("nn")
+        expect(turn(dm, "Aria")).to_have_count(1)
+        dm.get_by_test_id("add-monster-q").blur()
+        dm.keyboard.press("n")
+        expect(turn(dm, "Basilisk")).to_have_count(1)
+        expect(turn(p1, "Basilisk")).to_have_count(1)
+
+        # a phone: two fingers zoom in on the map and move no token
+        phone = same_login(browser, p1, p1.url, **PHONE)
+        expect(phone.get_by_test_id("token")).to_have_count(2)
+        phone.get_by_test_id("map").scroll_into_view_if_needed()
+        box = phone.get_by_test_id("map").bounding_box()
+        width = lambda: float(phone.get_by_test_id("map").get_attribute("viewBox").split()[2])
+        before, placed = width(), token(phone, "Aria").get_attribute("transform")
+        cdp = phone.context.new_cdp_session(phone)
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+        def touch(kind, *gaps):
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [
+                {"x": cx + side * gap, "y": cy, "id": i} for gap in gaps for i, side in enumerate((-1, 1))]})
+        touch("touchStart", 30)
+        for gap in (40, 50, 60):
+            touch("touchMove", gap)
+        touch("touchEnd")
+        phone.wait_for_function(
+            "w => Number(document.querySelector('[data-testid=map]').getAttribute('viewBox').split(' ')[2]) < w", arg=before * 0.7)
+        expect(token(phone, "Aria")).to_have_attribute("transform", placed)
+
+        # T7.16: the bite's piercing and poison are one card, applied once, with one concentration save
+        token(p1, "Aria").click()
+        p1.get_by_test_id("tp-conc-spell").fill("Bless")
+        p1.get_by_test_id("tp-conc-set").click()
+        me = call(dm, "GET", f"/api/campaigns/{cid}/characters")[1]           # sturdy enough that no bite drops her
+        ch = call(dm, "GET", f"/api/campaigns/{cid}/characters/{next(c['id'] for c in me if c['name'] == 'Aria')}")[1]
+        assert call(dm, "PUT", f"/api/campaigns/{cid}/characters/{ch['id']}",
+                    {"version": ch["version"], "sheet": {**ch["sheet"], "hp": {**ch["sheet"]["hp"], "temp": 90}}})[0] == 200
+        token(dm, "Basilisk").click()
+        dm.get_by_test_id("tp-monster").get_by_test_id("tp-statblock").click()
+        dm.get_by_test_id("tp-target").select_option("Aria")
+        block = dm.get_by_test_id("tp-block").get_by_test_id("attack-Bite")
+        block.scroll_into_view_if_needed()
+        cards = dm.get_by_test_id("roll-card")
+        for i in range(25):                     # +5 against AC 16: a hit is all but certain within these
+            block.click()
+            expect(cards.filter(has_text="Bite attack")).to_have_count(i + 1)
+            if cards.filter(has_text="Bite attack").last.get_by_test_id("card-damage").count():
+                break
+            dm.wait_for_timeout(400)            # the server takes 30 commands in 10 seconds
+        cards.filter(has_text="Bite attack").last.get_by_test_id("card-damage").click()
+        hit = cards.filter(has_text="Bite damage")
+        expect(hit).to_have_count(1)
+        expect(hit.get_by_test_id("card-parts")).to_have_text(re.compile(r"^\d+ piercing, \d+ poison$"))
+        hit.get_by_test_id("card-apply").click()
+        expect(hit.get_by_test_id("card-applied")).to_be_visible()
+        expect(dm.get_by_text(re.compile("concentration \\(Bless\\)")).first).to_be_visible()
+        shot(dm, "p7_two_types")
+        browser.close()
+
+
+def test_phase7_exit_a_whole_evening(server, tmp_path):
+    """T7.18: from an empty database to a recap. Two players build characters, a cloak is found and worn, the road
+    brings goblins that become a fight, the party sleeps past dawn, the recap goes out, and the backup taken from the
+    page brings it all back on another server."""
+    from dmsuite import backup as B
+    (server.campaigns / "lantern_road" / "tables" / "road_trouble.yaml").write_text(
+        "name: Road trouble\ndie: d4\nentries:\n- {range: 1-4, text: 2 goblins}\n", encoding="utf-8", newline="\n")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        dm, p1, p2 = open_table(browser, server)
+        make_fighter(p1, "Aria")
+        make_caster(p2, "Bram", "wizard", 1)
+        add_spell(p2, "mage armor", "mage-armor")
+        p2.get_by_test_id("spell-prep-mage-armor").check()
+
+        dm.get_by_test_id("library-row").filter(has_text="ruined_cottages.dd2vtt").get_by_test_id("library-import").click()
+        dm.get_by_test_id("scene-row").first.get_by_test_id("scene-activate").click()
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-new-title").fill("The Road East")
+        dm.get_by_test_id("session-create").click()
+        dm.get_by_test_id("session-start").click()
+        expect(dm.get_by_test_id("session-end")).to_be_visible()
+
+        # found, handed out, attuned and worn
+        dm.get_by_test_id("tab-party").click()
+        expect(dm.get_by_test_id("party-row")).to_have_count(2)
+        dm.get_by_test_id("loot-lines").fill("Cloak of Protection")
+        dm.get_by_test_id("loot-add").click()
+        dm.get_by_test_id("loot-to").first.select_option(label="Aria")
+        dm.get_by_test_id("loot-award").click()
+        expect(dm.get_by_test_id("loot-item")).to_have_count(0)
+        p1.get_by_test_id("tab-characters").click()
+        p1.get_by_test_id("char-row").filter(has_text="Aria").click()
+        p1.get_by_test_id("inv-worn-0").check()
+        p1.get_by_test_id("inv-attune-0").check()
+        expect(p1.get_by_test_id("sheet-ac")).to_contain_text("17")
+        dm.get_by_test_id("tab-codex").click()
+        dm.get_by_test_id("tab-party").click()                       # looked at again, it has the new AC
+        expect(dm.get_by_test_id("party-row").filter(has_text="Aria").get_by_test_id("party-ac")).to_have_text("17")
+
+        # Bram armours himself, and it shows on his sheet
+        p2.get_by_test_id("spell-cast-mage-armor").click()
+        p2.get_by_test_id("cast-go").click()
+        expect(p2.get_by_test_id("sheet-ac")).to_contain_text("14")
+
+        # on the road, and goblins
+        open_screen(dm)
+        dm.get_by_test_id("screen-today").click()
+        dm.get_by_test_id("travel-n").fill("4")
+        dm.get_by_test_id("travel-table").select_option(label="Road trouble")
+        dm.get_by_test_id("travel-go").click()
+        dm.get_by_test_id("travel-fight").first.click()
+        expect(dm.get_by_test_id("enc-count-goblin")).to_have_value("2")
+        close_screen(dm)
+        dm.get_by_test_id("enc-name").fill("Goblins on the road")
+        dm.get_by_test_id("enc-save").click()
+        expect(dm.get_by_test_id("enc-result")).to_contain_text("100 XP")
+
+        # the fight: placed on the map, everyone rolls, blows land, the goblins fall
+        for pg in (dm, p1, p2):
+            pg.get_by_test_id("tab-table").click()
+        for name in ("Aria", "Bram"):
+            dm.get_by_test_id("add-pc").filter(has_text=name).click()
+        expect(dm.get_by_test_id("token")).to_have_count(2)
+        dm.get_by_test_id("spawn-enc").select_option(label="Goblins on the road")
+        dm.get_by_test_id("spawn-place").click()
+        click_square(dm, 3, 3, cols=20)
+        expect(dm.get_by_test_id("token")).to_have_count(4)
+        dm.get_by_test_id("init-add-all").click()
+        expect(dm.get_by_test_id("init-entry").filter(has_text="Bram")).to_have_count(1)
+        dm.get_by_test_id("init-roll-monsters").click()
+        for name, pg in (("Aria", p1), ("Bram", p2)):
+            pg.get_by_test_id("init-entry").filter(has_text=name).get_by_test_id("init-roll").click()
+        expect(dm.get_by_test_id("init-roll")).to_have_count(0)
+        dm.get_by_test_id("init-start").click()
+        expect(dm.get_by_test_id("init-round")).to_have_text("round 1")
+        goblins = [n for n in centres(dm) if n.startswith("Goblin")]
+        attack(p1, dm, "Aria", goblins[0])
+        for g in goblins:
+            token(dm, g).click()
+            dm.get_by_test_id("tp-amount").fill("20")
+            dm.get_by_test_id("tp-damage").click()
+            expect(token(dm, g)).to_have_attribute("data-health", "down")
+        token(dm, "Aria").click()
+        dm.get_by_test_id("tp-amount").fill("4")
+        dm.get_by_test_id("tp-damage").click()
+        expect(dm.get_by_test_id("tp-hp")).to_contain_text("HP 8 ")
+        shot(dm, "p7_evening_fight")
+        dm.get_by_test_id("init-end").click()
+        dm.get_by_test_id("confirm-ok").click()
+        expect(dm.get_by_test_id("init-round")).to_have_count(0)
+
+        # sleep past dawn: Aria is whole, Bram's spell is over
+        dm.get_by_test_id("tab-party").click()
+        dm.get_by_test_id("party-all").click()
+        for n in range(3):
+            dm.get_by_test_id("rest-long").click()
+            dm.get_by_test_id("confirm-ok").click()
+            expect(p1.get_by_test_id("log-rest")).to_have_count(n + 1)
+            expect(dm.get_by_test_id("rest-long")).to_be_enabled()
+        expect(dm.get_by_test_id("party-row").filter(has_text="Bram").get_by_test_id("party-ac")).to_have_text("11")
+        expect(dm.get_by_test_id("party-row").filter(has_text="Aria")).to_contain_text("12")
+
+        # the recap, and the session ends
+        dm.get_by_test_id("tab-sessions").click()
+        dm.get_by_test_id("session-row").first.click()
+        dm.get_by_test_id("view-recap").click()
+        dm.get_by_test_id("recap-text").fill("Two goblins, one cloak, and a long sleep.")
+        dm.get_by_test_id("recap-publish").click()
+        expect(dm.get_by_test_id("recap-published")).to_be_visible()
+        dm.get_by_test_id("view-plan").click()
+        dm.get_by_test_id("session-end").click()
+        expect(dm.get_by_test_id("session-status").first).to_have_text("ended")
+        p1.get_by_test_id("tab-sessions").click()
+        p1.get_by_test_id("session-row").first.click()
+        expect(p1.get_by_test_id("journal-recap")).to_contain_text("one cloak")
+
+        dm.goto(server.url)
+        dm.get_by_test_id("backup-now").click()
+        expect(dm.get_by_test_id("backup-last")).to_contain_text("Last backup")
+        browser.close()
+
+    # the page's own backup, restored somewhere new
+    arc, = (server.data_dir.parent / "dmsuite-backups").glob("*.tar.gz")
+    B.restore(arc, tmp_path / "restored" / "data", packs_to=tmp_path / "restored" / "campaigns")
+    again = Server(tmp_path / "restored" / "data", free_port(), tmp_path / "restored" / "campaigns")
+    again.start()
+    try:
+        login = httpx.post(f"{again.url}/api/auth/login", json={"username": "aria", "password": "hunter2hunter2"}).json()
+        h = {"Authorization": f"Bearer {login['token']}"}
+        cid = httpx.get(f"{again.url}/api/campaigns", headers=h).json()[0]["id"]
+        rows = httpx.get(f"{again.url}/api/campaigns/{cid}/characters", headers=h).json()
+        aria = next(c for c in rows if c["name"] == "Aria")
+        sheet = httpx.get(f"{again.url}/api/campaigns/{cid}/characters/{aria['id']}", headers=h).json()
+        assert sheet["derived"]["ac"] == 17 and sheet["sheet"]["inventory"][0]["slug"] == "cloak-of-protection"
+        assert {c["name"] for c in rows} == {"Aria", "Bram"}
+    finally:
+        again.stop()

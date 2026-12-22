@@ -141,7 +141,8 @@ Sheets only see packs marked `audience: all`.
   with `level`, `name`, `desc`, an optional `slug`, and an optional `choose` with `count` and `options`),
   `resources`, `multiclass` (`{wis: 13}`, or `{any: {str: 13, dex: 13}}`), `spellcasting_type` (`full`,
   `half`, `half_round_up`, `third`, `pact`), `spellcasting_ability`, `cantrips_known` and `spells_known` (tables
-  by level) or `prepares` (`{ability: int, divisor: 2}`).
+  by level), `prepares` (`{ability: int, divisor: 2}`), and `skill_choices` (`{count: 2, from: [nature, survival]}`,
+  any skill without `from`) for the character builder.
 - **subclass:** `class` (required), `features`, `resources`, `spellcasting_type`, `spellcasting_ability`, and
   for a subclass that makes its class a caster `spell_list` (the class whose list it learns from, such as
   wizard), `cantrips_known`, `spells_known` or `prepares`. A third-caster subclass gets slots once it's chosen;
@@ -159,6 +160,28 @@ Sheets only see packs marked `audience: all`.
   (`{choose: 2, from: [str, dex, con], amount: 1}`), `size`, `speed`, `darkvision`, `languages`, `traits`,
   `skills` and `tools`. A subrace names its `race` and adds to it.
 - **background:** `skills`, `tools` and `languages`.
+- **effects (T7.2, T7.3):** a magic item, a feat, or a class or subclass feature can carry `effects`, which count while
+  the item is worn (and attuned, where needed) or the feature is had. The keys are checked in
+  `rules5e/packschema.py` and listed in `rules5e/effects.py`: `ac`, `saves`, `checks`, `speed`, `initiative`,
+  `ability_set`, `ability_add`, `unarmored_ac`, `resist` and a few more. A feature may also give `hp_per_level`.
+- **rule and condition entries (T7.7)** show in the Rules pane beside the SRD's, marked with their pack.
+
+#### Encounter rules (T7.6)
+
+The suite rates encounters by the 2024 budget. A campaign folder can hold `encounter_rules.yaml` to use thresholds
+instead, the 2014 way. The public repo has no numbers from the book, so these are invented:
+
+```yaml
+name: House thresholds
+thresholds:            # each level 1 to 20: easy, medium, hard, deadly
+  1: [10, 20, 30, 40]
+multipliers: {1: 1, 4: 1.2, 9: 1.7}  # from this many monsters up
+small_party: 2         # fewer characters than this: one step up the multipliers
+large_party: 9         # this many or more: one step down
+above: 2.2             # the step past the last multiplier, and `below` the one before the first
+```
+
+A file that can't be read is named on the encounter, which falls back to the budget.
 
 An invented example (no book content, as every pack in the public repo's tests):
 
@@ -385,6 +408,12 @@ cites the owner's books). The suite's sheet is the table's live sheet, so sheet 
 - 6.4 Importers: the owner's own books read into private packs. The parsers are public code with no book
   text; what they produce lives only in private campaign folders.
 - 6.7 Maps and extras: upload, grid alignment, status markers, member management, timers, private reveals.
+
+### Phase 7: closing the audit (M)
+
+What the Phase 6 audit rated as friction every session and no slice had taken (P7-D1): items and features that
+change the sheet's numbers, the DM's between-fights tools, and a first night that needs no explaining. It ends
+with a rehearsal of a whole evening. After it, new work comes from what the table runs into.
 
 ## 5. How it's verified
 

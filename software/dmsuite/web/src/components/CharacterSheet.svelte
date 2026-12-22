@@ -6,6 +6,7 @@
   import SpellCard from "./SpellCard.svelte";
   import Stabilise from "./Stabilise.svelte";
   import Macros from "./Macros.svelte";
+  import Inventory from "./Inventory.svelte";
 
   let { campaign, id, roll, cast, changes = { n: 0, char: null }, isGm = false, me = 0, onChanged }:
     { campaign: number; id: number; roll: Roller; cast?: Caster; changes?: { n: number; char: number | null };
@@ -15,8 +16,6 @@
                  "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"];
   let c = $state<any>(null);
   let error = $state("");
-  let newItem = $state("");
-  let newWeight = $state(0);
 
   async function load(forId: number) {
     const got = await api("GET", `/api/campaigns/${campaign}/characters/${forId}`);
@@ -42,8 +41,9 @@
     if (to) sh[to] = [...sh[to], t];
   }
   const DEF_WORD: Record<string, string> = { resistances: "resistant", immunities: "immune", vulnerabilities: "vulnerable" };
-  const defenceLine = (sh: any) => DEFENCES.filter((k) => (sh[k] ?? []).length)
-    .map((k) => `${DEF_WORD[k]}: ${sh[k].join(", ")}`).join("; ");
+  // the sheet's own, with what worn items give (T7.2)
+  const defenceLine = (sh: any) => DEFENCES.map((k) => [k, (k === "resistances" ? d?.resistances : null) ?? sh[k] ?? []] as const)
+    .filter(([, ts]) => ts.length).map(([k, ts]) => `${DEF_WORD[k]}: ${ts.join(", ")}`).join("; ");
 
   // Edits run one after another, each on the sheet the last one returned (review H11).
   let queue: Promise<void> = Promise.resolve();
@@ -169,7 +169,7 @@
     // the class's list (or a subclass's `spell_list`); a pack class with no list searches every list (review K4)
     const lim = d.spell_limits[cls];
     const filter = source === "class" ? `${lim?.any_list ? "" : `&class=${lim?.list ?? cls}`}&level_max=${lim?.max_level ?? 9}` : "";
-    const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&limit=40${filter}&q=${q}`);
+    const got = await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&shared=true&limit=40${filter}&q=${q}`);
     if (mine === searchSeq) spellHits = got;
   }
   function addSpell(slug: string, level: number) {
@@ -215,6 +215,7 @@
   let aimTokens = $state<{ id: number; name: string; hidden?: boolean }[]>([]);
   let aim = $state<Record<number, number>>({});                // token id -> times picked (beams and darts repeat)
   let grows = $state("");                                      // the damage a higher slot raises, by choice (review R18)
+  let castOther = $state(false);                                // Mage Armor for a friend
   const aimsAt = (sp: any) => !!sp.aims;
   const castLevel = $derived(!castFor ? 0 : castPick === "pact" ? d.pact.level
     : /^\d+$/.test(castPick) ? Number(castPick) : castFor.level);
@@ -228,7 +229,7 @@
   }
   async function startCast(sp: any) {
     castError = "";
-    aim = {};
+    aim = {}; castOther = false;
     grows = sp.grows?.[0] ?? "";
     if (sp.level === 0) {
       if (aimsAt(sp)) await loadAim(); else aimTokens = [];
@@ -247,7 +248,7 @@
     const d20 = !!sp.attack && !how.ritual;
     const targets = castFor ? aimList() : [];
     const why = await cast({ char: id, spell: sp.slug, ...how, ...(targets.length ? { targets } : {}),
-                             ...(castFor?.grows && castLevel > sp.level ? { grows } : {}) }, d20,
+                             ...(castFor?.grows && castLevel > sp.level ? { grows } : {}), ...(castFor && castOther ? { other: true } : {}) }, d20,
                            d20 ? (am?.mode ?? undefined) : undefined);
     casting = false;
     if (why) { castError = why; if (!castFor) error = why; return; }
@@ -265,7 +266,7 @@
   let weaponOptions = $state<{ slug: string; name: string }[]>([]);
   let weaponPick = $state("");
   async function loadWeapons() {
-    if (!weaponOptions.length) weaponOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=equipment&category=weapon&limit=200`);
+    if (!weaponOptions.length) weaponOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=equipment&category=weapon&shared=true&limit=200`);
   }
   let layAmount = $state(5);
 
@@ -275,7 +276,7 @@
   let subclass = $state("");
   let classOptions = $state<{ slug: string; name: string }[]>([]);
   async function startLevel() {
-    classOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=class&limit=50`);
+    classOptions = await api("GET", `/api/campaigns/${campaign}/compendium?kind=class&shared=true&limit=50`);
     lvlClass = s.classes[0].cls;
     await previewLevel();
   }
@@ -311,7 +312,9 @@
       const sp = preview.spells;
       const n = sp ? sp.new_spells + sp.new_cantrips : 0;
       spellPicks = Array(n).fill("");
-      const list = n ? await api("GET", `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level_max=${sp.max_level}&limit=200`) : [];
+      // a level at a time: with the books imported a wizard's whole list is past the 200 a search returns (T7.18)
+      const list = n ? (await Promise.all(Array.from({ length: sp.max_level + 1 }, (_, l) => api("GET",
+        `/api/campaigns/${campaign}/compendium?kind=spell&class=${sp.cls}&level=${l}&shared=true&limit=200`)))).flat() : [];
       if (seq === previewSeq) spellList = list;
     } catch (err) { if (seq === previewSeq) { preview = null; error = (err as Error).message; } }
   }
@@ -345,7 +348,7 @@
   let owedAmount = $state(1);
   let featList = $state<{ slug: string; name: string }[]>([]);
   async function loadFeats() {
-    if (!featList.length) featList = await api("GET", `/api/campaigns/${campaign}/compendium?kind=feat&limit=200`);
+    if (!featList.length) featList = await api("GET", `/api/campaigns/${campaign}/compendium?kind=feat&shared=true&limit=200`);
   }
   async function pickOwedFeat() {
     owedFeatAbility = ""; owedFeatFrom = null;
@@ -360,6 +363,17 @@
     else if (owedKind === "plus1" && owedA && owedB) body.abilities = { [owedA]: 1, [owedB]: 1 };
     else if (owedKind === "feat" && owedFeat) { body.feat = owedFeat; if (owedFeatAbility) body.abilities = { [owedFeatAbility]: owedAmount }; }
     act("/advances", body).then(() => { if (!error) { owedKind = ""; owedA = ""; owedB = ""; owedFeat = ""; } });
+  }
+  async function exportFile() {
+    try {
+      const got = await api("GET", `/api/campaigns/${campaign}/characters/${id}/export`);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(got, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${String(got.sheet.name).replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "character"}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { error = (err as Error).message; }
   }
   // tools and languages the player picked (beyond race and background)
   let newLang = $state("");
@@ -380,6 +394,7 @@
     <header class="row head">
       <h3>{s.name}</h3><span class="muted">{d.class_line} · {d.race_name ?? s.race}</span>
       <span class="grow"></span>
+      <button class="small quiet" onclick={exportFile} title="Save this character as a file, to keep or to take to another table" data-testid="sheet-export">Export</button>
       <span class="insp" data-testid="insp">
         {#if s.inspiration}
           <span class="chip good" data-testid="insp-state">Inspired</span>
@@ -415,6 +430,18 @@
         {#if am?.why}<span class="small-text">Attacks: {modeWord(am)}.</span>{/if}
         {#if cm?.why}<span class="small-text">Checks: {modeWord(cm)}.</span>{/if}
       </p>
+    {/if}
+
+    <!-- what's counted in the numbers above that isn't typed on the sheet (T7.2-T7.4) -->
+    {#if d.changes?.length || s.mage_armor || onSheet("mage-armor")}
+      <div class="changes small-text" data-testid="sheet-changes">
+        {#if s.mage_armor || onSheet("mage-armor")}
+          <label><input type="checkbox" checked={!!s.mage_armor} disabled={!!s.armor} data-testid="mage-armor"
+            onchange={(e) => tick(e, (on) => (sh) => (sh.mage_armor = on))} /> Mage Armor{s.armor ? " (not in armour)" : ""}</label>
+        {/if}
+        {#if d.changes?.length}<span class="muted">Counted:</span>{/if}
+        {#each d.changes ?? [] as x}<span class="chip" title={`From ${x.from}`}>{x.text} <span class="muted">{x.from}</span></span>{/each}
+      </div>
     {/if}
 
     <!-- what a turn uses: attacks, resources, spells (T6.17-T6.19) -->
@@ -653,7 +680,7 @@
             <!-- a Str or Dex save while paralyzed, petrified, stunned or unconscious fails with no roll (review M14) -->
             <button class="ghost small" onclick={() => r(`d20${signed(d.saves[a])}`, `${a.toUpperCase()} save`, "save", sm)}
                     disabled={sm?.auto === "fail"} title={sm?.auto === "fail" ? modeWord(sm) : undefined}
-                    data-testid={`save-${a}`}>save {signed(d.saves[a])}{s.saves.includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
+                    data-testid={`save-${a}`}>save {signed(d.saves[a])}{(d.save_prof ?? s.saves).includes(a) ? " ●" : ""}{#if sm?.why}<span class="why" title={modeWord(sm)}>{modeShort(sm)}</span>{/if}</button>
           </div>
         {/each}
         <p class="muted">Passive Perception {d.passive_perception}</p>
@@ -727,11 +754,11 @@
             <option value="plus1">+1 to two abilities</option><option value="feat">a feat</option></select>
           {#if owedKind === "plus2" || owedKind === "plus1"}
             <select bind:value={owedA} aria-label="Ability to raise" data-testid="owed-a"><option value="">ability</option>
-              {#each ABIL as a}<option value={a} disabled={d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+              {#each ABIL as a}<option value={a} disabled={d.own_abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.own_abilities?.[a]})</option>{/each}</select>
           {/if}
           {#if owedKind === "plus1"}
             <select bind:value={owedB} aria-label="Second ability to raise" data-testid="owed-b"><option value="">ability</option>
-              {#each ABIL as a}<option value={a} disabled={a === owedA || d.abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.abilities?.[a]})</option>{/each}</select>
+              {#each ABIL as a}<option value={a} disabled={a === owedA || d.own_abilities?.[a] >= 20}>{ABIL_NAME[a]} ({d.own_abilities?.[a]})</option>{/each}</select>
           {/if}
           {#if owedKind === "feat"}
             <select bind:value={owedFeat} aria-label="Feat" data-testid="owed-feat" onchange={pickOwedFeat}><option value="">choose a feat</option>
@@ -788,29 +815,7 @@
       {/each}
     </details>
 
-    <details class="fold" open={s.inventory.length <= 8} data-testid="sheet-inventory">
-      <summary><b>Inventory</b> <span class="muted" data-testid="carried">{d.carried.weight} of {d.carried.capacity} lb carried</span>
-        <span class="muted" data-testid="attuned-count">· attuned {d.attuned} of 3</span></summary>
-      {#each s.inventory as it, i}
-        <div class="line item"><span>{it.qty} × {it.name}</span>
-          {#if it.weight}<span class="muted small-text">{it.weight * it.qty} lb</span>{/if}
-          <label class="small-text"><input type="checkbox" checked={it.attuned} data-testid={`inv-attune-${i}`}
-            onchange={(e) => tick(e, (on) => (sh) => (sh.inventory[i].attuned = on))} /> attuned</label>
-          <button class="small ghost" onclick={() => save((sh) => sh.inventory.splice(i, 1))}>remove</button></div>
-      {/each}
-      <form class="row" onsubmit={(e) => { e.preventDefault(); if (newItem.trim()) { const n = newItem.trim(), w = Math.max(0, Number(newWeight) || 0);
-                                         newItem = ""; newWeight = 0; save((sh) => sh.inventory.push({ name: n, qty: 1, weight: w, notes: "" })); } }}>
-        <input placeholder="Add an item" aria-label="Add an item" bind:value={newItem} data-testid="inv-new" />
-        <label class="small-text">lb <input type="number" min="0" step="0.5" bind:value={newWeight} class="amt" /></label>
-        <button class="small" data-testid="inv-add">Add</button>
-      </form>
-      <div class="row">
-        {#each ["cp", "sp", "ep", "gp", "pp"] as coin}
-          <label>{coin} <input type="number" min="0" value={s.currency[coin] ?? 0} style="width:5rem"
-            onchange={(e) => save((sh) => (sh.currency[coin] = Number((e.target as HTMLInputElement).value)))} /></label>
-        {/each}
-      </div>
-    </details>
+    <Inventory {campaign} {s} {d} {save} {tick} {act} {roll} />
 
     <section>
       <h4>Level up</h4>
@@ -911,6 +916,9 @@
           {#if !slotOptions.length && !castFor.ritual_ok}<p class="muted">No free slot.</p>{/if}
         </fieldset>
         {/if}
+        {#if castFor.slug === "mage-armor"}
+          <label><input type="checkbox" bind:checked={castOther} data-testid="cast-other" /> on someone else, so it isn't added to this sheet</label>
+        {/if}
         {#if castFor.grows && castLevel > castFor.level}
           <label>The higher slot raises <select bind:value={grows} data-testid="cast-grows">
             {#each castFor.grows as t}<option value={t}>the {t} damage</option>{/each}</select></label>
@@ -973,6 +981,7 @@
   .hp input { width: 4.5rem; }
   .why { display: block; font-size: var(--fs-cap); color: var(--blood); font-weight: normal; }
   .modes { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0; }
+  .changes { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; }
   .play { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
   .play > section, .spells { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s2) var(--s3); min-width: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
@@ -1017,7 +1026,6 @@
               border-radius: var(--r-panel); margin: var(--s2) 0; }
   .lvl-pick select { max-width: 100%; }
   .feature p { margin: 0.2rem 0 0.4rem; }
-  .item { flex-wrap: wrap; }
   textarea { width: 100%; }
   dialog { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: var(--r-panel);
            box-shadow: var(--shadow-float); max-width: min(32rem, 94vw); min-width: min(20rem, 90vw); }

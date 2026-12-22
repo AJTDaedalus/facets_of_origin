@@ -7,8 +7,9 @@
 
   type Pc = { id: number; name: string; level: number; hp: number | null; max_hp: number; broken?: boolean;
               hit_dice_left: Record<string, number>; coins: Record<string, number>; xp: number;
-              next_xp: number | null; levels_granted: number; ready: boolean };
-  type Item = { name: string; qty: number; notes?: string; to: number | null };
+              next_xp: number | null; levels_granted: number; ready: boolean;
+              ac: number; passives: { perception: number; insight: number; investigation: number } };
+  type Item = { name: string; qty: number; notes?: string; slug?: string; to: number | null };
   const COINS = ["cp", "sp", "ep", "gp", "pp"];
   const RARITIES = ["common", "uncommon", "rare", "very rare", "legendary", "artifact"];
 
@@ -83,7 +84,7 @@
   });
   const finishRest = () => act(async () => { await api("POST", `/api/campaigns/${campaign}/rest/finish`); });
 
-  function addParsed(p: { coins: Record<string, number>; items: { name: string; qty: number }[] }) {
+  function addParsed(p: { coins: Record<string, number>; items: { name: string; qty: number; slug?: string }[] }) {
     const c = { ...coins };
     for (const [k, v] of Object.entries(p.coins)) c[k] = (c[k] ?? 0) + v;
     coins = c;
@@ -103,7 +104,7 @@
   });
   const magicItem = () => act(async () => {
     const m = await api("POST", `/api/campaigns/${campaign}/loot/magic-item`, { rarity });
-    items = [...items, { name: m.name, qty: 1, notes: `${m.rarity} magic item`, to: chosen[0] ?? null }];
+    items = [...items, { name: m.name, slug: m.slug, qty: 1, notes: `${m.rarity} magic item`, to: chosen[0] ?? null }];
   });
   const award = () => act(async () => {
     const body = { coins, split: chosen, items: items.filter((i) => i.to !== null) };
@@ -131,16 +132,17 @@
       <button class="ghost small" disabled={!pcs.length} onclick={() => { const all = !pcs.every((p) => picked[p.id]);
         picked = Object.fromEntries(pcs.map((p) => [p.id, all])); }} data-testid="party-all">All</button></div>
     <table>
-      <thead><tr><th></th><th>Name</th><th>Level</th><th>HP</th><th>Hit dice</th><th>Coins</th>
+      <thead><tr><th></th><th>Name</th><th>Level</th><th>HP</th><th>AC</th><th title="Passive Perception, Insight and Investigation">Passives</th><th>Hit dice</th><th>Coins</th>
         <th>{mode === "xp" ? "XP" : "Granted"}</th></tr></thead>
       <tbody>
         {#each pcs as p (p.id)}
           <tr data-testid="party-row">
             <td><input type="checkbox" bind:checked={picked[p.id]} disabled={p.broken} data-testid="party-pick" /></td>
             <td>{p.name}{#if p.ready}<span class="tag hit" data-testid="party-ready">level ready</span>{/if}</td>
-            {#if p.broken}<td colspan="5" class="muted">sheet needs fixing</td>
+            {#if p.broken}<td colspan="7" class="muted">sheet needs fixing</td>
             {:else}
-              <td>{p.level}</td><td data-testid="party-hp">{p.hp ?? "?"}/{p.max_hp}</td><td>{dice(p.hit_dice_left)}</td>
+              <td>{p.level}</td><td data-testid="party-hp">{p.hp ?? "?"}/{p.max_hp}</td><td data-testid="party-ac">{p.ac}</td>
+              <td class="passives" data-testid="party-passives"><span title="Passive Perception">Per {p.passives.perception}</span> <span title="Passive Insight">Ins {p.passives.insight}</span> <span title="Passive Investigation">Inv {p.passives.investigation}</span></td><td>{dice(p.hit_dice_left)}</td>
               <td data-testid="party-coins">{coinText(p.coins) || "none"}</td>
               <td data-testid="party-xp">{mode === "xp" ? `${p.xp}${p.next_xp ? ` / ${p.next_xp}` : ""}` : p.levels_granted}</td>
             {/if}
@@ -174,7 +176,8 @@
     {#each items as it, i}
       <div class="row" data-testid="loot-item">
         <input type="number" min="1" style="width:4rem" bind:value={it.qty} aria-label="Quantity" />
-        <input class="grow" bind:value={it.name} aria-label="Item" />
+        <input class="grow" bind:value={it.name} aria-label="Item" oninput={() => (it.slug = undefined)} />
+        {#if it.slug}<span class="chip" title="The sheet will open its card and count what it does">linked</span>{/if}
         <select bind:value={it.to} aria-label="Goes to" data-testid="loot-to">
           <option value={null}>to…</option>
           {#each pcs.filter((p) => !p.broken) as p}<option value={p.id}>{p.name}</option>{/each}
@@ -225,4 +228,6 @@
   .tag { margin-left: 0.4rem; }
   .hit { border-color: var(--verdigris); color: var(--verdigris); }
   .grow { flex: 1; min-width: 10rem; }
+  .passives span { display: inline-block; white-space: nowrap; }
+  .passives span + span { margin-left: var(--s2); }
 </style>

@@ -129,6 +129,11 @@
       {#if dying(e.token)}<span class="tag" data-testid="init-dying">{dying(e.token)}</span>{/if}
       {#if dying(e.token).startsWith("dying") && tr.active && e.id === tr.current && (isGm || (mine(e.token) && !e.death_rolled))}
         <button class="small" onclick={() => deathSave(e.token)} data-testid="init-death">Death save</button>{/if}
+      {#if tr.active && e.lair == null && (isGm || mine(e.token))}
+        <button class="small toggle react" aria-pressed={!!e.reacted} onclick={() => post("reaction", { entry: e.id, used: !e.reacted })}
+                aria-label={`${e.name}'s reaction: ${e.reacted ? "used" : "ready"}`}
+                title={e.reacted ? "Reaction used; it's back when this turn starts" : "Mark the reaction used"} data-testid="init-react">R</button>
+      {:else if e.reacted}<span class="tag" title="Reaction used" data-testid="init-reacted">reaction used</span>{/if}
       {#if e.init === null && (isGm || mine(e.token))}
         <button class="small" onclick={() => post("roll", { who: e.id })} data-testid="init-roll">Roll</button>{/if}
       {#if isGm}<button class="ghost small" onclick={() => post("remove", { entry: e.id })} title="Remove">✕</button>{/if}
@@ -235,6 +240,7 @@
 <style>
   button.num { min-width: 2.2rem; padding: 0 0.3rem; font-weight: 700; }
   .num-in { width: 3.6rem; }
+  .react[aria-pressed="true"] { text-decoration: line-through; opacity: 0.75; }
 
   .init { font-size: var(--fs-sm); gap: var(--s2); padding: var(--s3); }
   h4 { margin: 0; font-size: var(--fs-md); }

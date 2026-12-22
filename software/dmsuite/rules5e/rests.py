@@ -39,7 +39,7 @@ def long_rest(sheet: Sheet, derived: dict) -> tuple[Sheet, dict]:
     used = {d: hd_max[d] - after["hit_dice"][d] for d in hd_max}
     resources = [r.model_copy(update={"used": 0}) if r.reset in ("short", "long") else r for r in sheet.resources]
     out = _rebuild(sheet, hp=HP(current=derived["max_hp"], temp=0).model_dump(), hit_dice_used=used,
-                   slots_used=[], pact_used=0, resources=[r.model_dump() for r in resources],
+                   slots_used=[], pact_used=0, mage_armor=False, resources=[r.model_dump() for r in resources],
                    class_resources_used=P.refill(derived.get("class_resources", []), sheet.class_resources_used, "long"),
                    death_saves=DeathSaves().model_dump(), exhaustion=after["exhaustion"])
     return out, {"benefit": True, "hp_regained": derived["max_hp"] - (sheet.hp.current or 0),

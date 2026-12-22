@@ -55,7 +55,7 @@
   const LOGGED = new Set(["chat", "roll", "codex.revealed", "time.advanced", "scene.changed", "initiative.changed", "note",
                                 "session.started", "session.ended", "rolltable.rolled", "weather.changed",
                                 "rest.taken", "rest.hit_die", "rest.finished", "loot.awarded", "xp.awarded", "level.granted", "recap.published",
-                                "timer.ended", "handout.shown"]);
+                                "timer.ended", "handout.shown", "codex.quest"]);
   // the log follows new lines, unless someone has scrolled up to read
   let logEl: HTMLDivElement | undefined = $state();
   let stick = true;
@@ -82,6 +82,7 @@
   }
   let lastRoll = $state("");
   let myId = $state(0);
+  let here = $state(new Set<number>());         // the members with the table open (T7.17)
   let inviteUrl = $state("");
 
   const names = $derived(new Map(members.map((m) => [m.user_id, m.username])));
@@ -139,6 +140,7 @@
                           if (s === "closed" && detail) { error = detail; ended = true; }
                         });
     t.onTransient = (m) => {
+      if (m.type === "presence") here = new Set(m.users);
       if (m.type === "point") lastPoint = { ...m, at: performance.now() };
       // someone joined through an invite (T6.15), changed role or was removed (review P10)
       if (m.type === "member" || m.type === "member.gone") refreshMembers();
@@ -324,12 +326,11 @@
     const c = e.payload.card;
     damaged = new Set([...damaged, c.id]);
     const base = String(e.payload.label ?? "").replace(/ attack$/, "");
-    let sent = 0;
-    for (const d of c.damage as AttackDamage[])
-      if (await rollFrom(d.expr, `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
-                     { ...(d.type ? { type: d.type } : {}), ...(d.magical ? { magical: true } : {}), ...(c.crit ? { crit: true } : {}),
-                       ...(c.by ? { by: c.by } : {}) }))
-        sent += 1;
+    // several types are one hit (T7.16): one card, applied once, so one concentration save
+    const ds = c.damage as AttackDamage[];
+    const what = ds.length > 1 ? { damage: ds } : { ...(ds[0].type ? { type: ds[0].type } : {}), ...(ds[0].magical ? { magical: true } : {}) };
+    const sent = await rollFrom(ds.map((d) => d.expr).join(" + "), `${base} damage${c.crit ? " (critical)" : ""}`, "damage", c.target_id,
+                                { ...what, ...(c.crit ? { crit: true } : {}), ...(c.by ? { by: c.by } : {}) });
     if (!sent) damaged = new Set([...damaged].filter((x) => x !== c.id));   // nothing went out: offer it again (F6)
   }
   // a lost connection after it was open shows a banner until it's back (T6.3)
@@ -469,6 +470,8 @@
         {:else if e.type === "codex.revealed"}
           <span class="muted">revealed {e.payload.secret ? "a secret in" : ""} “{e.payload.title}” in the codex{e.payload.to
             ? (e.payload.to === myId ? ", to you alone" : ` to ${names.get(e.payload.to) ?? "one player"} alone`) : ""}</span>
+        {:else if e.type === "codex.quest"}
+          <span class="muted" data-testid="log-quest">quest “{e.payload.title}”: {e.payload.status}</span>
         {:else if e.type === "scene.changed"}
           <span class="muted">{e.payload.scene ? "the table moves to a new scene" : "the map is cleared"}</span>
         {:else if e.type === "time.advanced"}
@@ -528,6 +531,8 @@
               {#if damaged.has(c.id)}<span class="tag" data-testid="card-damage-rolled">damage rolled</span>
               {:else}<button class="small" onclick={() => rollDamage(e)} data-testid="card-damage">{c.crit ? "Critical damage" : "Damage"}</button>{/if}
             {/if}
+            {#if c.parts}<span class="muted small-text" data-testid="card-parts">{c.parts.map((p: any) =>
+              `${p.amount} ${p.type ?? "untyped"}${p.magical ? " (magical)" : ""}`).join(", ")}</span>{/if}
             {#if c.type}<span class="muted small-text">{c.type}{c.magical ? " (magical)" : ""}</span>{/if}
             {#if c.dc}<span class="tag" data-testid="card-dc">DC {c.dc} {String(c.dc_type ?? "").toUpperCase()} save</span>{/if}
             {#if c.spell?.concentration}<span class="tag" title="concentration">concentrating</span>{/if}
@@ -661,12 +666,14 @@
       <div class="row"><h3 class="serif">Screen</h3><span class="spacer"></span>
         <button class="quiet small" onclick={() => (screenOpen = false)} aria-label="Close the screen">Close</button></div>
       {#if isGm}<AudioPanel campaign={id} changes={audioChanges} />{/if}
-      <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} />
+      <DmScreen campaign={id} {isGm} {today} {weather} {weatherTable} showBuilder={() => (tab = "encounters")} />
       <div class="panel stack">
         <h3>At the table</h3>
         {#if today}<p class="muted small-text when">{today.weekday}, {today.label}{today.time ? `, ${today.time}` : ""}{weather ? ` · ${weather}` : ""}</p>{/if}
         {#each members as m (m.user_id)}
           <div class="row member" data-testid="member" data-name={m.username}>
+            {#if status === "open"}<span class="here" class:on={here.has(m.user_id)} role="img" data-testid="member-here" data-here={here.has(m.user_id)}
+                  aria-label={here.has(m.user_id) ? "here" : "away"} title={here.has(m.user_id) ? "Has the table open" : "Not connected"}></span>{/if}
             <span>{m.username}</span>{#if charName.get(m.user_id)}<span class="muted">{charName.get(m.user_id)}</span>{/if}
             {#if role === "dm" && m.user_id !== myId}
               <span class="ctl row">
@@ -873,4 +880,7 @@
     .turn-banner { font-size: var(--fs-base); padding: var(--s1) var(--s3); }
   }
   .delete-go { margin-top: var(--s2); }
+  /* filled when they're here, an empty ring when not, so it reads without colour */
+  .here { width: 0.6em; height: 0.6em; border-radius: 50%; border: 1px solid var(--hairline); flex: none; }
+  .here.on { background: var(--verdigris); border-color: var(--verdigris); }
 </style>

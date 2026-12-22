@@ -111,14 +111,14 @@ class Item(BaseModel):
     weight: float = Field(0, ge=0, le=10000)
     notes: str = Field("", max_length=500)
     attuned: bool = False                        # T6.20: at most three, checked on write
+    slug: str | None = Field(None, max_length=64)   # T7.1: the compendium entry it is, a magic item or equipment
+    worn: bool = False                           # T7.2: worn or in hand; its effects count only then
+    charges_used: int = Field(0, ge=0, le=999)   # T7.5
 
     @model_serializer(mode="wrap")
     def _dump(self, handler):
-        """An item that isn't attuned is stored and sent as it was before T6.20, without the key."""
-        out = handler(self)
-        if not self.attuned:
-            out.pop("attuned", None)
-        return out
+        """A plain item is stored and sent as it was before T6.20 and T7.1, without the keys it doesn't use."""
+        return {k: v for k, v in handler(self).items() if v or k in ("name", "qty", "weight", "notes")}
 
 
 class Spell(BaseModel):
@@ -181,7 +181,8 @@ class Choice(BaseModel):
 
 
 # T6.23-T6.25 fields; a sheet stored before them is stored and sent as it was, without these keys
-NEW_KEYS = {"base_abilities": False, "bonus_choices": {}, "advances": [], "choices": [], "languages": [], "tools": []}
+NEW_KEYS = {"base_abilities": False, "bonus_choices": {}, "advances": [], "choices": [], "languages": [], "tools": [],
+            "mage_armor": False}
 
 
 class Sheet(BaseModel):
@@ -239,6 +240,7 @@ class Sheet(BaseModel):
     languages: list[str] = Field([], max_length=30)            # T6.24: picked beyond what race and background give
     macros: list[Macro] = Field([], max_length=30)             # T6.43: saved rolls
     tools: list[str] = Field([], max_length=30)
+    mage_armor: bool = False                                   # T7.4: until a long rest, or armour goes on
 
     @field_validator("languages", "tools")
     @classmethod
@@ -303,6 +305,8 @@ class Sheet(BaseModel):
             self.concentration = self.concentration.strip() or None
         if self.hp.current is not None and self.hp.current > 0 and self.death_saves != DeathSaves():
             self.death_saves = DeathSaves()                  # up from 0 by any route (review D9)
+        if self.armor:                                       # the spell ends when armour goes on (T7.4)
+            self.mage_armor = False
         if set(self.conditions) & R.INCAPACITATING:          # an incapacitated caster loses it (T3.16)
             self.concentration = None
         return self
@@ -350,7 +354,12 @@ def subclass_belongs(look: Lookup, cls: str, subclass: str) -> bool:
     return (owner.get("index") if isinstance(owner, dict) else owner) == cls
 
 
-def check_references(sheet: Sheet, look: Lookup) -> None:
+def check_references(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
+    from dmsuite.rules5e.effects import item_data
+    had = {it.slug for it in old.inventory} if old else set()        # an item a pack lost doesn't lock the sheet
+    for it in sheet.inventory:
+        if it.slug and it.slug not in had and item_data(it.slug, look) is None:
+            raise SheetError(f"unknown item {it.slug!r}")
     for c in sheet.classes:
         if look.get("class", c.cls) is None:
             raise SheetError(f"unknown class {c.cls!r}")
@@ -384,9 +393,10 @@ def check_references(sheet: Sheet, look: Lookup) -> None:
 def check_choices(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None:
     """The choices a write may make (T6.16, T6.20): spells from the class list within the limits, and at
     most three attuned items. Raises SheetError with the reason."""
+    from dmsuite.rules5e import effects as E
     from dmsuite.rules5e import play as P
     classes = {c.cls: c.level for c in sheet.classes}
-    ab, _ = C.scores(sheet, look)
+    ab, _ = E.scores(sheet, look)
     limits = P.spell_limits(classes, ab, _ctypes(sheet, look), {c.cls: C.casting_rules(c, look) for c in sheet.classes})
     casting = [c for c in classes if c in limits]
     P.check_spells(sheet, look, casting, limits, old)
@@ -456,11 +466,14 @@ def check_advances(sheet: Sheet, look: Lookup, old: Sheet | None = None) -> None
 
 
 def derive(sheet: Sheet, look: Lookup) -> dict:
+    from dmsuite.rules5e import effects as E
     from dmsuite.rules5e import play as P
-    ab, ab_sources = C.scores(sheet, look)              # base, race, increases and feats (T6.23, T6.24)
+    got = E.gather(sheet, look)                         # items in use, features and feats that move numbers (T7.2)
+    ab, ab_sources = E.scores(sheet, look, got)         # base, race, increases and feats, then those (T6.23, T6.24)
+    mods = {a: R.ability_mod(ab[a]) for a in R.ABILITIES}
     classes = {c.cls: c.level for c in sheet.classes}
     level = sum(classes.values())
-    pb = R.proficiency_bonus(level)
+    pb = R.proficiency_bonus(level) + E.total(got, "pb", mods)
     info = {c: look.get("class", c) or {} for c in classes}
     race = C.race_of(sheet.race, look)
     background = C.background_of(sheet.background, look)
@@ -468,9 +481,13 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     granted = set(race["_skills"]) | set(background["skills"]) if sheet.base_abilities else set()
     expert = {c["choice"][6:] for c in choices if c["expertise"] and c["choice"].startswith("skill-")}
     bard_jack = classes.get("bard", 0) >= 2
-    plain = "half" if bard_jack else "none"            # Jack of All Trades: checks without proficiency
-    saves = {a: R.check_bonus(ab[a], "proficient" if a in sheet.saves else "none", pb) for a in R.ABILITIES}
-    checks = {a: R.check_bonus(ab[a], plain, pb) for a in R.ABILITIES}
+    # checks without proficiency: Jack of All Trades (half, rounded down), Remarkable Athlete (half, rounded up)
+    athlete = E.listed(got, "half_prof_checks")
+    spare = {a: (pb + 1) // 2 if a in athlete else pb // 2 if bard_jack else 0 for a in R.ABILITIES}
+    save_plus, check_plus = E.total(got, "saves", mods), E.total(got, "checks", mods)
+    save_prof = set(sheet.saves) | E.listed(got, "save_prof")
+    saves = {a: R.check_bonus(ab[a], "proficient" if a in save_prof else "none", pb) + save_plus for a in R.ABILITIES}
+    checks = {a: mods[a] + spare[a] + check_plus for a in R.ABILITIES}
     skills, skill_prof = {}, {}
     for skill, abil in R.SKILLS.items():
         prof = sheet.skills.get(skill, "none")
@@ -480,14 +497,16 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
             prof = "expertise"                         # a level's expertise choice (T6.25)
         if prof != "none":
             skill_prof[skill] = prof
-        if prof == "none" and bard_jack:
-            prof = "half"
-        skills[skill] = R.check_bonus(ab[abil], prof, pb)
+        skills[skill] = (checks[abil] if prof == "none" else R.check_bonus(ab[abil], prof, pb) + check_plus)
     unarmored = [c for c in ("barbarian", "monk") if c in classes]
     style = C.style_bonuses(choices)                  # Defense and Archery (T6.25), and the rest (T6.73)
-    ac = R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored, bonus=sheet.ac_bonus,
-                       armor_data=look.get("equipment", sheet.armor) if sheet.armor else None) \
-        + (style["armored_ac"] if sheet.armor else 0)
+    ac_of = lambda bases: R.armor_class(ab, armor=sheet.armor, shield=sheet.shield, unarmored=unarmored,
+                                        bonus=sheet.ac_bonus, bases=bases,
+                                        armor_data=look.get("equipment", sheet.armor) if sheet.armor else None)
+    bases = E.armor_bases(got, mods)
+    ac = ac_of([n for n, _ in bases])
+    base_from = bases[0][1] if bases and ac > ac_of([]) else None           # the unarmoured base in use (T7.3)
+    ac += (style["armored_ac"] if sheet.armor else 0) + E.total(got, "ac", mods)
     attacks = []
     for w in sheet.weapons:
         a = R.weapon_attack(ab, w.slug, pb, w.proficient, w.magic, data=look.get("equipment", w.slug))
@@ -508,7 +527,9 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
             kinds[ctype].add(c.cls)
         ability = R.SPELL_ABILITY.get(c.cls) or (C.caster_ability(c.cls, c.subclass, look) if ctype else None)
         if ability in R.ABILITIES:
-            casting[c.cls] = {"ability": ability, **R.spell_stats(ab[ability], pb)}
+            st = R.spell_stats(ab[ability], pb)
+            casting[c.cls] = {"ability": ability, "save_dc": st["save_dc"] + E.total(got, "spell_dc", mods),
+                              "attack": st["attack"] + E.total(got, "spell_attack", mods)}
     slots = R.spell_slots({c: l for c, l in classes.items() if c not in kinds["pact"]},
                           third_casters=kinds["third"], full_casters=kinds["full"], half_casters=kinds["half"],
                           round_up_casters=kinds["half_round_up"])
@@ -522,13 +543,14 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
         for i in range(lvl):
             hp_total += max(1, (die if (c == first and i == 0) else die // 2 + 1) + cm)
     hp_total += C.feat_bonus(sheet, look, "hp_per_level") * level         # a feat's HP per level (T6.23)
+    hp_total += sum(int(x.effects.get("hp_per_level", 0)) * x.level for x in got.sources)    # a feature's, by its class (T7.3)
     if sheet.base_abilities:                                             # and a race's (T6.24)
         hp_total += race["_hp_per_level"] * level
     effects = R.condition_effects(sheet.conditions, sheet.exhaustion)
     max_hp = max(1, hp_total + sheet.hp_max_bonus)
     if effects["hp_max_halved"]:
         max_hp = max(1, max_hp // 2)
-    speed = R.feet(race.get("speed", 30)) or 30
+    speed = max(0, max(R.feet(race.get("speed", 30)) or 30, E.speed_min(got)) + E.total(got, "speed", mods))
     speed = 0 if effects["speed_zero"] else speed // 2 if effects["speed_half"] else speed
     limits = P.spell_limits(classes, ab, ctypes, {c.cls: C.casting_rules(c, look) for c in sheet.classes})
     passive_bonus = C.feat_bonus(sheet, look, "passive")
@@ -541,10 +563,14 @@ def derive(sheet: Sheet, look: Lookup) -> dict:
     names = lambda items: sorted({C._name_of(x, look, "language") for x in items} - {""}, key=str.lower)
     out = {
         "level": level, "pb": pb, "abilities": ab, "ability_sources": ab_sources,
-        "mods": {a: R.ability_mod(ab[a]) for a in R.ABILITIES}, "saves": saves,
+        "own_abilities": C.scores(sheet, look)[0], "mods": mods, "saves": saves, "save_prof": sorted(save_prof, key=R.ABILITIES.index),
+        # a death save has no ability: what adds to every save, and proficiency with Diamond Soul
+        "death_save": save_plus + (pb if len(E.listed(got, "save_prof")) == len(R.ABILITIES) else 0),
         "skills": skills, "skill_prof": skill_prof, "checks": checks, "race_name": race.get("name") or sheet.race,
         "passive_perception": passives["perception"], "passives": passives,
-        "initiative": checks["dex"] + C.feat_bonus(sheet, look, "initiative"),
+        "initiative": checks["dex"] + C.feat_bonus(sheet, look, "initiative") + E.total(got, "initiative", mods),
+        "items": got.items, "changes": E.changes(got, mods, base_from, ab_sources),
+        "resistances": sorted(set(sheet.resistances) | E.listed(got, "resist")),
         "ac": ac, "attacks": attacks, "spellcasting": casting, "slots": slots,
         "pact": {"slots": pact[0], "level": pact[1]}, "max_hp": max_hp, "hit_dice_max": hit_dice,
         "speed": speed, "effects": effects, "darkvision": race["_darkvision"],
@@ -575,6 +601,9 @@ def settle(sheet: Sheet, derived: dict, new: bool) -> Sheet:
     used = {d: max(0, min(n, derived["hit_dice_max"].get(d, 0))) for d, n in sheet.hit_dice_used.items()}
     slots = [max(0, min(u, m)) for u, m in zip(sheet.slots_used, derived["slots"])]
     spent = {r["id"]: r["used"] for r in derived["class_resources"] if r["used"]}     # derived ids, within maxima
-    return sheet.model_copy(update={"hp": HP(current=hp, temp=sheet.hp.temp), "hit_dice_used": used,
+    most = {r["index"]: r["charges"]["max"] for r in derived["items"] if r.get("charges")}
+    inventory = [it.model_copy(update={"charges_used": min(it.charges_used, most[i])}) if i in most else it
+                 for i, it in enumerate(sheet.inventory)]
+    return sheet.model_copy(update={"inventory": inventory, "hp": HP(current=hp, temp=sheet.hp.temp), "hit_dice_used": used,
                                     "slots_used": slots, "pact_used": min(sheet.pact_used, derived["pact"]["slots"]),
                                     "class_resources_used": spent})

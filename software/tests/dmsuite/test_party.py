@@ -221,7 +221,7 @@ def test_parse_lines_and_encounter_loot(party, client, campaigns_root):
     r = client.post(f"{base(cid)}/loot/parse", json={"lines": ["3 gp", "A silver ring"], "encounter": "camp"},
                     headers=auth(t["dm"])).json()
     assert r == {"coins": {"gp": 15, "sp": 30},
-                 "items": [{"name": "A silver ring", "qty": 1}, {"name": "Potion of healing", "qty": 2}]}
+                 "items": [{"name": "A silver ring", "qty": 1}, {"name": "Potion of healing", "qty": 2, "slug": "potion-of-healing"}]}
     assert client.post(f"{base(cid)}/loot/parse", json={"encounter": "nope"}, headers=auth(t["dm"])).status_code == 404
 
 
