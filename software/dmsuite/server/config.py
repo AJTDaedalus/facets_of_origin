@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DMSUITE_", env_file=".env", env_file_encoding="utf-8",
                                       extra="ignore")
 
+    @classmethod
+    def settings_customise_sources(cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings):
+        """Only DMSUITE_ lines of `.env`. The Facets app shares the file, and pydantic took its PORT and DATA_DIR
+        for this app's, even over DMSUITE_PORT."""
+        ours = settings_cls.model_config["env_prefix"].lower()
+        dotenv_settings.env_vars = {k: v for k, v in dotenv_settings.env_vars.items() if k.lower().startswith(ours)}
+        return init_settings, env_settings, dotenv_settings, file_secret_settings
+
     host: str = "127.0.0.1"
     port: int = 8100
     debug: bool = False
