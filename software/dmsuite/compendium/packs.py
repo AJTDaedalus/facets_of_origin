@@ -25,6 +25,7 @@ from pathlib import Path
 
 import yaml
 
+from dmsuite import osdep
 from dmsuite.compendium.index import MAX_LIMIT, SRD_KINDS, Compendium, facets, norm
 from dmsuite.rules5e import packschema
 
@@ -251,7 +252,7 @@ def _atomic_write(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        osdep.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

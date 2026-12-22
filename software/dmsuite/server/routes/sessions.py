@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from dmsuite import osdep
 from dmsuite.codex.book import _links as codex_links
 from dmsuite.codex.calendar import Calendar, today_of
 from dmsuite.server.auth import current_user
@@ -303,7 +304,7 @@ def build(app) -> APIRouter:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(text)
                 os.chmod(tmp, mode)
-                os.replace(tmp, p)
+                osdep.replace(tmp, p)
             except OSError as e:                         # a moved campaign folder, a full disk (review S3)
                 raise HTTPException(409, f"the {what} can't be written: {e.strerror or e}") from None
             finally:

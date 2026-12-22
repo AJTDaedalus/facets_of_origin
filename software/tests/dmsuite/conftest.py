@@ -1,5 +1,7 @@
 """Shared fixtures for the DM suite: a fresh app on a temporary database and campaign root."""
+import contextlib
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -96,3 +98,16 @@ def world(client, campaigns_root):
     code = client.post(f"/api/campaigns/{cid2}/invites", json={"role": "player"}, headers=auth(dm)).json()["code"]
     tokens["outsider"] = register(client, code, "outsider")
     return {"cid": cid, "tokens": tokens}
+
+
+@contextlib.contextmanager
+def being_read(path, seconds=0.2):
+    """Hold `path` open for a moment, as another request does while it reads the file. Windows refuses to replace
+    an open file, so a save has to wait for the reader."""
+    reader = open(path, encoding="utf-8")
+    done = threading.Timer(seconds, reader.close)
+    done.start()
+    try:
+        yield
+    finally:
+        done.join()
